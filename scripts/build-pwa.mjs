@@ -49,6 +49,14 @@ function buildBackendBundle() {
 function transformIndexHtml(html) {
   let out = html;
 
+  // Маркер PWA выставляется до Telegram-условия в <head>.
+  if (!out.includes('CARDMINDER_PWA = true')) {
+    out = out.replace(
+      /<head([^>]*)>/,
+      '<head$1>\n    <script>window.CARDMINDER_PWA = true;</script>',
+    );
+  }
+
   // Все локальные ссылки/скрипты — явно относительные ./ для подпапки Pages.
   out = out.replace(/href="style\.css"/g, 'href="./style.css"');
   out = out.replace(/src="standalone-config\.js"/g, 'src="./standalone-config.js"');

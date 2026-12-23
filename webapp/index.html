@@ -16,6 +16,7 @@
       // при недоступной сети (чёрный экран). В Telegram/веб-версии подключаем как раньше.
       if (
         !window.CardMinderAndroid &&
+        !window.CARDMINDER_PWA &&
         !(window.CARDMINDER_STANDALONE && window.CARDMINDER_STANDALONE.baseUrl)
       ) {
         document.write(

@@ -12,7 +12,11 @@
     window.CARDMINDER_STANDALONE.baseUrl
       ? window.CARDMINDER_STANDALONE
       : null;
-  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE);
+  const HAS_LOCAL_BACKEND =
+    Boolean(window.CardMinderBackend) &&
+    typeof window.CardMinderBackend.invoke === 'function';
+  const IS_PWA = Boolean(window.CARDMINDER_PWA) || (!ANDROID_BRIDGE && !STANDALONE_CFG && HAS_LOCAL_BACKEND);
+  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE) || HAS_LOCAL_BACKEND;
   let APP_MODE = null; // 'local' | 'server' | 'telegram'; null — экран выбора режима
   let APP_SERVER = { baseUrl: '', token: '' };
 
@@ -44,6 +48,12 @@
         baseUrl: String(STANDALONE_CFG.baseUrl || '').replace(/\/+$/, ''),
         token: String(STANDALONE_CFG.token || ''),
       };
+      return;
+    }
+    if (IS_PWA && HAS_LOCAL_BACKEND) {
+      // PWA на GitHub Pages: только локальный режим, офлайн-бэкенд в браузере.
+      APP_MODE = 'local';
+      APP_SERVER = { baseUrl: '', token: '' };
       return;
     }
     APP_MODE = 'telegram';

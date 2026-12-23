@@ -3,8 +3,13 @@
 // fallback — localStorage. Уведомления показываются сразу через notifyNow.
 
 const LOCAL_STORAGE_KEY = 'cardminder_local_kv_v1';
+const IDB_NAME = 'cardminder-pwa';
+const IDB_STORE = 'kv';
+const IDB_RECORD_KEY = 'local_kv_v1';
 
 let mem = null;
+let loadPromise = null;
+let writeChain = Promise.resolve();
 
 function bridge() {
   try {
@@ -19,13 +24,121 @@ function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
-function readRaw() {
+function hasIndexedDB() {
+  try {
+    return typeof indexedDB !== 'undefined' && Boolean(indexedDB);
+  } catch (err) {
+    return false;
+  }
+}
+
+function idbOpen() {
+  return new Promise(function (resolve, reject) {
+    let req;
+    try {
+      req = indexedDB.open(IDB_NAME, 1);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    req.onupgradeneeded = function () {
+      try {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      } catch (err) {
+        /* noop */
+      }
+    };
+    req.onsuccess = function () {
+      resolve(req.result);
+    };
+    req.onerror = function () {
+      reject(req.error || new Error('IndexedDB open failed'));
+    };
+    req.onblocked = function () {
+      reject(new Error('IndexedDB blocked'));
+    };
+  });
+}
+
+function idbRead() {
+  return idbOpen().then(function (db) {
+    return new Promise(function (resolve, reject) {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.get(IDB_RECORD_KEY);
+        req.onsuccess = function () {
+          resolve(req.result == null ? '{}' : String(req.result));
+        };
+        req.onerror = function () {
+          reject(req.error || new Error('IndexedDB read failed'));
+        };
+        tx.oncomplete = function () {
+          try {
+            db.close();
+          } catch (err) {
+            /* noop */
+          }
+        };
+      } catch (err) {
+        try {
+          db.close();
+        } catch (closeErr) {
+          /* noop */
+        }
+        reject(err);
+      }
+    });
+  });
+}
+
+function idbWrite(text) {
+  return idbOpen().then(function (db) {
+    return new Promise(function (resolve, reject) {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        const req = store.put(text, IDB_RECORD_KEY);
+        req.onsuccess = function () {
+          resolve(true);
+        };
+        req.onerror = function () {
+          reject(req.error || new Error('IndexedDB write failed'));
+        };
+        tx.oncomplete = function () {
+          try {
+            db.close();
+          } catch (err) {
+            /* noop */
+          }
+        };
+      } catch (err) {
+        try {
+          db.close();
+        } catch (closeErr) {
+          /* noop */
+        }
+        reject(err);
+      }
+    });
+  });
+}
+
+async function readRawAsync() {
   const b = bridge();
   if (b && typeof b.kvLoad === 'function') {
     try {
       return String(b.kvLoad() || '{}');
     } catch (err) {
       return '{}';
+    }
+  }
+  if (hasIndexedDB()) {
+    try {
+      return await idbRead();
+    } catch (err) {
+      console.warn('IndexedDB read failed, fallback localStorage', err);
     }
   }
   try {
@@ -38,12 +151,20 @@ function readRaw() {
   return '{}';
 }
 
-function writeRaw(text) {
+async function writeRawAsync(text) {
   const b = bridge();
   if (b && typeof b.kvSave === 'function') {
     const ok = b.kvSave(text);
     if (ok === false) throw new Error('Не удалось сохранить локальные данные');
     return;
+  }
+  if (hasIndexedDB()) {
+    try {
+      await idbWrite(text);
+      return;
+    } catch (err) {
+      console.warn('IndexedDB write failed, fallback localStorage', err);
+    }
   }
   try {
     if (typeof localStorage !== 'undefined') {
@@ -56,52 +177,71 @@ function writeRaw(text) {
   throw new Error('Локальное хранилище недоступно');
 }
 
-function load() {
-  if (mem) return mem;
-  mem = new Map();
+function parseKv(text) {
+  const map = new Map();
   try {
-    const parsed = JSON.parse(readRaw() || '{}');
+    const parsed = JSON.parse(text || '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      for (const [key, value] of Object.entries(parsed)) mem.set(key, value);
+      for (const [key, value] of Object.entries(parsed)) map.set(key, value);
     }
   } catch (err) {
     /* повреждённый файл — начинаем с пустого KV */
   }
-  return mem;
+  return map;
 }
 
-function persist() {
-  writeRaw(JSON.stringify(Object.fromEntries(load().entries())));
+function ensureLoaded() {
+  if (mem) return Promise.resolve(mem);
+  if (!loadPromise) {
+    loadPromise = readRawAsync().then(function (text) {
+      mem = parseKv(text);
+      return mem;
+    });
+  }
+  return loadPromise;
 }
 
-function currentValue(key) {
-  const map = load();
-  return map.has(key) ? clone(map.get(key)) : null;
+async function persist() {
+  const map = await ensureLoaded();
+  const text = JSON.stringify(Object.fromEntries(map.entries()));
+  const run = writeChain.then(function () {
+    return writeRawAsync(text);
+  });
+  writeChain = run.catch(function () {
+    /* ошибка уже вернётся вызывающему */
+  });
+  return run;
 }
 
 export const kv = {
   async get(key, _opts) {
-    return currentValue(key);
+    const map = await ensureLoaded();
+    return map.has(key) ? clone(map.get(key)) : null;
   },
   async getMany(keys, _opts) {
-    return (Array.isArray(keys) ? keys : []).map((key) => currentValue(key));
+    const map = await ensureLoaded();
+    return (Array.isArray(keys) ? keys : []).map(function (key) {
+      return map.has(key) ? clone(map.get(key)) : null;
+    });
   },
   async set(key, value, _opts) {
-    load().set(key, clone(value));
-    persist();
+    const map = await ensureLoaded();
+    map.set(key, clone(value));
+    await persist();
     return true;
   },
   async delete(key) {
-    const map = load();
+    const map = await ensureLoaded();
     const existed = map.delete(key);
-    if (existed) persist();
+    if (existed) await persist();
     return existed;
   },
   async compareAndSwap(key, expected, value, _opts) {
-    const current = currentValue(key);
+    const map = await ensureLoaded();
+    const current = map.has(key) ? clone(map.get(key)) : null;
     if (JSON.stringify(current) === JSON.stringify(expected)) {
-      load().set(key, clone(value));
-      persist();
+      map.set(key, clone(value));
+      await persist();
       return { ok: true, value: clone(value) };
     }
     return { ok: false, value: current };

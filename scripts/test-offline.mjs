@@ -68,7 +68,8 @@ function loadBackend(storage, options = {}) {
       return true;
     },
   };
-  const windowObj = { CardMinderAndroid: bridge };
+  const windowObj = {};
+  if (!options.noBridge) windowObj.CardMinderAndroid = bridge;
   const sandbox = {
     window: windowObj,
     console,
@@ -91,6 +92,7 @@ function loadBackend(storage, options = {}) {
     decodeURIComponent,
   };
   if (options.localStorage) sandbox.localStorage = options.localStorage;
+  if (options.indexedDB) sandbox.indexedDB = options.indexedDB;
   vm.createContext(sandbox);
   vm.runInContext(bundleSource, sandbox, { filename: 'backend.bundle.js' });
   const backend = sandbox.CardMinderBackend || windowObj.CardMinderBackend;
@@ -242,14 +244,108 @@ async function main() {
   eq(restarted.cards.find((c) => c.id === 1).debt, 12345, 'после перезапуска: долг сохранён');
   eq(restarted.settings.notification_hour_msk, 10, 'после перезапуска: настройки сохранены');
 
-  /* 8. Fallback localStorage без Android-моста */
+  /* 8. PWA без Android-моста: fallback localStorage сохраняет KV между запусками */
   const lsData = new Map();
   const fakeLocalStorage = {
     getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
     setItem: (k, v) => lsData.set(k, String(v)),
+    removeItem: (k) => lsData.delete(k),
   };
-  const noBridge = loadBackend(storage, { localStorage: fakeLocalStorage });
-  void noBridge;
+  const noBridge = loadBackend({}, { noBridge: true, localStorage: fakeLocalStorage });
+  await noBridge.backend.invoke('saveCard', {
+    name: 'PWA LocalStorage',
+    owner: 'me',
+    type: 'kubyshka',
+    debt: 1500,
+    due_date: '2027-01-10',
+  });
+  ok(lsData.has('cardminder_local_kv_v1'), 'PWA fallback: данные записаны в localStorage');
+  const noBridge2 = loadBackend({}, { noBridge: true, localStorage: fakeLocalStorage });
+  const lsState = await noBridge2.backend.invoke('getState', {});
+  eq(lsState.cards.length, 1, 'PWA fallback localStorage: карта сохранилась после перезапуска');
+  eq(lsState.cards[0].debt, 1500, 'PWA fallback localStorage: долг сохранился');
+
+  /* 9. PWA без Android-моста: IndexedDB (основное хранилище) */
+  function makeFakeIndexedDB() {
+    const dbs = new Map();
+    return {
+      open(name) {
+        const req = {};
+        if (!dbs.has(name)) dbs.set(name, new Map());
+        const stores = dbs.get(name);
+        const db = {
+          objectStoreNames: { contains: (n) => stores.has(n) },
+          createObjectStore(n) {
+            stores.set(n, new Map());
+            return {};
+          },
+          transaction(storeName) {
+            const store = stores.get(storeName);
+            const tx = {};
+            Promise.resolve().then(() => {
+              if (tx.oncomplete) tx.oncomplete();
+            });
+            tx.objectStore = () => ({
+              get(key) {
+                const r = {};
+                Promise.resolve().then(() => {
+                  r.result = store.get(key);
+                  if (r.onsuccess) r.onsuccess();
+                });
+                return r;
+              },
+              put(value, key) {
+                const r = {};
+                Promise.resolve().then(() => {
+                  store.set(key, value);
+                  if (r.onsuccess) r.onsuccess();
+                });
+                return r;
+              },
+            });
+            return tx;
+          },
+          close() {},
+        };
+        req.result = db;
+        Promise.resolve().then(() => {
+          if (!stores.has('kv') && req.onupgradeneeded) req.onupgradeneeded();
+          if (req.onsuccess) req.onsuccess();
+        });
+        return req;
+      },
+    };
+  }
+  const fakeIDB = makeFakeIndexedDB();
+  const unusedLs = new Map();
+  const idbApp1 = loadBackend(
+    {},
+    {
+      noBridge: true,
+      indexedDB: fakeIDB,
+      localStorage: {
+        getItem: (k) => (unusedLs.has(k) ? unusedLs.get(k) : null),
+        setItem: (k, v) => unusedLs.set(k, String(v)),
+      },
+    },
+  );
+  await idbApp1.backend.invoke('saveCard', {
+    name: 'PWA IndexedDB',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 2500,
+    grace_days: 100,
+    due_date: '2027-02-01',
+  });
+  ok(!unusedLs.has('cardminder_local_kv_v1'), 'PWA IndexedDB: localStorage не используется при рабочем IndexedDB');
+  const idbApp2 = loadBackend({}, { noBridge: true, indexedDB: fakeIDB });
+  const idbState = await idbApp2.backend.invoke('getState', {});
+  eq(idbState.cards.length, 1, 'PWA IndexedDB: карта сохранилась после перезапуска');
+  eq(idbState.cards[0].name, 'PWA IndexedDB', 'PWA IndexedDB: имя карты');
+  const idbBackup = await idbApp2.backend.invoke('exportBackupFile', {});
+  ok(idbBackup.filename.startsWith('cardminder-backup-'), 'PWA IndexedDB: exportBackupFile работает');
+  const idbIcs = await idbApp2.backend.invoke('exportIcsFile', { horizon: 30 });
+  ok(idbIcs.content.includes('BEGIN:VCALENDAR'), 'PWA IndexedDB: exportIcsFile работает');
 
   console.log(`ALL OFFLINE TESTS PASSED (${checks} assertions)`);
 }

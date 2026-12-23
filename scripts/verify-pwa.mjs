@@ -142,7 +142,8 @@ check('SW-шаблон и PWA-регистрация', () => {
   assert(reg.includes('updateViaCache') && reg.includes('controllerchange'), 'нет авто-обновления SW');
   const html = read('webapp/index.html');
   assert(html.includes('viewport-fit=cover'), 'index.html: нет viewport-fit=cover для iOS');
-  return 'шаблон SW, регистрация и viewport-fit=cover на месте';
+  assert(html.includes('!window.CARDMINDER_PWA'), 'index.html: Telegram-скрипт не отключён для PWA');
+  return 'шаблон SW, регистрация, viewport-fit=cover и PWA-маркер на месте';
 });
 
 check('Скрипты сборки и публичные тесты', () => {

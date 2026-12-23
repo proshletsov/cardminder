@@ -75,6 +75,14 @@ try {
   ok(html.includes('src="./app.js"') && html.includes('href="./style.css"'), 'скрипт/стиль не относительные');
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
+  ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
+  const markerPos = html.indexOf('window.CARDMINDER_PWA = true');
+  const telegramPos = html.indexOf('telegram-web-app.js');
+  ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до Telegram-условия');
+  ok(html.includes('!window.CARDMINDER_PWA'), 'условие загрузки Telegram не учитывает PWA');
+  const appJs = read(outA, 'app.js');
+  ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && appJs.includes("APP_MODE = 'local'"), 'app.js не умеет включать локальный режим PWA');
+  ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
 
   /* 3. manifest: относительные пути под /<repo>/ */
   const manifest = JSON.parse(read(outA, 'manifest.webmanifest'));
@@ -117,6 +125,7 @@ try {
   const bundle = read(outA, 'backend.bundle.js');
   ok(bundle.includes('CardMinderBackend'), 'backend.bundle.js не регистрирует CardMinderBackend');
   ok(bundle.includes('buildNotificationSchedule'), 'в бандле нет buildNotificationSchedule');
+  ok(bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'), 'в бандле нет браузерного IndexedDB-хранилища');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
   ok(!/https?:\/\//.test(bundle), 'в бандле есть внешние URL');
