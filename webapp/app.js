@@ -1422,6 +1422,59 @@
     }
   }
 
+  function openLogoutCardMinderModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🚪 Выйти из CardMinder</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">Локальный сейф на этом устройстве, быстрый вход и локальный токен Яндекс Диска будут удалены. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его можно только со старой парольной фразой.</div>' +
+      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Бэкап» → «Импорт из JSON».</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-danger" data-modal-action="logout-cardminder-confirm">🚪 Выйти и сменить пользователя</button></div>';
+    openModal(html);
+  }
+
+  async function performLogoutCardMinder(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Выход…';
+    }
+    try {
+      await window.CardMinderBackend.vault.reset();
+      closeModal();
+      state.data = null;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      state.ownerFilter = 'all';
+      state.onboardingChecked = false;
+      try {
+        localStorage.removeItem('cardminder_owner_filter');
+        localStorage.removeItem('cardminder_onboarding_seen_v1');
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+      } catch (err) {
+        /* noop */
+      }
+      haptic('success');
+      await openVaultGate();
+      toast('🚪 Вы вышли из CardMinder — создайте сейф для нового пользователя');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось выйти'), 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🚪 Выйти и сменить пользователя';
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
   async function lockVaultNow() {
     if (!vaultSupport()) return;
     try {
@@ -3139,6 +3192,7 @@
             : '<button type="button" class="btn btn-ghost" data-action="enable-device-unlock">🔓 Включить быстрый вход</button>') +
           '<button type="button" class="btn btn-ghost" data-action="change-passphrase">🔑 Сменить парольную фразу</button>' +
           '<button type="button" class="btn btn-ghost" data-action="lock-vault">🔒 Заблокировать сейчас</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="logout-cardminder">🚪 Выйти из CardMinder (сменить пользователя)</button>' +
           '</div>'
         : '') +
       '<div class="section-card">' +
@@ -4321,6 +4375,8 @@
       openChangePassModal();
     } else if (action === 'lock-vault') {
       lockVaultNow();
+    } else if (action === 'logout-cardminder') {
+      openLogoutCardMinderModal();
     } else if (action === 'open-owners-editor') {
       openOwnersEditorModal();
     } else if (action === 'yandex-oauth') {
@@ -4484,6 +4540,8 @@
       runYandexSync({ conflictChoice: 'upload' });
     } else if (action === 'sync-passphrase-submit') {
       submitSyncPassphrase(el);
+    } else if (action === 'logout-cardminder-confirm') {
+      performLogoutCardMinder(el);
     } else if (action === 'share-pending-file') {
       const pending = state.pendingShareFile;
       if (!pending || !pending.file || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
