@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -34,19 +35,41 @@ function copyFile(srcRel, destRel = srcRel) {
   fs.copyFileSync(src, dest);
 }
 
+function shortHash(buffer) {
+  return createHash('sha256').update(buffer).digest('hex').slice(0, 10);
+}
+
+function copyHashed(srcRel, baseName, ext) {
+  const src = path.join(ROOT, srcRel);
+  if (!fs.existsSync(src)) throw new Error(`Нет исходного файла: ${srcRel}`);
+  const buf = fs.readFileSync(src);
+  const name = `${baseName}.${shortHash(buf)}${ext}`;
+  fs.writeFileSync(path.join(outDir, name), buf);
+  return name;
+}
+
 function buildBackendBundle() {
-  const out = path.join(outDir, 'backend.bundle.js');
+  const tmpOut = path.join(outDir, 'backend.bundle.tmp.js');
   const res = spawnSync(
     process.execPath,
-    [path.join(ROOT, 'scripts/build-offline-bundle.mjs'), '--out', out],
+    [path.join(ROOT, 'scripts/build-offline-bundle.mjs'), '--out', tmpOut],
     { cwd: ROOT, encoding: 'utf8' },
   );
   if (res.status !== 0) {
     throw new Error(`Сборка backend.bundle.js не удалась:\n${res.stdout}\n${res.stderr}`);
   }
+  const buf = fs.readFileSync(tmpOut);
+  fs.rmSync(tmpOut, { force: true });
+  const name = `backend.${shortHash(buf)}.js`;
+  fs.writeFileSync(path.join(outDir, name), buf);
+  return name;
 }
 
-function transformIndexHtml(html) {
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function transformIndexHtml(html, assets) {
   let out = html;
 
   // Маркер PWA выставляется до Telegram-условия в <head>.
@@ -58,13 +81,10 @@ function transformIndexHtml(html) {
   }
 
   // Все локальные ссылки/скрипты — явно относительные ./ для подпапки Pages.
-  // style.css версионируется, чтобы iOS/Safari не отдавал старый кэш после обновления.
-  out = out.replace(
-    /href="style\.css"/g,
-    'href="./style.css?v=' + encodeURIComponent(version) + '"',
-  );
-  out = out.replace(/src="standalone-config\.js"/g, 'src="./standalone-config.js"');
-  out = out.replace(/src="app\.js"/g, 'src="./app.js"');
+  // Имена ассетов хешированы, чтобы старый SW/HTTP-кэш не мог отдать прежнюю версию.
+  out = out.replace(/href="style\.css"/g, `href="./${assets.style}"`);
+  out = out.replace(/src="standalone-config\.js"/g, `src="./${assets.standalone}"`);
+  out = out.replace(/src="app\.js"/g, `src="./${assets.app}"`);
 
   // PWA meta/иконки/manifest.
   if (!out.includes('manifest.webmanifest')) {
@@ -81,17 +101,16 @@ function transformIndexHtml(html) {
   }
 
   // Офлайн-бэкенд и регистрация SW — только в PWA-сборке (в APK их подключает build-apk.sh).
-  if (!out.includes('backend.bundle.js')) {
+  if (!out.includes(assets.backend)) {
+    const re = new RegExp(`(<script src="\\./${escapeRegExp(assets.app)}"></script>)`);
     out = out.replace(
-      /(<script src="\.\/app\.js"><\/script>)/,
-      '<script src="./backend.bundle.js"></script>\n    <script src="./pwa-register.js"></script>\n    $1',
+      re,
+      `<script src="./${assets.backend}"></script>\n    <script src="./${assets.pwaRegister}"></script>\n    $1`,
     );
   }
-  if (!out.includes('pwa-register.js')) {
-    out = out.replace(
-      /(<script src="\.\/app\.js"><\/script>)/,
-      '<script src="./pwa-register.js"></script>\n    $1',
-    );
+  if (!out.includes(assets.pwaRegister)) {
+    const re = new RegExp(`(<script src="\\./${escapeRegExp(assets.app)}"></script>)`);
+    out = out.replace(re, `<script src="./${assets.pwaRegister}"></script>\n    $1`);
   }
   return out;
 }
@@ -112,37 +131,38 @@ fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 // 2. Исходники приложения и иконки (webapp/* → корень dist-pwa).
-const staticFiles = [
-  ['webapp/index.html', 'index.html'],
-  ['webapp/style.css', 'style.css'],
-  ['webapp/app.js', 'app.js'],
-  ['webapp/standalone-config.js', 'standalone-config.js'],
-  ['webapp/pwa-register.js', 'pwa-register.js'],
-  ['webapp/manifest.webmanifest', 'manifest.webmanifest'],
-  ['webapp/icons/apple-touch-icon.png', 'icons/apple-touch-icon.png'],
-  ['webapp/icons/icon-192.png', 'icons/icon-192.png'],
-  ['webapp/icons/icon-512.png', 'icons/icon-512.png'],
-  ['webapp/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png'],
-];
-for (const [src, dest] of staticFiles) copyFile(src, dest);
+// CSS/JS-ассеты получают хеш в имени файла против устаревшего кэша iOS/SW.
+copyFile('webapp/index.html', 'index.html');
+copyFile('webapp/manifest.webmanifest', 'manifest.webmanifest');
+copyFile('webapp/icons/apple-touch-icon.png', 'icons/apple-touch-icon.png');
+copyFile('webapp/icons/icon-192.png', 'icons/icon-192.png');
+copyFile('webapp/icons/icon-512.png', 'icons/icon-512.png');
+copyFile('webapp/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png');
+const assets = {
+  style: copyHashed('webapp/style.css', 'style', '.css'),
+  app: copyHashed('webapp/app.js', 'app', '.js'),
+  standalone: copyHashed('webapp/standalone-config.js', 'standalone-config', '.js'),
+  pwaRegister: copyHashed('webapp/pwa-register.js', 'pwa-register', '.js'),
+  backend: '',
+};
 
-// 3. index.html: подпапочные относительные пути + PWA-теги + offline-бэкенд.
+// 3. Офлайн-бэкенд (общее ядро с Android APK) с хешем в имени.
+assets.backend = buildBackendBundle();
+
+// 4. index.html: подпапочные относительные пути + PWA-теги + offline-бэкенд.
 const indexPath = path.join(outDir, 'index.html');
 const sourceIndex = fs.readFileSync(path.join(ROOT, 'webapp/index.html'), 'utf8');
-fs.writeFileSync(indexPath, transformIndexHtml(sourceIndex));
-
-// 4. Офлайн-бэкенд (общее ядро с Android APK).
-buildBackendBundle();
+fs.writeFileSync(indexPath, transformIndexHtml(sourceIndex, assets));
 
 // 5. SW с уникальной версией и полным precache-списком.
 const precacheUrls = [
   './',
   './index.html',
-  './style.css',
-  './app.js',
-  './standalone-config.js',
-  './backend.bundle.js',
-  './pwa-register.js',
+  `./${assets.style}`,
+  `./${assets.app}`,
+  `./${assets.standalone}`,
+  `./${assets.backend}`,
+  `./${assets.pwaRegister}`,
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

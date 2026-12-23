@@ -43,14 +43,20 @@ try {
   runBuild(outA, 'test-build-a');
   runBuild(outB, 'test-build-b');
 
+  function findAsset(dir, re, label) {
+    const found = fs.readdirSync(dir).find((name) => re.test(name));
+    assert.ok(found, `нет ${label} в dist-pwa`);
+    return found;
+  }
+  const styleFile = findAsset(outA, /^style\.[0-9a-f]{10}\.css$/, 'style.<hash>.css');
+  const appFile = findAsset(outA, /^app\.[0-9a-f]{10}\.js$/, 'app.<hash>.js');
+  const standaloneFile = findAsset(outA, /^standalone-config\.[0-9a-f]{10}\.js$/, 'standalone-config.<hash>.js');
+  const backendFile = findAsset(outA, /^backend\.[0-9a-f]{10}\.js$/, 'backend.<hash>.js');
+  const pwaRegisterFile = findAsset(outA, /^pwa-register\.[0-9a-f]{10}\.js$/, 'pwa-register.<hash>.js');
+
   /* 1. Обязательные файлы и иконки */
   for (const rel of [
     'index.html',
-    'style.css',
-    'app.js',
-    'standalone-config.js',
-    'backend.bundle.js',
-    'pwa-register.js',
     'manifest.webmanifest',
     'sw.js',
     'version.json',
@@ -62,6 +68,15 @@ try {
   ]) {
     ok(fs.existsSync(path.join(outA, rel)), `нет dist-pwa/${rel}`);
   }
+  for (const hashed of [styleFile, appFile, standaloneFile, backendFile, pwaRegisterFile]) {
+    ok(fs.existsSync(path.join(outA, hashed)), `нет dist-pwa/${hashed}`);
+  }
+  ok(
+    !fs.existsSync(path.join(outA, 'style.css')) &&
+      !fs.existsSync(path.join(outA, 'app.js')) &&
+      !fs.existsSync(path.join(outA, 'backend.bundle.js')),
+    'в dist-pwa не должно быть нехешированных дублей ассетов',
+  );
 
   /* 2. index.html: только относительные пути, PWA-теги, offline-бэкенд */
   const html = read(outA, 'index.html');
@@ -70,10 +85,10 @@ try {
   ok(html.includes('href="./icons/icon-192.png"'), 'нет favicon 192');
   ok(html.includes('name="apple-mobile-web-app-capable"'), 'нет apple-mobile-web-app-capable');
   ok(html.includes('name="apple-mobile-web-app-status-bar-style"'), 'нет iOS status bar meta');
-  ok(html.includes('src="./backend.bundle.js"'), 'не подключён offline-бэкенд');
-  ok(html.includes('src="./pwa-register.js"'), 'не подключена регистрация SW');
-  ok(html.includes('src="./app.js"') && html.includes('href="./style.css?v='), 'скрипт/стиль не относительные или style.css без версии');
-  ok(html.includes('href="./style.css?v=test-build-a"'), 'style.css без версии сборки в query');
+  ok(html.includes(`src="./${backendFile}"`), 'не подключён offline-бэкенд');
+  ok(html.includes(`src="./${pwaRegisterFile}"`), 'не подключена регистрация SW');
+  ok(html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`), 'скрипт/стиль не подключены с хешем');
+  ok(html.includes(`src="./${standaloneFile}"`), 'не подключён standalone-config с хешем');
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
   ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
@@ -81,7 +96,7 @@ try {
   const telegramPos = html.indexOf('telegram-web-app.js');
   ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до Telegram-условия');
   ok(html.includes('!window.CARDMINDER_PWA'), 'условие загрузки Telegram не учитывает PWA');
-  const appJs = read(outA, 'app.js');
+  const appJs = read(outA, appFile);
   ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && appJs.includes("APP_MODE = 'local'"), 'app.js не умеет включать локальный режим PWA');
   ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
@@ -116,7 +131,13 @@ try {
     if (url === './') continue;
     ok(fs.existsSync(path.join(outA, url.slice(2))), `precache ссылается на отсутствующий ${url}`);
   }
-  ok(precache.includes('./index.html') && precache.includes('./app.js') && precache.includes('./backend.bundle.js'), 'неполный precache');
+  ok(
+    precache.includes('./index.html') &&
+      precache.includes(`./${appFile}`) &&
+      precache.includes(`./${backendFile}`) &&
+      precache.includes(`./${styleFile}`),
+    'неполный precache',
+  );
   const swCheck = spawnSync(process.execPath, ['--check', path.join(outA, 'sw.js')], { encoding: 'utf8' });
   eq(swCheck.status, 0, 'sw.js синтаксическая ошибка');
 
@@ -129,8 +150,8 @@ try {
   eq(read(outA, '.nojekyll'), '', '.nojekyll не пустой');
 
   /* 6. Offline-бандл: ядро на месте, секретов и реальных данных нет */
-  const bundle = read(outA, 'backend.bundle.js');
-  ok(bundle.includes('CardMinderBackend'), 'backend.bundle.js не регистрирует CardMinderBackend');
+  const bundle = read(outA, backendFile);
+  ok(bundle.includes('CardMinderBackend'), 'backend-бандл не регистрирует CardMinderBackend');
   ok(bundle.includes('buildNotificationSchedule'), 'в бандле нет buildNotificationSchedule');
   ok(bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'), 'в бандле нет браузерного IndexedDB-хранилища');
   ok(bundle.includes('cardminder-vault-v1') && bundle.includes('vault'), 'в бандле нет шифрования сейфа');
@@ -145,7 +166,7 @@ try {
   ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');
   ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
-  const css = read(outA, 'style.css');
+  const css = read(outA, styleFile);
   ok(
     css.includes('safe-area-inset-top') &&
       css.includes('safe-area-inset-bottom') &&
@@ -153,7 +174,7 @@ try {
       css.includes('safe-area-inset-right'),
     'style.css: не все safe-area inset',
   );
-  const icsBundlePart = read(outA, 'backend.bundle.js');
+  const icsBundlePart = bundle;
   ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
