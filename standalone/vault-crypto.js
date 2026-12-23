@@ -18,7 +18,7 @@ export class VaultError extends Error {
   }
 }
 
-function getCrypto() {
+export function getCrypto() {
   const c =
     (typeof globalThis !== 'undefined' && globalThis.crypto) ||
     (typeof self !== 'undefined' && self.crypto) ||
@@ -28,7 +28,7 @@ function getCrypto() {
   return c;
 }
 
-function getSubtle() {
+export function getSubtle() {
   const c = getCrypto();
   if (!c.subtle) throw new VaultError('WebCrypto недоступен (нужен HTTPS-контекст)', 'NO_WEBCRYPTO');
   return c.subtle;
@@ -166,7 +166,7 @@ export function parseVault(value) {
   return env;
 }
 
-export async function deriveVaultKey(passphrase, saltB64, iterations = DEFAULT_PBKDF2_ITERATIONS) {
+export async function deriveVaultKeyRaw(passphrase, saltB64, iterations = DEFAULT_PBKDF2_ITERATIONS) {
   const salt = base64ToBytes(saltB64);
   if (salt.length !== SALT_BYTES) throw new VaultError('Неверная длина соли', 'VAULT_CORRUPT');
   const iter = Number(iterations);
@@ -179,9 +179,9 @@ export async function deriveVaultKey(passphrase, saltB64, iterations = DEFAULT_P
     utf8Encode(String(passphrase == null ? '' : passphrase)),
     { name: 'PBKDF2' },
     false,
-    ['deriveKey'],
+    ['deriveBits'],
   );
-  return subtle.deriveKey(
+  const bits = await subtle.deriveBits(
     {
       name: 'PBKDF2',
       salt,
@@ -189,10 +189,21 @@ export async function deriveVaultKey(passphrase, saltB64, iterations = DEFAULT_P
       hash: 'SHA-256',
     },
     baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
+    256,
   );
+  return new Uint8Array(bits);
+}
+
+export async function importVaultKey(rawKey) {
+  const bytes = rawKey instanceof Uint8Array ? rawKey : new Uint8Array(rawKey);
+  if (bytes.length !== 32) throw new VaultError('Неверная длина ключа сейфа', 'VAULT_KEY');
+  const subtle = getSubtle();
+  return subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function deriveVaultKey(passphrase, saltB64, iterations = DEFAULT_PBKDF2_ITERATIONS) {
+  const raw = await deriveVaultKeyRaw(passphrase, saltB64, iterations);
+  return importVaultKey(raw);
 }
 
 export async function encryptWithKey(plaintext, key, options = {}) {

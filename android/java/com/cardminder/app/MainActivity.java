@@ -11,14 +11,22 @@ import android.view.View;
 import android.view.Window;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 
 public class MainActivity extends Activity {
     public static final String PREFS = "cardminder";
     private static final int REQ_NOTIFICATIONS = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
+    private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
+    private static final String ASSET_PREFIX = "/assets/www/";
+    private static final String START_URL = APP_ORIGIN + ASSET_PREFIX + "index.html";
 
     private WebView webView;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -48,7 +56,32 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setTextZoom(100);
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                try {
+                    Uri uri = request.getUrl();
+                    if (uri == null) return notFound();
+                    String origin = uri.getScheme() + "://" + uri.getHost();
+                    if (!APP_ORIGIN.equals(origin)) return null;
+                    String path = uri.getPath();
+                    if (path == null || !path.startsWith(ASSET_PREFIX)) return notFound();
+                    String rel = path.substring(ASSET_PREFIX.length());
+                    if (rel.isEmpty() || rel.endsWith("/")) rel += "index.html";
+                    if (rel.contains("..")) return notFound();
+                    InputStream in = MainActivity.this.getAssets().open("www/" + rel);
+                    String mime = guessMime(rel);
+                    String encoding = mime.startsWith("text/")
+                            || mime.contains("javascript")
+                            || mime.contains("json")
+                            ? "utf-8"
+                            : null;
+                    return new WebResourceResponse(mime, encoding, in);
+                } catch (Exception err) {
+                    return notFound();
+                }
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -72,7 +105,30 @@ public class MainActivity extends Activity {
         });
         webView.addJavascriptInterface(new WebBridge(this), "CardMinderAndroid");
         setContentView(webView);
-        webView.loadUrl("file:///android_asset/www/index.html");
+        webView.loadUrl(START_URL);
+    }
+
+    private static WebResourceResponse notFound() {
+        return new WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                404,
+                "Not Found",
+                null,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static String guessMime(String path) {
+        String p = path.toLowerCase();
+        if (p.endsWith(".html")) return "text/html";
+        if (p.endsWith(".js")) return "application/javascript";
+        if (p.endsWith(".css")) return "text/css";
+        if (p.endsWith(".json")) return "application/json";
+        if (p.endsWith(".webmanifest")) return "application/manifest+json";
+        if (p.endsWith(".png")) return "image/png";
+        if (p.endsWith(".svg")) return "image/svg+xml";
+        if (p.endsWith(".ico")) return "image/x-icon";
+        return "application/octet-stream";
     }
 
     @Override

@@ -7,7 +7,8 @@ import {
   VAULT_FORMAT,
   DEFAULT_PBKDF2_ITERATIONS,
   SALT_BYTES,
-  deriveVaultKey,
+  deriveVaultKeyRaw,
+  importVaultKey,
   encryptWithKey,
   decryptWithKey,
   parseVault,
@@ -15,6 +16,12 @@ import {
   bytesToBase64,
   VaultError,
 } from './vault-crypto.js';
+import {
+  getDeviceUnlockStatus,
+  enableDeviceUnlock as enableDeviceKey,
+  unlockWithDeviceKey,
+  disableDeviceUnlock as disableDeviceKey,
+} from './device-unlock.js';
 
 const LOCAL_STORAGE_KEY = 'cardminder_local_kv_v1';
 const IDB_NAME = 'cardminder-pwa';
@@ -26,6 +33,7 @@ let mem = null;
 let loadPromise = null;
 let writeChain = Promise.resolve();
 let vaultKey = null;
+let vaultRawKey = null;
 let vaultSalt = null;
 let vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
 let vaultCreatedAt = null;
@@ -317,10 +325,22 @@ async function createVault(passphrase) {
   }
   const salt = bytesToBase64(randomBytes(SALT_BYTES));
   const iterations = DEFAULT_PBKDF2_ITERATIONS;
-  const key = await deriveVaultKey(passphrase, salt, iterations);
-  const previous = { unlocked, vaultKey, vaultSalt, vaultIterations, vaultCreatedAt, mem, loadPromise, writeChain };
+  const rawKey = await deriveVaultKeyRaw(passphrase, salt, iterations);
+  const key = await importVaultKey(rawKey);
+  const previous = {
+    unlocked,
+    vaultKey,
+    vaultRawKey,
+    vaultSalt,
+    vaultIterations,
+    vaultCreatedAt,
+    mem,
+    loadPromise,
+    writeChain,
+  };
   unlocked = true;
   vaultKey = key;
+  vaultRawKey = rawKey;
   vaultSalt = salt;
   vaultIterations = iterations;
   vaultCreatedAt = new Date().toISOString();
@@ -332,6 +352,7 @@ async function createVault(passphrase) {
   } catch (err) {
     unlocked = previous.unlocked;
     vaultKey = previous.vaultKey;
+    vaultRawKey = previous.vaultRawKey;
     vaultSalt = previous.vaultSalt;
     vaultIterations = previous.vaultIterations;
     vaultCreatedAt = previous.vaultCreatedAt;
@@ -357,10 +378,12 @@ async function unlockVault(passphrase) {
     throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
   }
   const env = parseVault(trimmed);
-  const key = await deriveVaultKey(passphrase, env.kdf.salt, env.kdf.iterations);
+  const rawKey = await deriveVaultKeyRaw(passphrase, env.kdf.salt, env.kdf.iterations);
+  const key = await importVaultKey(rawKey);
   const plaintext = await decryptWithKey(env, key);
   unlocked = true;
   vaultKey = key;
+  vaultRawKey = rawKey;
   vaultSalt = env.kdf.salt;
   vaultIterations = env.kdf.iterations;
   vaultCreatedAt = env.meta && env.meta.created_at ? env.meta.created_at : null;
@@ -378,6 +401,7 @@ async function lockVault() {
   }
   unlocked = false;
   vaultKey = null;
+  vaultRawKey = null;
   vaultSalt = null;
   vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
   vaultCreatedAt = null;
@@ -403,11 +427,13 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
     throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
   }
   const env = parseVault(trimmed);
-  const oldKey = await deriveVaultKey(oldPassphrase, env.kdf.salt, env.kdf.iterations);
+  const oldRawKey = await deriveVaultKeyRaw(oldPassphrase, env.kdf.salt, env.kdf.iterations);
+  const oldKey = await importVaultKey(oldRawKey);
   const plaintext = await decryptWithKey(env, oldKey);
   const newSalt = bytesToBase64(randomBytes(SALT_BYTES));
   const iterations = DEFAULT_PBKDF2_ITERATIONS;
-  const newKey = await deriveVaultKey(newPassphrase, newSalt, iterations);
+  const newRawKey = await deriveVaultKeyRaw(newPassphrase, newSalt, iterations);
+  const newKey = await importVaultKey(newRawKey);
   const newEnv = await encryptWithKey(plaintext, newKey, {
     salt: newSalt,
     iterations,
@@ -415,8 +441,14 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
   });
   const mode = await writeRawAsync(JSON.stringify(newEnv));
   cleanupPlaintextArtifacts(mode);
+  try {
+    await disableDeviceKey();
+  } catch (err) {
+    /* noop */
+  }
   if (unlocked) {
     vaultKey = newKey;
+    vaultRawKey = newRawKey;
     vaultSalt = newSalt;
     vaultIterations = iterations;
     vaultCreatedAt = newEnv.meta.created_at;
@@ -424,6 +456,70 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
     loadPromise = Promise.resolve(mem);
   }
   return { ok: true };
+}
+
+async function unlockWithRawKey(rawKeyInput) {
+  const rawKey = rawKeyInput instanceof Uint8Array ? rawKeyInput : new Uint8Array(rawKeyInput || []);
+  if (rawKey.length !== 32) throw new VaultError('Некорректный ключ сейфа', 'VAULT_KEY');
+  const raw = await readRawAsync();
+  const trimmed = String(raw == null ? '' : raw).trim();
+  if (!trimmed || trimmed === '{}') throw new VaultError('Сейф ещё не создан', 'VAULT_NOT_CREATED');
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
+  }
+  const env = parseVault(trimmed);
+  const key = await importVaultKey(rawKey);
+  const plaintext = await decryptWithKey(env, key);
+  unlocked = true;
+  vaultKey = key;
+  vaultRawKey = new Uint8Array(rawKey);
+  vaultSalt = env.kdf.salt;
+  vaultIterations = env.kdf.iterations;
+  vaultCreatedAt = env.meta && env.meta.created_at ? env.meta.created_at : null;
+  mem = parseKv(plaintext);
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  return { ok: true };
+}
+
+async function enableDeviceUnlock() {
+  if (!unlocked || !vaultRawKey) {
+    throw new VaultError('Сначала разблокируйте сейф', 'VAULT_LOCKED');
+  }
+  return enableDeviceKey(vaultRawKey);
+}
+
+async function unlockWithDevice() {
+  if (unlocked) return { ok: true, method: 'unlocked' };
+  const res = await unlockWithDeviceKey();
+  if (!res || !res.ok || !res.rawKey) {
+    return { ok: false, method: res && res.method ? res.method : null };
+  }
+  try {
+    await unlockWithRawKey(res.rawKey);
+    return { ok: true, method: res.method };
+  } catch (err) {
+    try {
+      await disableDeviceKey();
+    } catch (disableErr) {
+      /* noop */
+    }
+    return {
+      ok: false,
+      method: res.method || null,
+      error: err && err.message ? err.message : 'device key invalid',
+    };
+  }
+}
+
+async function disableDeviceUnlock() {
+  await disableDeviceKey();
+  return { ok: true };
+}
+
+async function deviceUnlockStatus() {
+  return getDeviceUnlockStatus();
 }
 
 export const vault = {
@@ -434,6 +530,10 @@ export const vault = {
   unlock: unlockVault,
   lock: lockVault,
   changePassphrase: changePassphrase,
+  enableDeviceUnlock: enableDeviceUnlock,
+  unlockWithDevice: unlockWithDevice,
+  disableDeviceUnlock: disableDeviceUnlock,
+  deviceUnlockStatus: deviceUnlockStatus,
   isUnlocked: function () {
     return unlocked;
   },

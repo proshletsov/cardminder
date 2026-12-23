@@ -9,6 +9,9 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 
@@ -16,8 +19,17 @@ import org.json.JSONObject;
 
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 public class WebBridge {
+    private static final String VAULT_KEY_ALIAS = "cardminder_vault_wrap";
+    private static final String PREF_WRAPPED_KEY = "vault_wrapped_key";
+
     private final MainActivity activity;
 
     public WebBridge(MainActivity activity) {
@@ -82,6 +94,99 @@ public class WebBridge {
     @JavascriptInterface
     public void notifyNow(String text) {
         LocalNotificationScheduler.showNow(activity, text);
+    }
+
+    @JavascriptInterface
+    public boolean vaultKeySave(String rawKeyBase64) {
+        try {
+            byte[] raw = Base64.decode(rawKeyBase64, Base64.DEFAULT);
+            if (raw == null || raw.length != 32) return false;
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(VAULT_KEY_ALIAS)) {
+                KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+                KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                        VAULT_KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setUserAuthenticationRequired(false)
+                        .build();
+                kg.init(spec);
+                kg.generateKey();
+            }
+            SecretKey key = (SecretKey) ks.getKey(VAULT_KEY_ALIAS, null);
+            if (key == null) return false;
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            byte[] ct = cipher.doFinal(raw);
+            byte[] combined = new byte[1 + iv.length + ct.length];
+            combined[0] = (byte) iv.length;
+            System.arraycopy(iv, 0, combined, 1, iv.length);
+            System.arraycopy(ct, 0, combined, 1 + iv.length, ct.length);
+            String encoded = Base64.encodeToString(combined, Base64.NO_WRAP);
+            activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_WRAPPED_KEY, encoded)
+                    .apply();
+            return true;
+        } catch (Exception err) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String vaultKeyLoad() {
+        try {
+            String encoded = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                    .getString(PREF_WRAPPED_KEY, "");
+            if (encoded == null || encoded.isEmpty()) return "";
+            byte[] combined = Base64.decode(encoded, Base64.DEFAULT);
+            if (combined.length < 2) return "";
+            int ivLen = combined[0] & 0xff;
+            if (ivLen < 12 || ivLen > 16 || combined.length <= 1 + ivLen) return "";
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (!ks.containsAlias(VAULT_KEY_ALIAS)) return "";
+            SecretKey key = (SecretKey) ks.getKey(VAULT_KEY_ALIAS, null);
+            if (key == null) return "";
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, combined, 1, ivLen));
+            byte[] raw = cipher.doFinal(combined, 1 + ivLen, combined.length - 1 - ivLen);
+            if (raw.length != 32) return "";
+            return Base64.encodeToString(raw, Base64.NO_WRAP);
+        } catch (Exception err) {
+            return "";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean vaultKeyAvailable() {
+        try {
+            String encoded = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                    .getString(PREF_WRAPPED_KEY, "");
+            return encoded != null && !encoded.isEmpty();
+        } catch (Exception err) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public boolean vaultKeyClear() {
+        try {
+            activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(PREF_WRAPPED_KEY)
+                    .apply();
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(VAULT_KEY_ALIAS)) ks.deleteEntry(VAULT_KEY_ALIAS);
+            return true;
+        } catch (Exception err) {
+            return false;
+        }
     }
 
     @JavascriptInterface

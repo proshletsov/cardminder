@@ -19,6 +19,8 @@ import {
   encryptWithKey,
   decryptWithKey,
   deriveVaultKey,
+  deriveVaultKeyRaw,
+  importVaultKey,
   reencryptVault,
   parseVault,
   isVaultEnvelope,
@@ -170,13 +172,22 @@ async function testCrypto() {
   await rejectsCode(Promise.resolve().then(() => parseVault(badSalt)), 'VAULT_CORRUPT', 'короткая соль отклонена');
 
   // 310 000 итераций по умолчанию и понижение для быстрых тестовых конвертов.
+  const rawKey = await deriveVaultKeyRaw('фраза', env.kdf.salt, 10000);
+  eq(rawKey instanceof Uint8Array, true, 'deriveVaultKeyRaw: Uint8Array');
+  eq(rawKey.length, 32, 'deriveVaultKeyRaw: 32 байта');
+  const importedKey = await importVaultKey(rawKey);
   const key = await deriveVaultKey('фраза', env.kdf.salt, 10000);
+  const rawSame = await encryptWithKey('quick', importedKey, {
+    salt: env.kdf.salt,
+    iterations: 10000,
+  });
+  eq(await decryptWithKey(rawSame, key), 'quick', 'raw-key и deriveVaultKey совместимы');
   const fast = await encryptWithKey('quick', key, {
     salt: env.kdf.salt,
     iterations: 10000,
   });
   eq(fast.kdf.iterations, 10000, 'encryptWithKey: итерации');
-  eq(await decryptWithKey(fast, key), 'quick', 'decryptWithKey: расшифровка');
+  eq(await decryptWithKey(fast, importedKey), 'quick', 'decryptWithKey: расшифровка');
 
   const reenc = await reencryptVault(env, 'парольная фраза', 'новая фраза', { iterations: 10000 });
   ok(reenc.kdf.salt !== env.kdf.salt, 'reencryptVault: новая соль');

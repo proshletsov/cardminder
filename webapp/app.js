@@ -216,6 +216,7 @@
     onboardingChecked: false,
     setup: false,
     vaultGate: false,
+    deviceUnlock: null,
   };
 
   let toastTimer = null;
@@ -831,6 +832,50 @@
     if (el) el.textContent = errorText || '';
   }
 
+  function deviceUnlockMethodLabel(method) {
+    if (method === 'webauthn-prf') return 'Face ID / отпечаток';
+    if (method === 'android-keystore') return 'Android Keystore';
+    if (method === 'indexeddb-key') return 'ключ устройства';
+    return 'быстрый вход';
+  }
+
+  async function refreshDeviceUnlockState() {
+    if (
+      !vaultSupport() ||
+      !window.CardMinderBackend.vault ||
+      typeof window.CardMinderBackend.vault.deviceUnlockStatus !== 'function'
+    ) {
+      state.deviceUnlock = null;
+      return null;
+    }
+    try {
+      state.deviceUnlock = await window.CardMinderBackend.vault.deviceUnlockStatus();
+    } catch (err) {
+      state.deviceUnlock = null;
+    }
+    return state.deviceUnlock;
+  }
+
+  async function ensureDeviceUnlockEnabled() {
+    if (
+      !vaultSupport() ||
+      !window.CardMinderBackend.vault ||
+      typeof window.CardMinderBackend.vault.enableDeviceUnlock !== 'function'
+    ) {
+      return null;
+    }
+    try {
+      const status = await refreshDeviceUnlockState();
+      if (status && status.enabled) return status;
+      if (status && status.supported === false) return status;
+      await window.CardMinderBackend.vault.enableDeviceUnlock();
+      return await refreshDeviceUnlockState();
+    } catch (err) {
+      console.warn('enableDeviceUnlock failed', err);
+      return refreshDeviceUnlockState();
+    }
+  }
+
   function showVaultSetupScreen(isLegacy, errorText) {
     state.vaultGate = true;
     state.setup = true;
@@ -851,6 +896,7 @@
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
       '<div class="field-hint">Фраза не хранится и не передаётся. Без неё расшифровать данные невозможно — сохраните её в надёжном месте.</div>' +
+      '<div class="field-hint">После создания включится быстрый вход на этом устройстве (Face ID / Android Keystore / защищённый ключ браузера), если он поддерживается.</div>' +
       '<div class="setup-error" id="vault-error">' +
       esc(errorText || '') +
       '</div>' +
@@ -861,20 +907,33 @@
     if (viewEl) viewEl.scrollTop = 0;
   }
 
-  function showVaultUnlockScreen(errorText) {
+  function showVaultUnlockScreen(errorText, deviceInfo) {
     state.vaultGate = true;
     state.setup = true;
     state.loading = false;
     setAppModeUi();
+    const hasDevice = Boolean(deviceInfo && deviceInfo.enabled);
+    const deviceBlock = hasDevice
+      ? '<button type="button" class="btn btn-primary" data-action="vault-device-unlock">🔓 Быстрый вход (' +
+        esc(deviceUnlockMethodLabel(deviceInfo.method)) +
+        ')</button><div class="field-hint" style="text-align:center">или введите парольную фразу</div>'
+      : '';
     const html =
       '<div class="setup-screen">' +
-      '<div class="setup-hero"><div class="setup-logo">🔒</div><div class="setup-title">Сейф заблокирован</div><div class="setup-subtitle">Введите парольную фразу, чтобы расшифровать данные на этом устройстве.</div></div>' +
+      '<div class="setup-hero"><div class="setup-logo">🔒</div><div class="setup-title">Сейф заблокирован</div><div class="setup-subtitle">' +
+      (hasDevice
+        ? 'Разблокируйте быстрым входом или введите парольную фразу.'
+        : 'Введите парольную фразу, чтобы расшифровать данные на этом устройстве.') +
+      '</div></div>' +
       '<div class="section-card setup-option">' +
+      deviceBlock +
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" placeholder="парольная фраза"></div>' +
       '<div class="setup-error" id="vault-error">' +
       esc(errorText || '') +
       '</div>' +
-      '<button type="button" class="btn btn-primary" data-action="vault-unlock">🔓 Разблокировать</button>' +
+      '<button type="button" class="btn ' +
+      (hasDevice ? 'btn-ghost' : 'btn-primary') +
+      '" data-action="vault-unlock">🔓 Разблокировать</button>' +
       '</div>' +
       '</div>';
     if (viewEl) viewEl.innerHTML = html;
@@ -912,17 +971,31 @@
       status = 'corrupt';
     }
     if (status === 'unlocked') {
-      onVaultUnlocked();
+      await onVaultUnlocked();
       return true;
     }
     if (status === 'empty') showVaultSetupScreen(false, '');
     else if (status === 'legacy') showVaultSetupScreen(true, '');
-    else if (status === 'locked') showVaultUnlockScreen('');
-    else showVaultCorruptScreen('');
+    else if (status === 'locked') {
+      await refreshDeviceUnlockState();
+      const deviceInfo = state.deviceUnlock;
+      if (deviceInfo && deviceInfo.enabled && deviceInfo.method !== 'webauthn-prf') {
+        try {
+          const res = await window.CardMinderBackend.vault.unlockWithDevice();
+          if (res && res.ok) {
+            await onVaultUnlocked();
+            return true;
+          }
+        } catch (err) {
+          /* покажем экран с фразой */
+        }
+      }
+      showVaultUnlockScreen('', deviceInfo);
+    } else showVaultCorruptScreen('');
     return true;
   }
 
-  function onVaultUnlocked() {
+  async function onVaultUnlocked() {
     state.vaultGate = false;
     state.setup = false;
     state.loading = true;
@@ -937,6 +1010,7 @@
     } catch (err) {
       /* noop */
     }
+    await refreshDeviceUnlockState();
     setAppModeUi();
     refresh();
   }
@@ -968,7 +1042,8 @@
       if (pass2El) pass2El.value = '';
       haptic('success');
       toast(res && res.migrated ? '🔐 Данные зашифрованы' : '🔐 Сейф создан');
-      onVaultUnlocked();
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
     } catch (err) {
       const msg = err && (err.message || err.description) ? err.message || err.description : 'Не удалось создать сейф';
       setVaultError(msg);
@@ -1001,7 +1076,8 @@
       await window.CardMinderBackend.vault.unlock(pass);
       if (passEl) passEl.value = '';
       haptic('success');
-      onVaultUnlocked();
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
     } catch (err) {
       const msg = err && (err.message || err.description) ? err.message || err.description : 'Неверная парольная фраза';
       setVaultError(msg);
@@ -1013,6 +1089,79 @@
       }
     } finally {
       state.busy = false;
+    }
+  }
+
+  async function vaultUnlockWithDeviceFromUi(btn) {
+    if (state.busy) return;
+    setVaultError('');
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Проверка…';
+    }
+    try {
+      const res = await window.CardMinderBackend.vault.unlockWithDevice();
+      if (res && res.ok) {
+        haptic('success');
+        await onVaultUnlocked();
+        return;
+      }
+      setVaultError('Быстрый вход недоступен — введите парольную фразу');
+      haptic('error');
+      await refreshDeviceUnlockState();
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } catch (err) {
+      setVaultError('Быстрый вход недоступен — введите парольную фразу');
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function enableDeviceUnlockFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.enableDeviceUnlock();
+      await refreshDeviceUnlockState();
+      haptic('success');
+      toast('🔓 Быстрый вход включён');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось включить быстрый вход'), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+      render();
+    }
+  }
+
+  async function disableDeviceUnlockFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.disableDeviceUnlock();
+      await refreshDeviceUnlockState();
+      haptic('selection');
+      toast('🔓 Быстрый вход выключен');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ Не удалось выключить быстрый вход', 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+      render();
     }
   }
 
@@ -2161,6 +2310,14 @@
       (vaultSupport()
         ? '<div class="section-title">🔐 Шифрование данных</div>' +
           '<div class="field-hint">Локальные данные зашифрованы: cardminder-vault-v1 (AES-256-GCM + PBKDF2-SHA256, 310 000 итераций). Парольная фраза на устройстве не хранится.</div>' +
+          '<div class="field-hint">Быстрый вход: <b>' +
+          (state.deviceUnlock && state.deviceUnlock.enabled
+            ? 'включён (' + esc(deviceUnlockMethodLabel(state.deviceUnlock.method)) + ')'
+            : 'выключен') +
+          '</b></div>' +
+          (state.deviceUnlock && state.deviceUnlock.enabled
+            ? '<button type="button" class="btn btn-ghost" data-action="disable-device-unlock">🔓 Выключить быстрый вход</button>'
+            : '<button type="button" class="btn btn-ghost" data-action="enable-device-unlock">🔓 Включить быстрый вход</button>') +
           '<button type="button" class="btn btn-ghost" data-action="change-passphrase">🔑 Сменить парольную фразу</button>' +
           '<button type="button" class="btn btn-ghost" data-action="lock-vault">🔒 Заблокировать сейчас</button>' +
           '</div>'
@@ -3288,6 +3445,12 @@
       createVaultFromUi(btn);
     } else if (action === 'vault-unlock') {
       unlockVaultFromUi(btn);
+    } else if (action === 'vault-device-unlock') {
+      vaultUnlockWithDeviceFromUi(btn);
+    } else if (action === 'enable-device-unlock') {
+      enableDeviceUnlockFromUi(btn);
+    } else if (action === 'disable-device-unlock') {
+      disableDeviceUnlockFromUi(btn);
     } else if (action === 'vault-reload') {
       window.location.reload();
     } else if (action === 'change-passphrase') {

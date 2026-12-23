@@ -53,10 +53,12 @@ const PUBLIC_FILES = [
   'scripts/build-pwa.mjs',
   'scripts/build-offline-bundle.mjs',
   'scripts/build-apk.sh',
+  'scripts/test-device-unlock.mjs',
   'scripts/test-offline.mjs',
   'scripts/test-pwa.mjs',
   'scripts/test-vault.mjs',
   'scripts/verify-pwa.mjs',
+  'standalone/device-unlock.js',
   'standalone/local-backend-entry.js',
   'standalone/local-config.js',
   'standalone/local-seed.js',
@@ -150,7 +152,7 @@ check('SW-шаблон и PWA-регистрация', () => {
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'verify:pwa', 'check:pwa', 'test:offline']) {
+  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'verify:pwa', 'check:pwa', 'test:offline']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');
@@ -158,15 +160,27 @@ check('Скрипты сборки и публичные тесты', () => {
   assert(build.includes('manifest.webmanifest') && build.includes('version.json'), 'build-pwa не копирует manifest/version');
   assert(build.includes('precacheUrls') && build.includes('buildServiceWorker'), 'build-pwa не генерирует precache SW');
   const app = read('webapp/app.js');
-  for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'changePassphrase', 'lock-vault']) {
+  for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'vault-device-unlock', 'changePassphrase', 'lock-vault']) {
     assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
   }
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
   assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');
+  assert(crypto.includes('deriveVaultKeyRaw') && crypto.includes('importVaultKey'), 'vault-crypto: нет raw-key API для устройства');
   const localSdk = read('standalone/local-sdk.js');
   assert(localSdk.includes('vault-crypto.js') && localSdk.includes('VAULT_LOCKED'), 'local-sdk не подключён к сейфу');
-  return 'build:pwa, test:pwa, test:vault, verify:pwa, check:pwa, test:offline; UI и крипто-хуки на месте';
+  assert(localSdk.includes('device-unlock.js') && localSdk.includes('unlockWithDevice'), 'local-sdk не подключён к быстрой разблокировке');
+  const device = read('standalone/device-unlock.js');
+  assert(device.includes('webauthn-prf') && device.includes('indexeddb-key') && device.includes('android-keystore'), 'device-unlock: нет методов разблокировки');
+  assert(device.includes('vaultKeySave') && device.includes('vaultKeyLoad'), 'device-unlock: нет Android-моста');
+  const mainActivity = read('android/java/com/cardminder/app/MainActivity.java');
+  assert(mainActivity.includes('https://appassets.androidplatform.net'), 'MainActivity: нет secure origin для WebView');
+  assert(mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'), 'MainActivity: нет раздачи assets по HTTPS-origin');
+  const webBridge = read('android/java/com/cardminder/app/WebBridge.java');
+  for (const m of ['vaultKeySave', 'vaultKeyLoad', 'vaultKeyAvailable', 'vaultKeyClear', 'AndroidKeyStore']) {
+    assert(webBridge.includes(m), `WebBridge: нет ${m}`);
+  }
+  return 'build:pwa, test:pwa, test:vault, test:device, verify:pwa, check:pwa, test:offline; UI, крипто и platform-хуки на месте';
 });
 
 check('GitHub Actions: деплой только dist-pwa', () => {
