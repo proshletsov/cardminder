@@ -34,10 +34,39 @@ function parseRetryAfter(value) {
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+function sleep(ms) {
+  return new Promise(function (resolve) {
+    if (typeof setTimeout === 'function') setTimeout(resolve, ms);
+    else resolve();
+  });
+}
+
+async function fetchWithRetry(fetchFn, url, options) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetchFn(url, options);
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await sleep(300 * (attempt + 1));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        await sleep(300 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new SyncError('Нет связи с Яндекс Диском', 'NETWORK');
+}
+
 async function request(fetchFn, url, options, token) {
   let res;
   try {
-    res = await fetchFn(url, { referrerPolicy: 'no-referrer', ...(options || {}) });
+    res = await fetchWithRetry(fetchFn, url, { referrerPolicy: 'no-referrer', ...(options || {}) });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском', 'NETWORK');
   }
@@ -110,7 +139,7 @@ export async function downloadResource(token, path, fetchFn) {
   if (!info || !info.href) throw new SyncError('Яндекс Диск не вернул ссылку на скачивание', 'API');
   let res;
   try {
-    res = await f(info.href, {
+    res = await fetchWithRetry(f, info.href, {
       method: info.method || 'GET',
       headers: authHeaders(token),
       credentials: 'omit',
@@ -135,7 +164,7 @@ export async function uploadResource(token, path, content, fetchFn) {
   if (!info || !info.href) throw new SyncError('Яндекс Диск не вернул ссылку на загрузку', 'API');
   let res;
   try {
-    res = await f(info.href, {
+    res = await fetchWithRetry(f, info.href, {
       method: info.method || 'PUT',
       body: content,
       credentials: 'omit',

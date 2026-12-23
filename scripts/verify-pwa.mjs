@@ -205,6 +205,17 @@ check('Скрипты сборки и публичные тесты', () => {
     'downloadEncryptedBackup',
     'JSON-файл содержит все карты, суммы и историю',
     'exportEncrypted',
+    'importEncrypted',
+    'handleEncryptedImport',
+    'passphraseStrength',
+    'updatePassphraseStrength',
+    'AUTO_LOCK_BG_MS',
+    'setupAutoLock',
+    'maybeAutoSync',
+    'YANDEX_OAUTH_STATE_KEY',
+    'randomOAuthState',
+    'android-biometric',
+    'Импорт из JSON / .enc',
     'openSyncConflictModal',
     'sync-passphrase-submit',
     'await syncLocalNotifications();',
@@ -257,12 +268,15 @@ check('Скрипты сборки и публичные тесты', () => {
   const yandex = read('standalone/yandex-sync.js');
   assert(yandex.includes('cloud-api.yandex.net') && yandex.includes('app:/vault.enc'), 'yandex-sync: нет API/пути сейфа');
   assert(yandex.includes('app:/backups') && yandex.includes('backupRemoteVault'), 'yandex-sync: нет бэкапов/ротации');
+  assert(yandex.includes('fetchWithRetry'), 'yandex-sync: нет retry/backoff');
   assert(localSdk.includes('yandex-sync.js') && localSdk.includes('syncNow'), 'local-sdk: нет синхронизации Яндекс Диска');
+  assert(localSdk.includes('importEncryptedVault') && localSdk.includes('VAULT_COOLDOWN'), 'local-sdk: нет импорта .enc/задержки попыток');
   const mainActivity = read('android/java/com/cardminder/app/MainActivity.java');
   assert(mainActivity.includes('https://appassets.androidplatform.net'), 'MainActivity: нет secure origin для WebView');
   assert(mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'), 'MainActivity: нет раздачи assets по HTTPS-origin');
+  assert(mainActivity.includes('startVaultKeyAuth') && mainActivity.includes('createConfirmDeviceCredentialIntent'), 'MainActivity: нет подтверждения личности для быстрого входа');
   const webBridge = read('android/java/com/cardminder/app/WebBridge.java');
-  for (const m of ['vaultKeySave', 'vaultKeyLoad', 'vaultKeyAvailable', 'vaultKeyClear', 'AndroidKeyStore']) {
+  for (const m of ['vaultKeySave', 'vaultKeyLoad', 'vaultKeyAvailable', 'vaultKeyClear', 'vaultKeyAuthRequired', 'vaultKeyRequestAuth', 'AndroidKeyStore']) {
     assert(webBridge.includes(m), `WebBridge: нет ${m}`);
   }
   return 'build:pwa, test:pwa, test:vault, test:device, test:owners, test:sync, verify:pwa, check:pwa, test:offline; UI, крипто, owners, sync и platform-хуки на месте';

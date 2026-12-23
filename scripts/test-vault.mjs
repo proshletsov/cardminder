@@ -396,6 +396,71 @@ async function testBackendVault() {
   const cpState = await cpApp.backend.invoke('getState', {});
   eq(cpState.cards.length, 1, 'changePassphraseWithCurrentKey: карта на месте');
   eq(cpState.cards[0].name, 'Карта при смене фразы', 'changePassphraseWithCurrentKey: имя карты');
+
+  // Импорт зашифрованного .enc из файла
+  const expStorage = { raw: '{}' };
+  const expApp = loadBackend(expStorage);
+  await expApp.backend.vault.create(PASS);
+  await expApp.backend.invoke('saveCard', {
+    name: 'Карта из .enc',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 4321,
+    grace_days: 100,
+    due_date: '2027-06-03',
+  });
+  const exportedFile = await expApp.backend.vault.exportEncrypted();
+  const impStorage = { raw: '{}' };
+  const impApp = loadBackend(impStorage);
+  await impApp.backend.vault.create('other-pass');
+  await impApp.backend.invoke('saveCard', {
+    name: 'Локальная чужая',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 1,
+    grace_days: 100,
+    due_date: '2027-06-04',
+  });
+  const impNeedPass = await impApp.backend.vault
+    .importEncrypted({ content: exportedFile.content })
+    .then(() => null)
+    .catch((e) => e);
+  ok(impNeedPass && impNeedPass.code === 'PASSPHRASE_REQUIRED', 'importEncrypted: другая соль → нужна фраза');
+  const impRes = await impApp.backend.vault.importEncrypted({
+    content: exportedFile.content,
+    passphrase: PASS,
+  });
+  eq(impRes.ok, true, 'importEncrypted: ok');
+  eq(impRes.key_changed, true, 'importEncrypted: ключ принят из файла');
+  const impState = await impApp.backend.invoke('getState', {});
+  eq(impState.cards.length, 1, 'importEncrypted: карты из файла');
+  eq(impState.cards[0].name, 'Карта из .enc', 'importEncrypted: имя карты');
+  await impApp.backend.vault.lock();
+  await impApp.backend.vault.unlock(PASS);
+  ok((await impApp.backend.invoke('getState', {})).cards.length === 1, 'importEncrypted: сейф открывается фразой из файла');
+
+  // Задержка после нескольких неверных парольных фраз
+  const cdMap = new Map();
+  const cdApp = loadBackend(
+    { raw: '{}' },
+    {
+      localStorage: {
+        getItem: (k) => (cdMap.has(k) ? cdMap.get(k) : null),
+        setItem: (k, v) => cdMap.set(k, String(v)),
+        removeItem: (k) => cdMap.delete(k),
+      },
+    },
+  );
+  await cdApp.backend.vault.create(PASS);
+  await cdApp.backend.vault.lock();
+  for (let i = 0; i < 2; i++) {
+    const e = await cdApp.backend.vault.unlock('wrong').then(() => null).catch((err) => err);
+    ok(e && e.code === 'VAULT_AUTH', 'cooldown: ошибка ' + (i + 1));
+  }
+  const thirdErr = await cdApp.backend.vault.unlock('wrong').then(() => null).catch((err) => err);
+  ok(thirdErr && thirdErr.code === 'VAULT_AUTH' && /Повторите через/.test(thirdErr.message), 'cooldown: после 3 ошибок задержка');
+  const blocked = await cdApp.backend.vault.unlock(PASS).then(() => null).catch((err) => err);
+  ok(blocked && blocked.code === 'VAULT_COOLDOWN', 'cooldown: немедленная попытка отклонена с VAULT_COOLDOWN');
 }
 
 try {

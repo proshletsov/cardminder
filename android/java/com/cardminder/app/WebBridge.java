@@ -1,5 +1,6 @@
 package com.cardminder.app;
 
+import android.app.KeyguardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -160,6 +161,21 @@ public class WebBridge {
         } catch (Exception err) {
             return "";
         }
+    }
+
+    @JavascriptInterface
+    public boolean vaultKeyAuthRequired() {
+        try {
+            KeyguardManager km = (KeyguardManager) activity.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isDeviceSecure();
+        } catch (Exception err) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void vaultKeyRequestAuth(String requestId) {
+        activity.startVaultKeyAuth(requestId == null ? "" : requestId);
     }
 
     @JavascriptInterface

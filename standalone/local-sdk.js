@@ -43,6 +43,8 @@ const IDB_RECORD_KEY = 'local_kv_v1';
 const LEGACY_STATE_CACHE_KEY = 'cardminder_state_cache_local_v2';
 const YANDEX_TOKEN_KEY = 'cardminder_yandex_token_v1';
 const YANDEX_META_KEY = 'cardminder_yandex_sync_v1';
+const VAULT_FAIL_KEY = 'cardminder_vault_fail_v1';
+let vaultFailMemory = { count: 0, until: 0 };
 
 let mem = null;
 let loadPromise = null;
@@ -376,12 +378,21 @@ async function createVault(passphrase) {
     writeChain = previous.writeChain;
     throw err;
   }
+  clearVaultFail();
   return { ok: true, migrated };
 }
 
 async function unlockVault(passphrase) {
   if (typeof passphrase !== 'string' || !passphrase) {
     throw new VaultError('Введите парольную фразу', 'VAULT_PASS');
+  }
+  const failState = getVaultFailState();
+  const cooldownMs = failState.until - Date.now();
+  if (cooldownMs > 0) {
+    throw new VaultError(
+      'Слишком много неверных попыток. Повторите через ' + Math.ceil(cooldownMs / 1000) + ' с.',
+      'VAULT_COOLDOWN',
+    );
   }
   const raw = await readRawAsync();
   const trimmed = String(raw == null ? '' : raw).trim();
@@ -393,9 +404,22 @@ async function unlockVault(passphrase) {
     throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
   }
   const env = parseVault(trimmed);
-  const rawKey = await deriveVaultKeyRaw(passphrase, env.kdf.salt, env.kdf.iterations);
-  const key = await importVaultKey(rawKey);
-  const plaintext = await decryptWithKey(env, key);
+  let rawKey = null;
+  let key = null;
+  let plaintext = null;
+  try {
+    rawKey = await deriveVaultKeyRaw(passphrase, env.kdf.salt, env.kdf.iterations);
+    key = await importVaultKey(rawKey);
+    plaintext = await decryptWithKey(env, key);
+  } catch (err) {
+    const info = await registerVaultFail();
+    const msg =
+      info.delay > 0
+        ? 'Неверная парольная фраза. Повторите через ' + Math.ceil(info.delay / 1000) + ' с.'
+        : 'Неверная парольная фраза или повреждённый сейф';
+    throw new VaultError(msg, err && err.code === 'VAULT_AUTH' ? 'VAULT_AUTH' : err.code || 'VAULT_AUTH');
+  }
+  clearVaultFail();
   unlocked = true;
   vaultKey = key;
   vaultRawKey = rawKey;
@@ -491,6 +515,7 @@ async function resetVault() {
   lsRemove(YANDEX_TOKEN_KEY);
   lsRemove(YANDEX_META_KEY);
   lsRemove(LEGACY_STATE_CACHE_KEY);
+  clearVaultFail();
   unlocked = false;
   vaultKey = null;
   vaultRawKey = null;
@@ -516,6 +541,69 @@ async function exportVaultEncrypted() {
     content: raw,
     format: env.format,
   };
+}
+
+function getVaultFailState() {
+  const raw = lsGet(VAULT_FAIL_KEY);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { count: Number(parsed.count) || 0, until: Number(parsed.until) || 0 };
+      }
+    } catch (err) {
+      /* noop */
+    }
+  }
+  return { count: vaultFailMemory.count || 0, until: vaultFailMemory.until || 0 };
+}
+
+function saveVaultFailState(state) {
+  vaultFailMemory = { count: state.count || 0, until: state.until || 0 };
+  const text = JSON.stringify(vaultFailMemory);
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(VAULT_FAIL_KEY, text);
+  } catch (err) {
+    /* noop */
+  }
+}
+
+function clearVaultFail() {
+  vaultFailMemory = { count: 0, until: 0 };
+  lsRemove(VAULT_FAIL_KEY);
+}
+
+async function registerVaultFail() {
+  const prev = getVaultFailState();
+  const now = Date.now();
+  const count = (prev.count || 0) + 1;
+  let delay = 0;
+  if (count >= 5) delay = 8000;
+  else if (count >= 3) delay = 2000;
+  saveVaultFailState({ count, until: now + delay });
+  return { count, delay };
+}
+
+async function importEncryptedVault(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const content = String(input.content || '').trim();
+  if (!content) throw new VaultError('Файл пуст или повреждён', 'VAULT_CORRUPT');
+  const parsed = parseJsonObject(content);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new VaultError('Файл не является сейфом cardminder-vault-v1', 'VAULT_FORMAT');
+  }
+  if (!unlocked || !vaultKey) throw new VaultError('Сначала разблокируйте текущий сейф', 'VAULT_LOCKED');
+  await writeChain;
+  const prevMeta = getSyncMetaStore();
+  const applied = await applyRemoteVaultText(
+    content,
+    { modified: null, md5: null },
+    input.passphrase ? String(input.passphrase) : '',
+    null,
+  );
+  if (Object.keys(prevMeta).length) saveSyncMetaStore(prevMeta);
+  else lsRemove(YANDEX_META_KEY);
+  return { ok: true, restored: true, key_changed: applied.keyChanged };
 }
 
 async function changePassphraseWithCurrentKey(newPassphrase) {
@@ -982,16 +1070,51 @@ async function syncNow(rawInput) {
       last_synced_at: new Date().toISOString(),
     };
   }
+  let localUpdated = null;
+  try {
+    const lenv = JSON.parse(localText);
+    localUpdated = lenv && lenv.meta && lenv.meta.updated_at ? lenv.meta.updated_at : null;
+  } catch (err) {
+    /* noop */
+  }
+  const localMap = await ensureLoaded();
+  const localCardsArr = localMap.get('cardminder:cards');
+  let remoteCards = null;
+  let remoteUpdated = null;
+  try {
+    const remoteText = await downloadResource(token, SYNC_VAULT_PATH, fetchFn);
+    const renv = parseJsonObject(remoteText);
+    remoteUpdated = renv && renv.meta && renv.meta.updated_at ? renv.meta.updated_at : null;
+    if (renv) {
+      try {
+        const plain = await decryptWithKey(renv, vaultKey);
+        const rmap = parseKv(plain);
+        const rcards = rmap.get('cardminder:cards');
+        if (Array.isArray(rcards)) remoteCards = rcards.length;
+      } catch (err) {
+        /* облачный сейф с другой солью — число карт не показываем */
+      }
+    }
+  } catch (err) {
+    /* не критично для диалога конфликта */
+  }
   return {
     ok: true,
     status: 'conflict',
     local_changed: true,
     remote_changed: true,
     remote: {
+      cards: remoteCards,
+      updated_at: remoteUpdated,
       md5: remoteMeta.md5 || null,
       revision: remoteMeta.revision != null ? remoteMeta.revision : null,
       modified: remoteMeta.modified || null,
       size: remoteMeta.size != null ? remoteMeta.size : null,
+    },
+    local: {
+      cards: Array.isArray(localCardsArr) ? localCardsArr.length : null,
+      updated_at: localUpdated,
+      last_synced_at: meta.last_synced_at || null,
     },
     local_hash: localHash,
     last_synced_at: meta.last_synced_at || null,
@@ -1056,6 +1179,7 @@ export const vault = {
   changePassphrase: changePassphrase,
   changePassphraseWithCurrentKey: changePassphraseWithCurrentKey,
   exportEncrypted: exportVaultEncrypted,
+  importEncrypted: importEncryptedVault,
   reset: resetVault,
   enableDeviceUnlock: enableDeviceUnlock,
   unlockWithDevice: unlockWithDevice,

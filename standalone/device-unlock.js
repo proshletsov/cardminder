@@ -28,6 +28,62 @@ function androidBridge() {
   return null;
 }
 
+const androidAuthPending = new Map();
+let androidAuthSeq = 0;
+
+function androidAuthRequired(bridge) {
+  try {
+    return Boolean(
+      bridge &&
+        typeof bridge.vaultKeyAuthRequired === 'function' &&
+        bridge.vaultKeyAuthRequired(),
+    );
+  } catch (err) {
+    return false;
+  }
+}
+
+function ensureAndroidCallback() {
+  try {
+    if (typeof window === 'undefined' || !window) return;
+    if (!window.CardMinderDeviceUnlockCallback) {
+      window.CardMinderDeviceUnlockCallback = function (id, keyBase64) {
+        const item = androidAuthPending.get(id);
+        if (!item) return;
+        androidAuthPending.delete(id);
+        try {
+          clearTimeout(item.timer);
+        } catch (err) {
+          /* noop */
+        }
+        item.resolve(String(keyBase64 || ''));
+      };
+    }
+  } catch (err) {
+    /* noop */
+  }
+}
+
+function requestAndroidKeyAuth(bridge) {
+  return new Promise(function (resolve) {
+    try {
+      ensureAndroidCallback();
+      androidAuthSeq += 1;
+      const id = 'cm' + Date.now().toString(36) + androidAuthSeq;
+      const timer = setTimeout(function () {
+        if (androidAuthPending.has(id)) {
+          androidAuthPending.delete(id);
+          resolve('');
+        }
+      }, 120000);
+      androidAuthPending.set(id, { resolve: resolve, timer: timer });
+      bridge.vaultKeyRequestAuth(id);
+    } catch (err) {
+      resolve('');
+    }
+  });
+}
+
 function hasIndexedDB() {
   try {
     return typeof indexedDB !== 'undefined' && Boolean(indexedDB);
@@ -362,10 +418,11 @@ export async function getDeviceUnlockStatus() {
   const bridge = androidBridge();
   if (bridge && typeof bridge.vaultKeyAvailable === 'function') {
     try {
+      const authRequired = androidAuthRequired(bridge);
       return {
         supported: true,
         enabled: Boolean(bridge.vaultKeyAvailable()),
-        method: 'android-keystore',
+        method: authRequired ? 'android-biometric' : 'android-keystore',
       };
     } catch (err) {
       /* continue */
@@ -397,7 +454,10 @@ export async function enableDeviceUnlock(rawKeyInput) {
     }
     if (!ok) throw new VaultError('Не удалось сохранить ключ в Android Keystore', 'DEVICE_KEY');
     await resetBrowserStore();
-    return { ok: true, method: 'android-keystore' };
+    return {
+      ok: true,
+      method: androidAuthRequired(bridge) ? 'android-biometric' : 'android-keystore',
+    };
   }
   if (!hasIndexedDB()) {
     throw new VaultError('Защищённое хранилище устройства недоступно', 'DEVICE_KEY');
@@ -420,11 +480,21 @@ export async function unlockWithDeviceKey() {
   const bridge = androidBridge();
   if (bridge && typeof bridge.vaultKeyLoad === 'function') {
     try {
-      const encoded = String(bridge.vaultKeyLoad() || '');
+      const authRequired = androidAuthRequired(bridge);
+      let encoded = '';
+      if (authRequired && typeof bridge.vaultKeyRequestAuth === 'function') {
+        encoded = await requestAndroidKeyAuth(bridge);
+      } else {
+        encoded = String(bridge.vaultKeyLoad() || '');
+      }
       if (encoded) {
         const rawKey = base64ToBytes(encoded);
         if (rawKey.length === 32) {
-          return { ok: true, method: 'android-keystore', rawKey };
+          return {
+            ok: true,
+            method: authRequired ? 'android-biometric' : 'android-keystore',
+            rawKey: rawKey,
+          };
         }
       }
     } catch (err) {

@@ -1,6 +1,8 @@
 package com.cardminder.app;
 
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -17,6 +19,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 
@@ -24,12 +28,15 @@ public class MainActivity extends Activity {
     public static final String PREFS = "cardminder";
     private static final int REQ_NOTIFICATIONS = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
+    private static final int REQ_VAULT_AUTH = 1003;
     private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
     private static final String ASSET_PREFIX = "/assets/www/";
     private static final String START_URL = APP_ORIGIN + ASSET_PREFIX + "index.html";
 
     private WebView webView;
+    private WebBridge webBridge;
     private ValueCallback<Uri[]> fileChooserCallback;
+    private String pendingVaultAuthId = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,9 +110,50 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        webView.addJavascriptInterface(new WebBridge(this), "CardMinderAndroid");
+        webBridge = new WebBridge(this);
+        webView.addJavascriptInterface(webBridge, "CardMinderAndroid");
         setContentView(webView);
         webView.loadUrl(START_URL);
+    }
+
+    /** Запускает системное подтверждение личности (PIN/графический ключ/биометрия) перед быстрым входом. */
+    public void startVaultKeyAuth(final String requestId) {
+        final String id = requestId == null ? "" : requestId;
+        runOnUiThread(() -> {
+            try {
+                KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                if (km == null || !km.isDeviceSecure()) {
+                    deliverVaultKeyAuth(id, "");
+                    return;
+                }
+                Intent intent = km.createConfirmDeviceCredentialIntent(
+                        "CardMinder", "Подтвердите личность для быстрого входа");
+                if (intent == null) {
+                    deliverVaultKeyAuth(id, "");
+                    return;
+                }
+                pendingVaultAuthId = id;
+                startActivityForResult(intent, REQ_VAULT_AUTH);
+            } catch (Exception err) {
+                deliverVaultKeyAuth(id, "");
+            }
+        });
+    }
+
+    private void deliverVaultKeyAuth(final String requestId, final String keyBase64) {
+        if (webView == null) return;
+        runOnUiThread(() -> {
+            try {
+                String js = "window.CardMinderDeviceUnlockCallback && window.CardMinderDeviceUnlockCallback("
+                        + JSONObject.quote(requestId == null ? "" : requestId)
+                        + ","
+                        + JSONObject.quote(keyBase64 == null ? "" : keyBase64)
+                        + ")";
+                webView.evaluateJavascript(js, null);
+            } catch (Exception err) {
+                // ignore
+            }
+        });
     }
 
     private static WebResourceResponse notFound() {
@@ -134,6 +182,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VAULT_AUTH) {
+            String id = pendingVaultAuthId == null ? "" : pendingVaultAuthId;
+            pendingVaultAuthId = null;
+            String key = "";
+            if (resultCode == RESULT_OK && webBridge != null) {
+                try {
+                    key = webBridge.vaultKeyLoad();
+                } catch (Exception err) {
+                    key = "";
+                }
+            }
+            deliverVaultKeyAuth(id, key);
+            return;
+        }
         if (requestCode == REQ_FILE_CHOOSER) {
             if (fileChooserCallback != null) {
                 Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);

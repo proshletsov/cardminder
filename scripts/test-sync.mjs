@@ -357,6 +357,10 @@ async function main() {
   await addCard(A, 'Карта A2', 3000);
   res = await A.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'conflict', 'A: конфликт (локальные и облако изменились)');
+  eq(res.local && res.local.cards, 2, 'конфликт: число карт локальной версии');
+  eq(res.remote && res.remote.cards, 2, 'конфликт: число карт облачной версии');
+  ok(res.local && res.local.updated_at, 'конфликт: дата локальной версии');
+  ok(res.remote && res.remote.updated_at && res.remote.size != null, 'конфликт: дата и размер облачной версии');
   const remoteBeforeUpload = yandex.getFile('app:/vault.enc').text;
   res = await A.sync.now({
     fetch: yandex.fetch,
@@ -409,6 +413,17 @@ async function main() {
     .then(() => null)
     .catch((e) => e);
   ok(noToken && errCode(noToken) === 'NO_TOKEN', 'без токена sync.now отклонён (NO_TOKEN)');
+  let flakyCalls = 0;
+  const flakyFetch = async (url, options) => {
+    if (String(url).includes('fields=user') && flakyCalls < 1) {
+      flakyCalls++;
+      throw new TypeError('network down');
+    }
+    return yandex.fetch(url, options);
+  };
+  const retrySaved = await A.sync.setToken({ token: TOKEN, validate: true, fetch: flakyFetch });
+  eq(retrySaved.ok, true, 'retry: setToken после сетевой ошибки');
+  eq(flakyCalls, 1, 'retry: fetchWithRetry повторил запрос');
   await A.sync.clearToken();
   eq((await A.sync.status()).hasToken, false, 'clearToken: токен удалён');
   ok(!lsA.map.get('cardminder_yandex_token_v1'), 'clearToken: шифрованный токен удалён из localStorage');

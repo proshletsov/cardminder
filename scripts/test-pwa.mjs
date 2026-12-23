@@ -161,6 +161,11 @@ try {
   ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
   ok(appJs.includes('yandex-backups') && appJs.includes('openYandexBackupsModal') && appJs.includes('sync-restore-backup'), 'app.js: нет восстановления из бэкапов Яндекса');
   ok(appJs.includes('openBackupExportModal') && appJs.includes('export-backup-encrypted') && appJs.includes('downloadEncryptedBackup'), 'app.js: нет зашифрованного экспорта/предупреждения JSON');
+  ok(appJs.includes('handleEncryptedImport') && appJs.includes('vault.importEncrypted'), 'app.js: нет импорта .enc');
+  ok(appJs.includes('passphraseStrength') && appJs.includes('vault-strength'), 'app.js: нет индикатора надёжности фразы');
+  ok(appJs.includes('AUTO_LOCK_BG_MS') && appJs.includes('setupAutoLock') && appJs.includes('maybeAutoSync'), 'app.js: нет авто-блокировки/автосинхронизации');
+  ok(appJs.includes('YANDEX_OAUTH_STATE_KEY') && appJs.includes('randomOAuthState') && appJs.includes('android-biometric'), 'app.js: нет OAuth state/Android biometric');
+  ok(html.includes('accept=".json,.enc'), 'index.html: импорт не принимает .enc');
   ok(appJs.includes('yandex-logout') && appJs.includes('logoutYandexFromUi') && appJs.includes('Выйти из аккаунта Яндекса'), 'app.js: нет кнопки выхода из аккаунта Яндекса');
   ok(appJs.includes('await syncLocalNotifications();'), 'app.js не пересчитывает уведомления после синхронизации');
   ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');

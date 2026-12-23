@@ -101,8 +101,25 @@
   const YANDEX_OAUTH_CLIENT_ID_DEFAULT = 'fc908c9a6cb54b8bb14514c71d6025a4';
   const YANDEX_OAUTH_REDIRECT_FALLBACK = 'https://proshletsov.github.io/cardminder/';
   const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';
+  const YANDEX_OAUTH_STATE_KEY = 'cardminder_yandex_oauth_state';
+  const AUTO_LOCK_BG_MS = 5 * 60 * 1000;
+  const AUTO_LOCK_IDLE_MS = 15 * 60 * 1000;
   let pendingOAuthToken = null;
   let pendingOAuthError = null;
+
+  function randomOAuthState() {
+    try {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes)
+        .map(function (b) {
+          return b.toString(16).padStart(2, '0');
+        })
+        .join('');
+    } catch (err) {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  }
 
   function captureOAuthRedirect() {
     try {
@@ -111,8 +128,27 @@
       const params = new URLSearchParams(hash.slice(1));
       const token = params.get('access_token');
       const err = params.get('error_description') || params.get('error');
+      const returnedState = params.get('state');
       if (!token && !err) return;
-      if (token) pendingOAuthToken = token;
+      let stored = null;
+      try {
+        const raw = localStorage.getItem(YANDEX_OAUTH_STATE_KEY);
+        stored = raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        stored = null;
+      }
+      try {
+        localStorage.removeItem(YANDEX_OAUTH_STATE_KEY);
+      } catch (e) {
+        /* noop */
+      }
+      if (token) {
+        if (!stored || !stored.state || stored.state !== returnedState) {
+          pendingOAuthError = 'Проверка state не пройдена — повторите вход через Яндекс';
+        } else {
+          pendingOAuthToken = token;
+        }
+      }
       if (err) pendingOAuthError = err;
       try {
         window.history.replaceState(
@@ -306,6 +342,11 @@
     pendingOwnersSave: null,
     sync: null,
     pendingSyncInput: null,
+    syncBusy: false,
+    autoLockBound: false,
+    lastActivity: 0,
+    hiddenAt: null,
+    lastAutoSyncAt: 0,
   };
 
   let toastTimer = null;
@@ -1101,6 +1142,43 @@
     openModal(html);
   }
 
+  function passphraseStrength(value) {
+    const s = String(value || '');
+    if (!s) return { score: 0, label: '', color: '' };
+    let classes = 0;
+    if (/[a-zа-яё]/.test(s)) classes++;
+    if (/[A-ZА-ЯЁ]/.test(s)) classes++;
+    if (/\d/.test(s)) classes++;
+    if (/[^A-Za-zА-Яа-яЁё0-9]/.test(s)) classes++;
+    let score = 0;
+    if (s.length >= 8) score = 1;
+    if (s.length >= 12 && classes >= 2) score = 2;
+    if (s.length >= 16 && classes >= 3) score = 3;
+    if (s.length >= 24 && classes >= 2) score = Math.max(score, 3);
+    if (s.length >= 20 && classes >= 4) score = 4;
+    const labels = ['Очень слабая', 'Слабая', 'Средняя', 'Хорошая', 'Надёжная'];
+    const colors = ['#ff8585', '#ff8585', '#f5c56b', '#5fe39a', '#5fe39a'];
+    return { score: score, label: labels[score], color: colors[score] };
+  }
+
+  function updatePassphraseStrength(inputId, targetId) {
+    try {
+      const input = document.getElementById(inputId);
+      const target = document.getElementById(targetId);
+      if (!input || !target) return;
+      const st = passphraseStrength(input.value);
+      if (!st.label) {
+        target.textContent = 'Надёжность фразы: — (минимум 8 символов)';
+        target.style.color = '';
+        return;
+      }
+      target.textContent = 'Надёжность фразы: ' + st.label;
+      target.style.color = st.color;
+    } catch (err) {
+      /* noop */
+    }
+  }
+
   function vaultSupport() {
     return Boolean(
       APP_MODE === 'local' &&
@@ -1118,6 +1196,7 @@
 
   function deviceUnlockMethodLabel(method) {
     if (method === 'webauthn-prf') return 'Face ID / отпечаток';
+    if (method === 'android-biometric') return 'экранная блокировка / биометрия';
     if (method === 'android-keystore') return 'Android Keystore';
     if (method === 'indexeddb-key') return 'ключ устройства';
     return 'быстрый вход';
@@ -1181,6 +1260,7 @@
       '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
       '<div class="error-box">⚠️ <b>Восстановить забытую парольную фразу невозможно.</b> Мы её не храним и не можем сбросить. Если забыть фразу, данные на устройстве и в облаке не расшифровать — останется только начать с нового сейфа или импортировать старый JSON-бэкап.</div>' +
       '<div class="field-hint">💡 Сразу сохраните фразу в менеджере паролей (например, «Пароли iCloud» или «Google Пароли») или другом надёжном месте.</div>' +
+      '<div class="field-hint" id="vault-strength">Надёжность фразы: — (минимум 8 символов)</div>' +
       '<div class="field-hint">После создания включится быстрый вход на этом устройстве (Face ID / Android Keystore / защищённый ключ браузера), если он поддерживается.</div>' +
       '<div class="setup-error" id="vault-error">' +
       esc(errorText || '') +
@@ -1189,6 +1269,12 @@
       '</div>' +
       '</div>';
     if (viewEl) viewEl.innerHTML = html;
+    const passInput = document.getElementById('vault-pass');
+    if (passInput) {
+      passInput.addEventListener('input', function () {
+        updatePassphraseStrength('vault-pass', 'vault-strength');
+      });
+    }
     if (viewEl) viewEl.scrollTop = 0;
   }
 
@@ -1338,7 +1424,11 @@
     else if (status === 'locked') {
       await refreshDeviceUnlockState();
       const deviceInfo = state.deviceUnlock;
-      if (deviceInfo && deviceInfo.enabled && deviceInfo.method !== 'webauthn-prf') {
+      if (
+        deviceInfo &&
+        deviceInfo.enabled &&
+        (deviceInfo.method === 'indexeddb-key' || deviceInfo.method === 'android-keystore')
+      ) {
         try {
           const res = await window.CardMinderBackend.vault.unlockWithDevice();
           if (res && res.ok) {
@@ -1371,8 +1461,11 @@
     }
     await refreshDeviceUnlockState();
     await processPendingOAuth();
+    state.lastActivity = Date.now();
     setAppModeUi();
-    refresh();
+    refresh().then(function () {
+      maybeAutoSync();
+    });
   }
 
   async function createVaultFromUi(btn) {
@@ -1530,7 +1623,7 @@
       '<div class="modal-header"><div class="modal-title">🚪 Выйти из CardMinder</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
       '<div class="error-box">Локальный сейф на этом устройстве, быстрый вход и локальный токен Яндекс Диска будут удалены. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его можно только со старой парольной фразой.</div>' +
-      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Бэкап» → «Импорт из JSON».</div>' +
+      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Бэкап» → «Импорт из JSON». Отозвать доступ приложения к Яндекс Диску можно также в Яндекс ID → «Доступы к данным».</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="button" class="btn btn-danger" data-modal-action="logout-cardminder-confirm">🚪 Выйти и сменить пользователя</button></div>';
     openModal(html);
@@ -1617,10 +1710,17 @@
       '<div class="field-hint">Сейф уже разблокирован. Задайте новую парольную фразу — старая перестанет работать. Новая фраза не хранится и не восстанавливается: сразу сохраните её в менеджере паролей (Пароли iCloud / Google Пароли).</div>' +
       '<div class="field"><label for="setnew-pass">Новая фраза</label><input id="setnew-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="setnew-pass2">Повторите новую фразу</label><input id="setnew-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="field-hint" id="setnew-strength">Надёжность фразы: — (минимум 8 символов)</div>' +
       '<div class="setup-error" id="setnew-error"></div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="button" class="btn btn-primary" data-modal-action="vault-set-new-submit">🔑 Сохранить новую фразу</button></div>';
     openModal(html);
+    const input = document.getElementById('setnew-pass');
+    if (input) {
+      input.addEventListener('input', function () {
+        updatePassphraseStrength('setnew-pass', 'setnew-strength');
+      });
+    }
   }
 
   async function setNewPassFromModal(btn) {
@@ -1933,11 +2033,22 @@
       toast('⚠️ Укажите Client ID приложения Яндекс OAuth', 'error');
       return;
     }
+    const state = randomOAuthState();
+    try {
+      localStorage.setItem(
+        YANDEX_OAUTH_STATE_KEY,
+        JSON.stringify({ state: state, at: Date.now() }),
+      );
+    } catch (err) {
+      /* noop */
+    }
     const url =
       'https://oauth.yandex.ru/authorize?response_type=token&client_id=' +
       encodeURIComponent(clientId) +
       '&redirect_uri=' +
-      encodeURIComponent(yandexRedirectUri());
+      encodeURIComponent(yandexRedirectUri()) +
+      '&state=' +
+      encodeURIComponent(state);
     window.location.href = url;
   }
 
@@ -2051,6 +2162,47 @@
     return (n / (1024 * 1024)).toFixed(1) + ' МБ';
   }
 
+  async function handleEncryptedImport(filename, content, passphrase) {
+    if (
+      !vaultSupport() ||
+      typeof window.CardMinderBackend.vault.importEncrypted !== 'function'
+    ) {
+      toast('⚠️ Импорт зашифрованного сейфа недоступен', 'error');
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const input = { content: content };
+      if (passphrase) input.passphrase = passphrase;
+      const res = await window.CardMinderBackend.vault.importEncrypted(input);
+      if (res && res.key_changed) {
+        await refreshDeviceUnlockState();
+        if (hadDevice) await ensureDeviceUnlockEnabled();
+      }
+      await syncLocalNotifications();
+      haptic('success');
+      toast('🔐 Сейф восстановлен из файла: ' + filename);
+      await refresh();
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = {
+          __importEncrypted: content,
+          __importName: filename,
+        };
+        openSyncPassphraseModal();
+        return;
+      }
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      await refreshSyncState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
   async function openYandexBackupsModal() {
     if (!hasSyncSupport() || state.busy) return;
     state.busy = true;
@@ -2150,16 +2302,116 @@
     }
   }
 
+  function isVaultUnlockedLocal() {
+    return Boolean(
+      vaultSupport() &&
+        !state.vaultGate &&
+        state.data &&
+        window.CardMinderBackend &&
+        window.CardMinderBackend.vault &&
+        typeof window.CardMinderBackend.vault.isUnlocked === 'function' &&
+        window.CardMinderBackend.vault.isUnlocked(),
+    );
+  }
+
+  async function autoLockNow(reason) {
+    if (!vaultSupport() || state.vaultGate) return;
+    try {
+      await window.CardMinderBackend.vault.lock();
+    } catch (err) {
+      /* noop */
+    }
+    closeModal();
+    state.data = null;
+    state.deviceUnlock = null;
+    state.sync = null;
+    state.loading = false;
+    state.error = null;
+    state.busy = false;
+    state.lastActivity = Date.now();
+    await openVaultGate();
+    toast(
+      reason === 'idle'
+        ? '🔒 Сейф заблокирован по неактивности'
+        : '🔒 Сейф заблокирован (приложение было в фоне)',
+    );
+  }
+
+  function setupAutoLock() {
+    if (state.autoLockBound) return;
+    state.autoLockBound = true;
+    state.lastActivity = Date.now();
+    const touch = function () {
+      state.lastActivity = Date.now();
+    };
+    ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
+      document.addEventListener(ev, touch, { passive: true });
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        state.hiddenAt = Date.now();
+        return;
+      }
+      const away = state.hiddenAt ? Date.now() - state.hiddenAt : 0;
+      state.hiddenAt = null;
+      state.lastActivity = Date.now();
+      if (!isVaultUnlockedLocal()) return;
+      if (away >= AUTO_LOCK_BG_MS) {
+        autoLockNow('background');
+      } else {
+        maybeAutoSync();
+      }
+    });
+    setInterval(function () {
+      if (!isVaultUnlockedLocal()) return;
+      if (state.lastActivity && Date.now() - state.lastActivity >= AUTO_LOCK_IDLE_MS) {
+        autoLockNow('idle');
+      }
+    }, 30000);
+  }
+
+  async function maybeAutoSync() {
+    if (!hasSyncSupport() || state.busy || state.vaultGate) return;
+    if (!isVaultUnlockedLocal()) return;
+    if (modalRoot && modalRoot.innerHTML.trim()) return;
+    const info = state.sync || (await refreshSyncState());
+    if (!info || !info.hasToken) return;
+    const now = Date.now();
+    if (state.lastAutoSyncAt && now - state.lastAutoSyncAt < 60000) return;
+    state.lastAutoSyncAt = now;
+    await runYandexSync({}, { auto: true });
+  }
+
   function openSyncConflictModal(res) {
     const remote = (res && res.remote) || {};
+    const local = (res && res.local) || {};
+    const fmtOpt = function (v) {
+      return v ? formatDateTimeMsk(v) + ' МСК' : '—';
+    };
+    const localCards = local.cards != null ? local.cards : '?';
+    const remoteCards = remote.cards != null ? remote.cards : '?';
+    const localDate = fmtOpt(local.updated_at || local.last_synced_at);
+    const remoteDate = fmtOpt(remote.updated_at || remote.modified);
+    const remoteSize = remote.size != null ? formatBackupSize(remote.size) : '—';
     const html =
       '<div class="modal-header"><div class="modal-title">⚠️ Конфликт синхронизации</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
       '<div class="error-box">Данные изменились и на этом устройстве, и в облаке. Выберите, какую версию оставить. Перед перезаписью облака автоматически создаётся резервная копия в <b>app:/backups/</b>.</div>' +
-      '<div class="field-hint">Облако: ' +
-      esc(remote.modified || 'изменено') +
-      (remote.md5 ? ' · md5 ' + esc(String(remote.md5).slice(0, 8)) : '') +
+      '<div class="modal-info">' +
+      '<div><b>Локальная версия:</b> карт ' +
+      esc(String(localCards)) +
+      ' · изменена ' +
+      esc(localDate) +
+      (local.last_synced_at ? ' · последняя синхронизация ' + esc(fmtOpt(local.last_synced_at)) : '') +
       '</div>' +
+      '<div><b>Облачная версия:</b> карт ' +
+      esc(String(remoteCards)) +
+      ' · изменена ' +
+      esc(remoteDate) +
+      ' · размер ' +
+      esc(remoteSize) +
+      (remote.md5 ? ' · md5 ' + esc(String(remote.md5).slice(0, 8)) : '') +
+      '</div></div>' +
       '<div class="modal-actions" style="flex-direction:column;align-items:stretch">' +
       '<button type="button" class="btn btn-primary" data-modal-action="sync-conflict-download">⬇️ Скачать из облака (заменить локальные)</button>' +
       '<button type="button" class="btn btn-primary" data-modal-action="sync-conflict-upload">⬆️ Загрузить мои данные (с бэкапом облака)</button>' +
@@ -2196,16 +2448,26 @@
       await runYandexRestore(restorePath, pass);
       return;
     }
+    if (baseInput.__importEncrypted) {
+      const content = baseInput.__importEncrypted;
+      const name = baseInput.__importName || 'backup.enc';
+      state.pendingSyncInput = null;
+      closeModal();
+      await handleEncryptedImport(name, content, pass);
+      return;
+    }
     const input = Object.assign({}, baseInput, { passphrase: pass });
     state.pendingSyncInput = null;
     closeModal();
     await runYandexSync(input);
   }
 
-  async function runYandexSync(input) {
+  async function runYandexSync(input, opts) {
     if (!hasSyncSupport()) return;
     if (state.busy) return;
     state.busy = true;
+    state.syncBusy = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
     const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
     try {
       const res = await window.CardMinderBackend.sync.now(input || {});
@@ -2237,10 +2499,26 @@
         openSyncPassphraseModal();
         return;
       }
+      if (err && err.code === 'AUTH') {
+        haptic('error');
+        toast('⚠️ Токен Яндекс Диска недействителен — переподключите аккаунт', 'error');
+        if (!modalRoot || !modalRoot.innerHTML.trim()) openYandexTokenModal();
+        return;
+      }
+      if (
+        opts &&
+        opts.auto &&
+        err &&
+        (err.code === 'NETWORK' || err.code === 'SERVER' || err.code === 'RATE_LIMIT')
+      ) {
+        console.warn('auto sync failed', err);
+        return;
+      }
       haptic('error');
       toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
     } finally {
       state.busy = false;
+      state.syncBusy = false;
       await refreshSyncState();
       if (state.tab === 'backup' && !state.vaultGate) render();
     }
@@ -2262,8 +2540,14 @@
         ? '<div class="field-hint">Статус: <b>подключено</b><br>Последняя синхронизация: ' +
           esc(lastSync) +
           '</div>' +
-          '<button type="button" class="btn btn-primary" data-action="yandex-sync-now">🔄 Синхронизировать</button>' +
-          '<button type="button" class="btn btn-ghost" data-action="yandex-backups">🗂 Восстановить из бэкапа</button>' +
+          '<button type="button" class="btn btn-primary" data-action="yandex-sync-now"' +
+          (state.syncBusy ? ' disabled' : '') +
+          '>' +
+          (state.syncBusy ? '⏳ Синхронизация…' : '🔄 Синхронизировать') +
+          '</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="yandex-backups"' +
+          (state.syncBusy ? ' disabled' : '') +
+          '>🗂 Восстановить из бэкапа</button>' +
           '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">⚙️ Токен / настройки</button>' +
           '<button type="button" class="btn btn-ghost danger" data-action="yandex-logout">🚪 Выйти из аккаунта Яндекса</button>'
         : '<div class="field-hint">Статус: <b>не подключено</b></div>' +
@@ -3345,18 +3629,18 @@
       '</div>' +
       renderYandexSyncHtml() +
       '<div class="section-card">' +
-      '<div class="section-title">Экспорт / импорт JSON</div>' +
-      '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории JSON-файлом' +
-      (STANDALONE ? ' в «Загрузки».' : ' документом прямо в чат с ботом (как команда /export).') +
+      '<div class="section-title">Экспорт / импорт бэкапа</div>' +
+      '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории' +
+      (STANDALONE ? ' в «Загрузки» (JSON или зашифрованный .enc).' : ' документом прямо в чат с ботом (как команда /export).') +
       ' Автобэкап — каждый понедельник в 11:00 МСК. Импорт полностью заменит текущие данные.</div>' +
       '<div class="field-hint">Последний бэкап: ' +
       esc(lastBackupText) +
       (s.last_backup_error ? ' · ошибка: ' + esc(s.last_backup_error) : '') +
       '</div>' +
       '<button type="button" class="btn btn-primary" data-action="download-backup">' +
-      (STANDALONE ? '💾 Скачать JSON-бэкап' : '📤 Отправить бэкап в чат') +
+      (STANDALONE ? '💾 Скачать бэкап' : '📤 Отправить бэкап в чат') +
       '</button>' +
-      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Импорт из JSON</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Импорт из JSON / .enc</button>' +
       '</div>' +
       '<div class="section-card">' +
       '<div class="section-title">Уведомления</div>' +
@@ -4876,6 +5160,7 @@
 
   function init() {
     initTelegram();
+    setupAutoLock();
     const brandEl = document.querySelector('.brand');
     if (brandEl) {
       brandEl.addEventListener('click', function () {
@@ -5011,6 +5296,10 @@
         }
         if (!parsed || typeof parsed !== 'object') {
           toast('Файл не похож на бэкап CardMinder', 'error');
+          return;
+        }
+        if (parsed.format === 'cardminder-vault-v1') {
+          await handleEncryptedImport(file.name || 'backup.enc', text);
           return;
         }
         openImportPreviewModal(parsed, file.name || 'backup.json');

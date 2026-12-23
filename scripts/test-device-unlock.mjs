@@ -132,6 +132,8 @@ function loadBackend(options = {}) {
     crypto: webcrypto,
     TextEncoder,
     TextDecoder,
+    setTimeout,
+    clearTimeout,
   };
   if (options.indexedDB) sandbox.indexedDB = options.indexedDB;
   if (options.localStorage) sandbox.localStorage = options.localStorage;
@@ -141,7 +143,7 @@ function loadBackend(options = {}) {
   vm.runInContext(bundleSource, sandbox, { filename: 'backend.bundle.js' });
   const backend = sandbox.CardMinderBackend || windowObj.CardMinderBackend;
   if (!backend || !backend.vault) throw new Error('CardMinderBackend.vault не зарегистрирован');
-  return { backend };
+  return { backend, windowObj };
 }
 
 async function seedVault(backend, pass = 'device-test-passphrase', cardName = 'Карта для device') {
@@ -345,10 +347,60 @@ async function testAndroidKeystoreBridge() {
   eq((await app3.backend.invoke('getState', {})).cards.length, 1, 'Android: фраза работает как fallback');
 }
 
+async function testAndroidBiometricBridge() {
+  const PASS = 'android-biometric-passphrase';
+  const storage = { raw: '{}' };
+  const pref = { wrapped: '' };
+  let winRef = null;
+  const bridge = {
+    kvLoad: () => storage.raw,
+    kvSave: (text) => {
+      storage.raw = String(text);
+      return true;
+    },
+    notifyNow: () => true,
+    scheduleLocalNotifications: () => true,
+    vaultKeySave: (rawKeyBase64) => {
+      if (!rawKeyBase64) return false;
+      pref.wrapped = Buffer.from(rawKeyBase64, 'base64').toString('base64');
+      return true;
+    },
+    vaultKeyLoad: () => pref.wrapped || '',
+    vaultKeyAvailable: () => Boolean(pref.wrapped),
+    vaultKeyClear: () => {
+      pref.wrapped = '';
+      return true;
+    },
+    vaultKeyAuthRequired: () => true,
+    vaultKeyRequestAuth: (id) => {
+      setTimeout(() => {
+        if (winRef && typeof winRef.CardMinderDeviceUnlockCallback === 'function') {
+          winRef.CardMinderDeviceUnlockCallback(id, pref.wrapped);
+        }
+      }, 0);
+    },
+  };
+  const app = loadBackend({ bridge });
+  winRef = app.windowObj;
+  await seedVault(app.backend, PASS, 'Карта Android Auth');
+  const enabled = await app.backend.vault.enableDeviceUnlock();
+  eq(enabled.ok, true, 'Android auth: enable ok');
+  eq(enabled.method, 'android-biometric', 'Android auth: метод android-biometric');
+  eq((await app.backend.vault.deviceUnlockStatus()).method, 'android-biometric', 'Android auth: status method');
+  await app.backend.vault.lock();
+  const app2 = loadBackend({ bridge });
+  winRef = app2.windowObj;
+  const unlocked = await app2.backend.vault.unlockWithDevice();
+  eq(unlocked.ok, true, 'Android auth: unlockWithDevice после подтверждения');
+  eq(unlocked.method, 'android-biometric', 'Android auth: метод разблокировки');
+  eq((await app2.backend.invoke('getState', {})).cards.length, 1, 'Android auth: карта расшифрована');
+}
+
 try {
   await testIndexedDbFallback();
   await testWebAuthnPrf();
   await testAndroidKeystoreBridge();
+  await testAndroidBiometricBridge();
   console.log(`ALL DEVICE UNLOCK TESTS PASSED (${checks} assertions)`);
 } finally {
   fs.rmSync(bundlePath, { force: true });
