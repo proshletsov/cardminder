@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { webcrypto } from 'node:crypto';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP_DIR = '/tmp/opencode';
@@ -36,6 +37,7 @@ function eq(actual, expected, message) {
 }
 
 const FIXED_NOW = Date.parse('2026-12-23T06:00:00Z'); // 09:00 МСК
+const PASS = 'test-vault-passphrase';
 class FakeDate extends Date {
   constructor(...args) {
     if (args.length === 0) super(FIXED_NOW);
@@ -84,6 +86,12 @@ function loadBackend(storage, options = {}) {
     Set,
     Promise,
     Error,
+    Uint8Array,
+    ArrayBuffer,
+    DataView,
+    crypto: webcrypto,
+    TextEncoder,
+    TextDecoder,
     parseFloat,
     parseInt,
     isFinite,
@@ -107,9 +115,19 @@ async function main() {
   ok(!/https?:\/\//.test(bundleSource), 'бандл не содержит внешних URL (Telegram-адрес Mini App и т.п.)');
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundleSource), 'в бандле нет зашитого токена сервера');
 
-  /* 2. Пустой локальный старт */
+  /* 2. Пустой локальный старт: сейф создаётся с парольной фразой */
   const storage = makeStorage();
   const app1 = loadBackend(storage);
+  eq(await app1.backend.vault.status(), 'empty', 'до создания: сейф пуст');
+  const lockedErr = await app1.backend
+    .invoke('getState', {})
+    .then(() => null)
+    .catch((err) => err);
+  ok(lockedErr && lockedErr.code === 'VAULT_LOCKED', 'до разблокировки getState отклонён (VAULT_LOCKED)');
+  const created = await app1.backend.vault.create(PASS);
+  eq(created.ok, true, 'сейф создан');
+  eq(created.migrated, false, 'пустое хранилище: миграции нет');
+  eq(await app1.backend.vault.status(), 'unlocked', 'после создания сейф разблокирован');
   const empty = await app1.backend.invoke('getState', {});
   eq(empty.cards.length, 0, 'локальный старт: 0 карт (без реального seed)');
   eq(empty.totals.total, 0, 'локальный старт: долг 0');
@@ -234,17 +252,41 @@ async function main() {
   ok(report, 'в расписании есть ежемесячный отчёт');
   ok(schedule.length <= 95, 'расписание ограничено горизонтом ~90 дней');
 
-  /* 7. Персистентность между перезапусками WebView */
-  const persistedKv = JSON.parse(storage.raw);
-  eq(persistedKv['cardminder:cards'].length, 4, 'KV-файл содержит 4 карты');
-  eq(persistedKv['cardminder:settings'].notification_hour_msk, 10, 'KV-файл содержит настройки');
+  /* 7. Персистентность и шифрование между перезапусками WebView */
+  const rawEnvelope = JSON.parse(storage.raw);
+  eq(rawEnvelope.format, 'cardminder-vault-v1', 'хранилище: формат cardminder-vault-v1');
+  eq(rawEnvelope.version, 1, 'хранилище: версия формата 1');
+  eq(rawEnvelope.kdf.name, 'PBKDF2-SHA256', 'хранилище: KDF PBKDF2-SHA256');
+  eq(rawEnvelope.kdf.iterations, 310000, 'хранилище: 310 000 итераций PBKDF2');
+  eq(rawEnvelope.cipher.name, 'AES-256-GCM', 'хранилище: шифр AES-256-GCM');
+  ok(!storage.raw.includes('Альфа-Банк'), 'KV-файл не содержит открытых названий карт');
+  ok(!storage.raw.includes('cardminder:cards'), 'KV-файл не содержит открытых ключей KV');
+  ok(!storage.raw.includes('12345'), 'KV-файл не содержит открытых сумм');
   const app2 = loadBackend(storage);
+  eq(await app2.backend.vault.status(), 'locked', 'после перезапуска сейф заблокирован');
+  const wrongUnlock = await app2.backend.vault
+    .unlock('wrong-passphrase')
+    .then(() => null)
+    .catch((err) => err);
+  ok(
+    wrongUnlock && (wrongUnlock.code === 'VAULT_AUTH' || /парол/i.test(wrongUnlock.message || '')),
+    'неверная парольная фраза отклонена',
+  );
+  const stillLocked = await app2.backend
+    .invoke('getState', {})
+    .then(() => null)
+    .catch((err) => err);
+  ok(stillLocked && stillLocked.code === 'VAULT_LOCKED', 'после неверной фразы сейф остаётся заблокирован');
+  const unlocked = await app2.backend.vault.unlock(PASS);
+  eq(unlocked.ok, true, 'верная парольная фраза разблокировала сейф');
   const restarted = await app2.backend.invoke('getState', {});
   eq(restarted.cards.length, 4, 'после перезапуска: 4 карты');
   eq(restarted.cards.find((c) => c.id === 1).debt, 12345, 'после перезапуска: долг сохранён');
   eq(restarted.settings.notification_hour_msk, 10, 'после перезапуска: настройки сохранены');
+  await app2.backend.vault.lock();
+  eq(await app2.backend.vault.status(), 'locked', 'lock(): сейф заблокирован');
 
-  /* 8. PWA без Android-моста: fallback localStorage сохраняет KV между запусками */
+  /* 8. PWA без Android-моста: fallback localStorage (шифрованный конверт) */
   const lsData = new Map();
   const fakeLocalStorage = {
     getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
@@ -252,6 +294,8 @@ async function main() {
     removeItem: (k) => lsData.delete(k),
   };
   const noBridge = loadBackend({}, { noBridge: true, localStorage: fakeLocalStorage });
+  eq(await noBridge.backend.vault.status(), 'empty', 'PWA localStorage: сейф пуст');
+  await noBridge.backend.vault.create(PASS);
   await noBridge.backend.invoke('saveCard', {
     name: 'PWA LocalStorage',
     owner: 'me',
@@ -260,15 +304,21 @@ async function main() {
     due_date: '2027-01-10',
   });
   ok(lsData.has('cardminder_local_kv_v1'), 'PWA fallback: данные записаны в localStorage');
+  const lsRaw = lsData.get('cardminder_local_kv_v1');
+  eq(JSON.parse(lsRaw).format, 'cardminder-vault-v1', 'PWA fallback: в localStorage зашифрованный конверт');
+  ok(!lsRaw.includes('PWA LocalStorage') && !lsRaw.includes('cardminder:cards'), 'PWA fallback: открытых данных нет');
   const noBridge2 = loadBackend({}, { noBridge: true, localStorage: fakeLocalStorage });
+  eq(await noBridge2.backend.vault.status(), 'locked', 'PWA fallback: после перезапуска сейф заблокирован');
+  await noBridge2.backend.vault.unlock(PASS);
   const lsState = await noBridge2.backend.invoke('getState', {});
   eq(lsState.cards.length, 1, 'PWA fallback localStorage: карта сохранилась после перезапуска');
   eq(lsState.cards[0].debt, 1500, 'PWA fallback localStorage: долг сохранился');
 
-  /* 9. PWA без Android-моста: IndexedDB (основное хранилище) */
+  /* 9. PWA без Android-моста: IndexedDB (основное шифрованное хранилище) */
   function makeFakeIndexedDB() {
     const dbs = new Map();
     return {
+      dump: () => dbs,
       open(name) {
         const req = {};
         if (!dbs.has(name)) dbs.set(name, new Map());
@@ -329,6 +379,8 @@ async function main() {
       },
     },
   );
+  eq(await idbApp1.backend.vault.status(), 'empty', 'PWA IndexedDB: сейф пуст');
+  await idbApp1.backend.vault.create(PASS);
   await idbApp1.backend.invoke('saveCard', {
     name: 'PWA IndexedDB',
     owner: 'me',
@@ -338,7 +390,12 @@ async function main() {
     due_date: '2027-02-01',
   });
   ok(!unusedLs.has('cardminder_local_kv_v1'), 'PWA IndexedDB: localStorage не используется при рабочем IndexedDB');
+  const idbRaw = fakeIDB.dump().get('cardminder-pwa').get('kv').get('local_kv_v1');
+  eq(JSON.parse(idbRaw).format, 'cardminder-vault-v1', 'PWA IndexedDB: хранится зашифрованный конверт');
+  ok(!idbRaw.includes('PWA IndexedDB') && !idbRaw.includes('cardminder:cards'), 'PWA IndexedDB: открытых данных нет');
   const idbApp2 = loadBackend({}, { noBridge: true, indexedDB: fakeIDB });
+  eq(await idbApp2.backend.vault.status(), 'locked', 'PWA IndexedDB: после перезапуска сейф заблокирован');
+  await idbApp2.backend.vault.unlock(PASS);
   const idbState = await idbApp2.backend.invoke('getState', {});
   eq(idbState.cards.length, 1, 'PWA IndexedDB: карта сохранилась после перезапуска');
   eq(idbState.cards[0].name, 'PWA IndexedDB', 'PWA IndexedDB: имя карты');

@@ -55,11 +55,13 @@ const PUBLIC_FILES = [
   'scripts/build-apk.sh',
   'scripts/test-offline.mjs',
   'scripts/test-pwa.mjs',
+  'scripts/test-vault.mjs',
   'scripts/verify-pwa.mjs',
   'standalone/local-backend-entry.js',
   'standalone/local-config.js',
   'standalone/local-seed.js',
   'standalone/local-sdk.js',
+  'standalone/vault-crypto.js',
   'standalone/exports.js',
   'tgcloud/lib/access.js',
   'tgcloud/lib/cards.js',
@@ -148,14 +150,23 @@ check('SW-шаблон и PWA-регистрация', () => {
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'test:pwa', 'verify:pwa', 'check:pwa', 'test:offline']) {
+  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'verify:pwa', 'check:pwa', 'test:offline']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');
   assert(build.includes('build-offline-bundle.mjs'), 'build-pwa не собирает backend.bundle.js');
   assert(build.includes('manifest.webmanifest') && build.includes('version.json'), 'build-pwa не копирует manifest/version');
   assert(build.includes('precacheUrls') && build.includes('buildServiceWorker'), 'build-pwa не генерирует precache SW');
-  return 'build:pwa, test:pwa, verify:pwa, check:pwa, test:offline';
+  const app = read('webapp/app.js');
+  for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'changePassphrase', 'lock-vault']) {
+    assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
+  }
+  const crypto = read('standalone/vault-crypto.js');
+  assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
+  assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');
+  const localSdk = read('standalone/local-sdk.js');
+  assert(localSdk.includes('vault-crypto.js') && localSdk.includes('VAULT_LOCKED'), 'local-sdk не подключён к сейфу');
+  return 'build:pwa, test:pwa, test:vault, verify:pwa, check:pwa, test:offline; UI и крипто-хуки на месте';
 });
 
 check('GitHub Actions: деплой только dist-pwa', () => {

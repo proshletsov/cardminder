@@ -1,0 +1,323 @@
+// Тесты шифрования CardMinder: формат cardminder-vault-v1, WebCrypto,
+// интеграция с офлайн-бэкендом, миграция legacy и смена парольной фразы.
+// Запуск: node scripts/test-vault.mjs
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { webcrypto } from 'node:crypto';
+
+import {
+  VAULT_FORMAT,
+  DEFAULT_PBKDF2_ITERATIONS,
+  VaultError,
+  encryptVault,
+  decryptVault,
+  encryptWithKey,
+  decryptWithKey,
+  deriveVaultKey,
+  reencryptVault,
+  parseVault,
+  isVaultEnvelope,
+  randomBytes,
+  bytesToBase64,
+  base64ToBytes,
+} from '../standalone/vault-crypto.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP_DIR = '/tmp/opencode';
+fs.mkdirSync(TMP_DIR, { recursive: true });
+const bundlePath = path.join(TMP_DIR, `cardminder-vault-test-${process.pid}.bundle.js`);
+
+let checks = 0;
+function ok(cond, message) {
+  assert.ok(cond, message);
+  checks++;
+}
+function eq(actual, expected, message) {
+  assert.equal(actual, expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  checks++;
+}
+async function rejectsCode(promise, code, message) {
+  const err = await promise.then(() => null).catch((e) => e);
+  ok(err && (err.code === code || err instanceof VaultError), `${message}: получено ${err && (err.code || err.message)}`);
+  return err;
+}
+
+const build = spawnSync(
+  process.execPath,
+  ['scripts/build-offline-bundle.mjs', '--out', bundlePath],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+if (build.status !== 0) {
+  console.error(build.stdout, build.stderr);
+  process.exit(1);
+}
+const bundleSource = fs.readFileSync(bundlePath, 'utf8');
+
+function loadBackend(storage, options = {}) {
+  const bridge = {
+    kvLoad: () => storage.raw,
+    kvSave: (text) => {
+      storage.raw = String(text);
+      return true;
+    },
+    notifyNow: () => true,
+    scheduleLocalNotifications: () => true,
+  };
+  const windowObj = {};
+  if (!options.noBridge) windowObj.CardMinderAndroid = bridge;
+  const sandbox = {
+    window: windowObj,
+    console,
+    JSON,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    Promise,
+    Error,
+    Uint8Array,
+    ArrayBuffer,
+    DataView,
+    crypto: webcrypto,
+    TextEncoder,
+    TextDecoder,
+  };
+  if (options.localStorage) sandbox.localStorage = options.localStorage;
+  if (options.indexedDB) sandbox.indexedDB = options.indexedDB;
+  vm.createContext(sandbox);
+  vm.runInContext(bundleSource, sandbox, { filename: 'backend.bundle.js' });
+  const backend = sandbox.CardMinderBackend || windowObj.CardMinderBackend;
+  if (!backend || !backend.vault) throw new Error('CardMinderBackend.vault не зарегистрирован');
+  return { backend };
+}
+
+async function testCrypto() {
+  eq(VAULT_FORMAT, 'cardminder-vault-v1', 'формат сейфа');
+  eq(DEFAULT_PBKDF2_ITERATIONS, 310000, 'итерации PBKDF2 по умолчанию');
+
+  const plain = JSON.stringify({ cards: [{ name: 'Тест', debt: 1234.5 }], note: 'привет ₽' });
+  const env = await encryptVault(plain, 'парольная фраза', { meta: { device_id: 'device-1' } });
+
+  ok(isVaultEnvelope(env), 'isVaultEnvelope(env)');
+  ok(isVaultEnvelope(JSON.stringify(env)), 'isVaultEnvelope(json)');
+  eq(env.format, 'cardminder-vault-v1', 'env.format');
+  eq(env.version, 1, 'env.version');
+  eq(env.kdf.name, 'PBKDF2-SHA256', 'env.kdf.name');
+  eq(env.kdf.iterations, 310000, 'env.kdf.iterations');
+  eq(base64ToBytes(env.kdf.salt).length, 16, 'длина соли 16 байт');
+  eq(env.cipher.name, 'AES-256-GCM', 'env.cipher.name');
+  eq(base64ToBytes(env.cipher.iv).length, 12, 'длина IV 12 байт');
+  eq(base64ToBytes(env.cipher.tag).length, 16, 'длина тега 16 байт');
+  eq(base64ToBytes(env.ciphertext).length, new TextEncoder().encode(plain).length, 'длина ciphertext = длине plaintext');
+  ok(env.meta && env.meta.app === 'cardminder' && env.meta.created_at && env.meta.updated_at, 'env.meta');
+  eq(env.meta.device_id, 'device-1', 'meta.device_id');
+  ok(!JSON.stringify(env).includes('1234.5'), 'в конверте нет открытых данных');
+  ok(!JSON.stringify(env).includes('привет'), 'в конверте нет открытого текста');
+
+  eq(await decryptVault(env, 'парольная фраза'), plain, 'расшифровка верной фразой');
+  eq(await decryptVault(JSON.stringify(env), 'парольная фраза'), plain, 'расшифровка из JSON-строки');
+
+  await rejectsCode(decryptVault(env, 'неверная фраза'), 'VAULT_AUTH', 'неверная фраза отклонена');
+
+  // Уникальные соль, IV и шифртекст на каждое шифрование.
+  const env2 = await encryptVault(plain, 'парольная фраза');
+  ok(env.kdf.salt !== env2.kdf.salt, 'соль уникальна для каждого сейфа');
+  ok(env.cipher.iv !== env2.cipher.iv, 'IV уникален для каждого шифрования');
+  ok(env.ciphertext !== env2.ciphertext, 'шифртекст различается');
+  eq(await decryptVault(env2, 'парольная фраза'), plain, 'второй конверт расшифрован');
+
+  // Подмена любых полей → ошибка.
+  const tamperCt = JSON.parse(JSON.stringify(env));
+  const ctBytes = base64ToBytes(tamperCt.ciphertext);
+  ctBytes[0] ^= 0xff;
+  tamperCt.ciphertext = bytesToBase64(ctBytes);
+  await rejectsCode(decryptVault(tamperCt, 'парольная фраза'), 'VAULT_AUTH', 'подмена ciphertext отклонена');
+
+  const tamperTag = JSON.parse(JSON.stringify(env));
+  const tagBytes = base64ToBytes(tamperTag.cipher.tag);
+  tagBytes[0] ^= 0xff;
+  tamperTag.cipher.tag = bytesToBase64(tagBytes);
+  await rejectsCode(decryptVault(tamperTag, 'парольная фраза'), 'VAULT_AUTH', 'подмена tag отклонена');
+
+  const tamperIv = JSON.parse(JSON.stringify(env));
+  const ivBytes = base64ToBytes(tamperIv.cipher.iv);
+  ivBytes[0] ^= 0xff;
+  tamperIv.cipher.iv = bytesToBase64(ivBytes);
+  await rejectsCode(decryptVault(tamperIv, 'парольная фраза'), 'VAULT_AUTH', 'подмена IV отклонена');
+
+  const tamperIter = JSON.parse(JSON.stringify(env));
+  tamperIter.kdf.iterations = 10001;
+  await rejectsCode(decryptVault(tamperIter, 'парольная фраза'), 'VAULT_AUTH', 'подмена итераций (AAD) отклонена');
+
+  const tamperFormat = JSON.parse(JSON.stringify(env));
+  tamperFormat.format = 'cardminder-vault-v2';
+  await rejectsCode(Promise.resolve().then(() => parseVault(tamperFormat)), 'VAULT_FORMAT', 'неизвестный формат отклонён');
+
+  const badKdf = JSON.parse(JSON.stringify(env));
+  badKdf.kdf.name = 'PBKDF2-SHA1';
+  await rejectsCode(Promise.resolve().then(() => parseVault(badKdf)), 'VAULT_UNSUPPORTED', 'неподдерживаемый KDF отклонён');
+
+  const badSalt = JSON.parse(JSON.stringify(env));
+  badSalt.kdf.salt = bytesToBase64(randomBytes(8));
+  await rejectsCode(Promise.resolve().then(() => parseVault(badSalt)), 'VAULT_CORRUPT', 'короткая соль отклонена');
+
+  // 310 000 итераций по умолчанию и понижение для быстрых тестовых конвертов.
+  const key = await deriveVaultKey('фраза', env.kdf.salt, 10000);
+  const fast = await encryptWithKey('quick', key, {
+    salt: env.kdf.salt,
+    iterations: 10000,
+  });
+  eq(fast.kdf.iterations, 10000, 'encryptWithKey: итерации');
+  eq(await decryptWithKey(fast, key), 'quick', 'decryptWithKey: расшифровка');
+
+  const reenc = await reencryptVault(env, 'парольная фраза', 'новая фраза', { iterations: 10000 });
+  ok(reenc.kdf.salt !== env.kdf.salt, 'reencryptVault: новая соль');
+  eq(await decryptVault(reenc, 'новая фраза'), plain, 'reencryptVault: новая фраза работает');
+  eq(reenc.meta.created_at, env.meta.created_at, 'reencryptVault: created_at сохранён');
+  await rejectsCode(decryptVault(reenc, 'парольная фраза'), 'VAULT_AUTH', 'reencryptVault: старая фраза не работает');
+
+  // Base64 round-trip.
+  const bytes = randomBytes(37);
+  eq(base64ToBytes(bytesToBase64(bytes)).length, 37, 'base64 round-trip');
+  ok(bytesToBase64(bytes).endsWith('='), 'base64 padding');
+}
+
+async function testBackendVault() {
+  const PASS = 'test-vault-passphrase';
+  const storage = { raw: '{}' };
+  const app = loadBackend(storage);
+  eq(await app.backend.vault.status(), 'empty', 'backend: статус empty');
+  const locked = await app.backend.invoke('getState', {}).then(() => null).catch((e) => e);
+  ok(locked && locked.code === 'VAULT_LOCKED', 'backend: до создания сейфа операции отклонены');
+  const created = await app.backend.vault.create(PASS);
+  eq(created.ok, true, 'backend: create ok');
+  eq(created.migrated, false, 'backend: пустой сейф не мигрирует');
+  eq(await app.backend.vault.status(), 'unlocked', 'backend: статус unlocked');
+  await app.backend.invoke('saveCard', {
+    name: 'Секретная карта',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 4242.42,
+    grace_days: 100,
+    due_date: '2027-03-01',
+  });
+  const env = JSON.parse(storage.raw);
+  eq(env.format, 'cardminder-vault-v1', 'backend: в хранилище формат vault');
+  ok(!storage.raw.includes('Секретная карта') && !storage.raw.includes('4242.42'), 'backend: в хранилище нет открытых данных');
+
+  // Смена парольной фразы.
+  const badChange = await app.backend.vault
+    .changePassphrase('неверная', 'new-passphrase')
+    .then(() => null)
+    .catch((e) => e);
+  ok(badChange && badChange.code === 'VAULT_AUTH', 'changePassphrase: неверная старая фраза отклонена');
+  const changed = await app.backend.vault.changePassphrase(PASS, 'new-passphrase');
+  eq(changed.ok, true, 'changePassphrase: ok');
+  const env2 = JSON.parse(storage.raw);
+  ok(env2.kdf.salt !== env.kdf.salt, 'changePassphrase: новая соль');
+  eq(env2.kdf.iterations, 310000, 'changePassphrase: 310 000 итераций');
+  ok(!storage.raw.includes('Секретная карта'), 'changePassphrase: данные остаются зашифрованными');
+  await app.backend.vault.lock();
+  const oldFails = await app.backend.vault
+    .unlock(PASS)
+    .then(() => null)
+    .catch((e) => e);
+  ok(oldFails && oldFails.code === 'VAULT_AUTH', 'changePassphrase: старая фраза больше не подходит');
+  await app.backend.vault.unlock('new-passphrase');
+  const state = await app.backend.invoke('getState', {});
+  eq(state.cards.length, 1, 'changePassphrase: карта на месте');
+  eq(state.cards[0].name, 'Секретная карта', 'changePassphrase: имя карты на месте');
+  eq(state.cards[0].debt, 4242.42, 'changePassphrase: долг на месте');
+
+  // Legacy-миграция из открытого KV.
+  const legacyCard = {
+    id: 1,
+    owner: 'me',
+    name: 'Старая карта',
+    type: 'floating_grace',
+    debt: 777,
+    due_date: '2027-04-01',
+    grace_days: 100,
+  };
+  const legacyRaw = JSON.stringify({
+    'cardminder:cards': [legacyCard],
+    'cardminder:settings': {
+      rate: 16.5,
+      savings_override: null,
+      notification_hour_msk: 10,
+      report_enabled: true,
+    },
+  });
+  const lsMap = new Map([
+    ['cardminder_local_kv_v1', legacyRaw],
+    ['cardminder_state_cache_local_v2', JSON.stringify({ at: 1, data: { cards: [legacyCard] } })],
+  ]);
+  const fakeLs = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => lsMap.set(k, String(v)),
+    removeItem: (k) => lsMap.delete(k),
+  };
+  const legacyStorage = { raw: legacyRaw };
+  const legacyApp = loadBackend(legacyStorage, { localStorage: fakeLs });
+  eq(await legacyApp.backend.vault.status(), 'legacy', 'legacy: статус legacy');
+  const legacyLocked = await legacyApp.backend.invoke('getState', {}).then(() => null).catch((e) => e);
+  ok(legacyLocked && legacyLocked.code === 'VAULT_LOCKED', 'legacy: до миграции операции отклонены');
+  const migrated = await legacyApp.backend.vault.create(PASS);
+  eq(migrated.migrated, true, 'legacy: migrated=true');
+  eq(await legacyApp.backend.vault.status(), 'unlocked', 'legacy: после миграции unlocked');
+  const legacyEnv = JSON.parse(legacyStorage.raw);
+  eq(legacyEnv.format, 'cardminder-vault-v1', 'legacy: хранилище зашифровано');
+  ok(!legacyStorage.raw.includes('Старая карта') && !legacyStorage.raw.includes('cardminder:cards'), 'legacy: открытых данных нет');
+  const legacyState = await legacyApp.backend.invoke('getState', {});
+  eq(legacyState.cards.length, 1, 'legacy: карта перенесена');
+  eq(legacyState.cards[0].name, 'Старая карта', 'legacy: имя карты');
+  eq(legacyState.cards[0].debt, 777, 'legacy: долг');
+  ok(!lsMap.has('cardminder_local_kv_v1'), 'legacy: открытый localStorage-дубль удалён');
+  ok(!lsMap.has('cardminder_state_cache_local_v2'), 'legacy: открытый кэш состояния удалён');
+
+  // Битый сейф.
+  const corruptStorage = { raw: '{broken-json' };
+  const corruptApp = loadBackend(corruptStorage);
+  eq(await corruptApp.backend.vault.status(), 'corrupt', 'corrupt: статус corrupt');
+  const corruptCreate = await corruptApp.backend.vault
+    .create(PASS)
+    .then(() => null)
+    .catch((e) => e);
+  ok(corruptCreate && corruptCreate.code === 'VAULT_CORRUPT', 'corrupt: create отклонён');
+  const corruptUnlock = await corruptApp.backend.vault
+    .unlock(PASS)
+    .then(() => null)
+    .catch((e) => e);
+  ok(corruptUnlock && corruptUnlock.code === 'VAULT_CORRUPT', 'corrupt: unlock отклонён');
+
+  // Сейф с подменённым шифртекстом не расшифровывается.
+  const tamperedStorage = { raw: storage.raw };
+  const tamperedEnv = JSON.parse(tamperedStorage.raw);
+  const tamperedBytes = base64ToBytes(tamperedEnv.ciphertext);
+  tamperedBytes[0] ^= 0xff;
+  tamperedEnv.ciphertext = bytesToBase64(tamperedBytes);
+  tamperedStorage.raw = JSON.stringify(tamperedEnv);
+  const tamperedApp = loadBackend(tamperedStorage);
+  eq(await tamperedApp.backend.vault.status(), 'locked', 'tampered: статус locked');
+  const tamperedUnlock = await tamperedApp.backend.vault
+    .unlock('new-passphrase')
+    .then(() => null)
+    .catch((e) => e);
+  ok(tamperedUnlock && tamperedUnlock.code === 'VAULT_AUTH', 'tampered: unlock отклонён');
+}
+
+try {
+  await testCrypto();
+  await testBackendVault();
+  console.log(`ALL VAULT TESTS PASSED (${checks} assertions)`);
+} finally {
+  fs.rmSync(bundlePath, { force: true });
+}

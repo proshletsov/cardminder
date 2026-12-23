@@ -1,15 +1,35 @@
-// Браузерный sdk-адаптер для локального бэкенда внутри Android WebView.
-// KV хранится в нативном файле через мост CardMinderAndroid (kvLoad/kvSave),
-// fallback — localStorage. Уведомления показываются сразу через notifyNow.
+// Браузерный sdk-адаптер для локального бэкенда (Android WebView и PWA).
+// Данные KV хранятся только в зашифрованном виде: конверт cardminder-vault-v1
+// (AES-256-GCM + ключ из парольной фразы через PBKDF2-SHA256).
+// Хранилище: Android-мост kvLoad/kvSave → IndexedDB → localStorage (fallback).
+
+import {
+  VAULT_FORMAT,
+  DEFAULT_PBKDF2_ITERATIONS,
+  SALT_BYTES,
+  deriveVaultKey,
+  encryptWithKey,
+  decryptWithKey,
+  parseVault,
+  randomBytes,
+  bytesToBase64,
+  VaultError,
+} from './vault-crypto.js';
 
 const LOCAL_STORAGE_KEY = 'cardminder_local_kv_v1';
 const IDB_NAME = 'cardminder-pwa';
 const IDB_STORE = 'kv';
 const IDB_RECORD_KEY = 'local_kv_v1';
+const LEGACY_STATE_CACHE_KEY = 'cardminder_state_cache_local_v2';
 
 let mem = null;
 let loadPromise = null;
 let writeChain = Promise.resolve();
+let vaultKey = null;
+let vaultSalt = null;
+let vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
+let vaultCreatedAt = null;
+let unlocked = false;
 
 function bridge() {
   try {
@@ -134,20 +154,26 @@ async function readRawAsync() {
       return '{}';
     }
   }
+  let idbText = null;
   if (hasIndexedDB()) {
     try {
-      return await idbRead();
+      idbText = await idbRead();
+      const trimmed = String(idbText || '').trim();
+      if (trimmed && trimmed !== '{}') return idbText;
     } catch (err) {
       console.warn('IndexedDB read failed, fallback localStorage', err);
     }
   }
   try {
     if (typeof localStorage !== 'undefined') {
-      return localStorage.getItem(LOCAL_STORAGE_KEY) || '{}';
+      const lsText = localStorage.getItem(LOCAL_STORAGE_KEY) || '';
+      const lsTrimmed = String(lsText).trim();
+      if (lsTrimmed && lsTrimmed !== '{}') return lsText;
     }
   } catch (err) {
     /* noop */
   }
+  if (idbText != null) return idbText;
   return '{}';
 }
 
@@ -156,12 +182,12 @@ async function writeRawAsync(text) {
   if (b && typeof b.kvSave === 'function') {
     const ok = b.kvSave(text);
     if (ok === false) throw new Error('Не удалось сохранить локальные данные');
-    return;
+    return 'bridge';
   }
   if (hasIndexedDB()) {
     try {
       await idbWrite(text);
-      return;
+      return 'idb';
     } catch (err) {
       console.warn('IndexedDB write failed, fallback localStorage', err);
     }
@@ -169,7 +195,7 @@ async function writeRawAsync(text) {
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(LOCAL_STORAGE_KEY, text);
-      return;
+      return 'localStorage';
     }
   } catch (err) {
     /* noop */
@@ -190,28 +216,228 @@ function parseKv(text) {
   return map;
 }
 
+function parseJsonObject(text) {
+  try {
+    const parsed = JSON.parse(String(text || '{}'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    return null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function cleanupPlaintextArtifacts(mode) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (mode === 'idb' || mode === 'bridge') {
+        localStorage.removeItem(LOCAL_STORAGE_KEY);
+      }
+      localStorage.removeItem(LEGACY_STATE_CACHE_KEY);
+    }
+  } catch (err) {
+    /* noop */
+  }
+}
+
 function ensureLoaded() {
+  if (!unlocked || !vaultKey) {
+    return Promise.reject(new VaultError('Сейф заблокирован', 'VAULT_LOCKED'));
+  }
   if (mem) return Promise.resolve(mem);
   if (!loadPromise) {
-    loadPromise = readRawAsync().then(function (text) {
-      mem = parseKv(text);
+    loadPromise = (async function () {
+      const raw = await readRawAsync();
+      const trimmed = String(raw == null ? '' : raw).trim();
+      if (!trimmed || trimmed === '{}') {
+        mem = new Map();
+        return mem;
+      }
+      const env = parseVault(trimmed);
+      const plaintext = await decryptWithKey(env, vaultKey);
+      mem = parseKv(plaintext);
       return mem;
+    })();
+    loadPromise.catch(function () {
+      loadPromise = null;
     });
   }
   return loadPromise;
 }
 
 async function persist() {
+  if (!unlocked || !vaultKey) {
+    throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  }
   const map = await ensureLoaded();
-  const text = JSON.stringify(Object.fromEntries(map.entries()));
-  const run = writeChain.then(function () {
-    return writeRawAsync(text);
+  const plaintext = JSON.stringify(Object.fromEntries(map.entries()));
+  const envelope = await encryptWithKey(plaintext, vaultKey, {
+    salt: vaultSalt,
+    iterations: vaultIterations,
+    meta: { created_at: vaultCreatedAt || undefined },
+  });
+  vaultCreatedAt = envelope.meta && envelope.meta.created_at ? envelope.meta.created_at : vaultCreatedAt;
+  const text = JSON.stringify(envelope);
+  const run = writeChain.then(async function () {
+    const mode = await writeRawAsync(text);
+    cleanupPlaintextArtifacts(mode);
+    return mode;
   });
   writeChain = run.catch(function () {
     /* ошибка уже вернётся вызывающему */
   });
   return run;
 }
+
+async function vaultStatus() {
+  if (unlocked) return 'unlocked';
+  const raw = await readRawAsync();
+  const trimmed = String(raw == null ? '' : raw).trim();
+  if (!trimmed || trimmed === '{}') return 'empty';
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed) return 'corrupt';
+  if (parsed.format === VAULT_FORMAT) return 'locked';
+  if (Object.keys(parsed).length === 0) return 'empty';
+  return 'legacy';
+}
+
+async function createVault(passphrase) {
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new VaultError('Введите парольную фразу', 'VAULT_PASS');
+  }
+  const raw = await readRawAsync();
+  const trimmed = String(raw == null ? '' : raw).trim();
+  let legacyMap = new Map();
+  let migrated = false;
+  if (trimmed && trimmed !== '{}') {
+    const parsed = parseJsonObject(trimmed);
+    if (!parsed) throw new VaultError('Хранилище повреждено — создание сейфа невозможно', 'VAULT_CORRUPT');
+    if (parsed.format === VAULT_FORMAT) throw new VaultError('Сейф уже создан', 'VAULT_EXISTS');
+    legacyMap = parseKv(trimmed);
+    migrated = legacyMap.size > 0;
+  }
+  const salt = bytesToBase64(randomBytes(SALT_BYTES));
+  const iterations = DEFAULT_PBKDF2_ITERATIONS;
+  const key = await deriveVaultKey(passphrase, salt, iterations);
+  const previous = { unlocked, vaultKey, vaultSalt, vaultIterations, vaultCreatedAt, mem, loadPromise, writeChain };
+  unlocked = true;
+  vaultKey = key;
+  vaultSalt = salt;
+  vaultIterations = iterations;
+  vaultCreatedAt = new Date().toISOString();
+  mem = legacyMap;
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  try {
+    await persist();
+  } catch (err) {
+    unlocked = previous.unlocked;
+    vaultKey = previous.vaultKey;
+    vaultSalt = previous.vaultSalt;
+    vaultIterations = previous.vaultIterations;
+    vaultCreatedAt = previous.vaultCreatedAt;
+    mem = previous.mem;
+    loadPromise = previous.loadPromise;
+    writeChain = previous.writeChain;
+    throw err;
+  }
+  return { ok: true, migrated };
+}
+
+async function unlockVault(passphrase) {
+  if (typeof passphrase !== 'string' || !passphrase) {
+    throw new VaultError('Введите парольную фразу', 'VAULT_PASS');
+  }
+  const raw = await readRawAsync();
+  const trimmed = String(raw == null ? '' : raw).trim();
+  if (!trimmed || trimmed === '{}') {
+    throw new VaultError('Сейф ещё не создан', 'VAULT_NOT_CREATED');
+  }
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
+  }
+  const env = parseVault(trimmed);
+  const key = await deriveVaultKey(passphrase, env.kdf.salt, env.kdf.iterations);
+  const plaintext = await decryptWithKey(env, key);
+  unlocked = true;
+  vaultKey = key;
+  vaultSalt = env.kdf.salt;
+  vaultIterations = env.kdf.iterations;
+  vaultCreatedAt = env.meta && env.meta.created_at ? env.meta.created_at : null;
+  mem = parseKv(plaintext);
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  return { ok: true };
+}
+
+async function lockVault() {
+  try {
+    await writeChain;
+  } catch (err) {
+    /* noop */
+  }
+  unlocked = false;
+  vaultKey = null;
+  vaultSalt = null;
+  vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
+  vaultCreatedAt = null;
+  mem = null;
+  loadPromise = null;
+  writeChain = Promise.resolve();
+  return { ok: true };
+}
+
+async function changePassphrase(oldPassphrase, newPassphrase) {
+  if (typeof oldPassphrase !== 'string' || !oldPassphrase) {
+    throw new VaultError('Введите текущую парольную фразу', 'VAULT_PASS');
+  }
+  if (typeof newPassphrase !== 'string' || !newPassphrase) {
+    throw new VaultError('Введите новую парольную фразу', 'VAULT_PASS');
+  }
+  await writeChain;
+  const raw = await readRawAsync();
+  const trimmed = String(raw == null ? '' : raw).trim();
+  if (!trimmed || trimmed === '{}') throw new VaultError('Сейф ещё не создан', 'VAULT_NOT_CREATED');
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new VaultError('Сейф не найден или повреждён', 'VAULT_CORRUPT');
+  }
+  const env = parseVault(trimmed);
+  const oldKey = await deriveVaultKey(oldPassphrase, env.kdf.salt, env.kdf.iterations);
+  const plaintext = await decryptWithKey(env, oldKey);
+  const newSalt = bytesToBase64(randomBytes(SALT_BYTES));
+  const iterations = DEFAULT_PBKDF2_ITERATIONS;
+  const newKey = await deriveVaultKey(newPassphrase, newSalt, iterations);
+  const newEnv = await encryptWithKey(plaintext, newKey, {
+    salt: newSalt,
+    iterations,
+    meta: { created_at: env.meta && env.meta.created_at },
+  });
+  const mode = await writeRawAsync(JSON.stringify(newEnv));
+  cleanupPlaintextArtifacts(mode);
+  if (unlocked) {
+    vaultKey = newKey;
+    vaultSalt = newSalt;
+    vaultIterations = iterations;
+    vaultCreatedAt = newEnv.meta.created_at;
+    mem = parseKv(plaintext);
+    loadPromise = Promise.resolve(mem);
+  }
+  return { ok: true };
+}
+
+export const vault = {
+  format: VAULT_FORMAT,
+  iterations: DEFAULT_PBKDF2_ITERATIONS,
+  status: vaultStatus,
+  create: createVault,
+  unlock: unlockVault,
+  lock: lockVault,
+  changePassphrase: changePassphrase,
+  isUnlocked: function () {
+    return unlocked;
+  },
+};
 
 export const kv = {
   async get(key, _opts) {

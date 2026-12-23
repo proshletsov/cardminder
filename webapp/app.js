@@ -215,6 +215,7 @@
     cachedAt: null,
     onboardingChecked: false,
     setup: false,
+    vaultGate: false,
   };
 
   let toastTimer = null;
@@ -689,6 +690,7 @@
   }
 
   function loadStateCache() {
+    if (APP_MODE === 'local') return null;
     try {
       const raw = localStorage.getItem(stateCacheKey());
       if (!raw) return null;
@@ -701,6 +703,9 @@
   }
 
   function saveStateCache(data) {
+    // Локальный/PWA-режим: единственный источник — зашифрованный сейф,
+    // открытый кэш состояния в localStorage не храним.
+    if (APP_MODE === 'local') return;
     try {
       localStorage.setItem(
         stateCacheKey(),
@@ -735,6 +740,7 @@
   }
 
   async function refresh() {
+    if (state.vaultGate) return;
     state.loading = true;
     state.error = null;
     render();
@@ -768,7 +774,7 @@
   /* ---------------- Выбор режима: локально / сервер ---------------- */
 
   function setAppModeUi() {
-    const showSetup = Boolean(ANDROID_BRIDGE && !APP_MODE);
+    const showSetup = Boolean(ANDROID_BRIDGE && !APP_MODE) || Boolean(state.vaultGate);
     const tabbar = document.getElementById('tabbar');
     if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
     const refreshBtn = document.getElementById('refresh-btn');
@@ -810,6 +816,271 @@
     if (viewEl) viewEl.scrollTop = 0;
   }
 
+  function vaultSupport() {
+    return Boolean(
+      APP_MODE === 'local' &&
+        HAS_LOCAL_BACKEND &&
+        window.CardMinderBackend &&
+        window.CardMinderBackend.vault &&
+        typeof window.CardMinderBackend.vault.status === 'function',
+    );
+  }
+
+  function setVaultError(errorText) {
+    const el = document.getElementById('vault-error');
+    if (el) el.textContent = errorText || '';
+  }
+
+  function showVaultSetupScreen(isLegacy, errorText) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const title = isLegacy ? 'Защитите данные' : 'Создайте сейф';
+    const subtitle = isLegacy
+      ? 'Найдены локальные данные в старом формате. Задайте парольную фразу — они будут зашифрованы на этом устройстве.'
+      : 'Данные на устройстве будут зашифрованы (AES-256-GCM, ключ из парольной фразы).';
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">🔐</div><div class="setup-title">' +
+      title +
+      '</div><div class="setup-subtitle">' +
+      subtitle +
+      '</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
+      '<div class="field-hint">Фраза не хранится и не передаётся. Без неё расшифровать данные невозможно — сохраните её в надёжном месте.</div>' +
+      '<div class="setup-error" id="vault-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="vault-create">🔐 Создать зашифрованный сейф</button>' +
+      '</div>' +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function showVaultUnlockScreen(errorText) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">🔒</div><div class="setup-title">Сейф заблокирован</div><div class="setup-subtitle">Введите парольную фразу, чтобы расшифровать данные на этом устройстве.</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" placeholder="парольная фраза"></div>' +
+      '<div class="setup-error" id="vault-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="vault-unlock">🔓 Разблокировать</button>' +
+      '</div>' +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function showVaultCorruptScreen(errorText) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сейф повреждён</div><div class="setup-subtitle">Не удалось прочитать зашифрованное хранилище на этом устройстве.</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-error">' +
+      esc(errorText || 'Файл сейфа повреждён или имеет неизвестный формат. Восстановите данные из JSON-бэкапа после сброса.') +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="vault-reload">Обновить</button>' +
+      '</div>' +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  async function openVaultGate() {
+    if (!vaultSupport()) return false;
+    state.vaultGate = true;
+    state.setup = true;
+    setAppModeUi();
+    let status = 'corrupt';
+    try {
+      status = await window.CardMinderBackend.vault.status();
+    } catch (err) {
+      status = 'corrupt';
+    }
+    if (status === 'unlocked') {
+      onVaultUnlocked();
+      return true;
+    }
+    if (status === 'empty') showVaultSetupScreen(false, '');
+    else if (status === 'legacy') showVaultSetupScreen(true, '');
+    else if (status === 'locked') showVaultUnlockScreen('');
+    else showVaultCorruptScreen('');
+    return true;
+  }
+
+  function onVaultUnlocked() {
+    state.vaultGate = false;
+    state.setup = false;
+    state.loading = true;
+    state.error = null;
+    state.data = null;
+    state.offline = false;
+    state.cachedAt = null;
+    state.deepLinkHandled = false;
+    state.pendingImport = null;
+    try {
+      localStorage.removeItem('cardminder_state_cache_local_v2');
+    } catch (err) {
+      /* noop */
+    }
+    setAppModeUi();
+    refresh();
+  }
+
+  async function createVaultFromUi(btn) {
+    if (state.busy) return;
+    const passEl = document.getElementById('vault-pass');
+    const pass2El = document.getElementById('vault-pass2');
+    const pass = passEl ? String(passEl.value || '') : '';
+    const pass2 = pass2El ? String(pass2El.value || '') : '';
+    setVaultError('');
+    if (pass.length < 8) {
+      setVaultError('Парольная фраза должна быть не короче 8 символов');
+      return;
+    }
+    if (pass !== pass2) {
+      setVaultError('Парольные фразы не совпадают');
+      return;
+    }
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Шифрование…';
+    }
+    try {
+      const res = await window.CardMinderBackend.vault.create(pass);
+      if (passEl) passEl.value = '';
+      if (pass2El) pass2El.value = '';
+      haptic('success');
+      toast(res && res.migrated ? '🔐 Данные зашифрованы' : '🔐 Сейф создан');
+      onVaultUnlocked();
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Не удалось создать сейф';
+      setVaultError(msg);
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function unlockVaultFromUi(btn) {
+    if (state.busy) return;
+    const passEl = document.getElementById('vault-pass');
+    const pass = passEl ? String(passEl.value || '') : '';
+    setVaultError('');
+    if (!pass) {
+      setVaultError('Введите парольную фразу');
+      return;
+    }
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Расшифровка…';
+    }
+    try {
+      await window.CardMinderBackend.vault.unlock(pass);
+      if (passEl) passEl.value = '';
+      haptic('success');
+      onVaultUnlocked();
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Неверная парольная фраза';
+      setVaultError(msg);
+      haptic('error');
+      if (passEl) passEl.value = '';
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function lockVaultNow() {
+    if (!vaultSupport()) return;
+    try {
+      await window.CardMinderBackend.vault.lock();
+    } catch (err) {
+      /* noop */
+    }
+    closeModal();
+    state.data = null;
+    state.loading = false;
+    state.error = null;
+    state.busy = false;
+    haptic('selection');
+    await openVaultGate();
+    toast('🔒 Сейф заблокирован');
+  }
+
+  function openChangePassModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Сменить парольную фразу</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field"><label for="change-old">Текущая фраза</label><input id="change-old" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="field"><label for="change-new">Новая фраза</label><input id="change-new" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="change-new2">Повторите новую фразу</label><input id="change-new2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="change-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="vault-change-submit">🔑 Сменить</button></div>';
+    openModal(html);
+  }
+
+  async function changePassFromModal(btn) {
+    const oldEl = modalRoot.querySelector('#change-old');
+    const newEl = modalRoot.querySelector('#change-new');
+    const new2El = modalRoot.querySelector('#change-new2');
+    const errEl = modalRoot.querySelector('#change-error');
+    const oldPass = oldEl ? String(oldEl.value || '') : '';
+    const newPass = newEl ? String(newEl.value || '') : '';
+    const newPass2 = new2El ? String(new2El.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (!oldPass) {
+      if (errEl) errEl.textContent = 'Введите текущую парольную фразу';
+      return;
+    }
+    if (newPass.length < 8) {
+      if (errEl) errEl.textContent = 'Новая фраза должна быть не короче 8 символов';
+      return;
+    }
+    if (newPass !== newPass2) {
+      if (errEl) errEl.textContent = 'Новые фразы не совпадают';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.changePassphrase(oldPass, newPass);
+      closeModal();
+      haptic('success');
+      toast('🔑 Парольная фраза изменена');
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Не удалось сменить фразу';
+      if (errEl) errEl.textContent = msg;
+      haptic('error');
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function activateMode() {
     state.setup = false;
     state.loading = true;
@@ -821,7 +1092,11 @@
     state.pendingImport = null;
     setAppModeUi();
     closeModal();
-    refresh();
+    if (vaultSupport()) {
+      openVaultGate();
+    } else {
+      refresh();
+    }
   }
 
   function chooseLocalMode() {
@@ -1882,6 +2157,14 @@
       '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить настройки уведомлений</button>' +
       '<button type="button" class="btn btn-ghost" data-action="send-test">🔔 Отправить тестовое уведомление</button>' +
       '</div>' +
+      '<div class="section-card">' +
+      (vaultSupport()
+        ? '<div class="section-title">🔐 Шифрование данных</div>' +
+          '<div class="field-hint">Локальные данные зашифрованы: cardminder-vault-v1 (AES-256-GCM + PBKDF2-SHA256, 310 000 итераций). Парольная фраза на устройстве не хранится.</div>' +
+          '<button type="button" class="btn btn-ghost" data-action="change-passphrase">🔑 Сменить парольную фразу</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="lock-vault">🔒 Заблокировать сейчас</button>' +
+          '</div>'
+        : '') +
       '<div class="section-card">' +
       '<div class="section-title">Режим и сервер</div>' +
       '<div class="field-hint">' +
@@ -3001,6 +3284,16 @@
       importInput.click();
     } else if (action === 'send-test') {
       sendTest(btn);
+    } else if (action === 'vault-create') {
+      createVaultFromUi(btn);
+    } else if (action === 'vault-unlock') {
+      unlockVaultFromUi(btn);
+    } else if (action === 'vault-reload') {
+      window.location.reload();
+    } else if (action === 'change-passphrase') {
+      openChangePassModal();
+    } else if (action === 'lock-vault') {
+      lockVaultNow();
     }
   }
 
@@ -3124,6 +3417,8 @@
       runImport();
     } else if (action === 'delete-card') {
       handleDeleteCard(el.dataset.id);
+    } else if (action === 'vault-change-submit') {
+      changePassFromModal(el);
     }
   }
 
@@ -3302,7 +3597,8 @@
       showSetupScreen();
     } else {
       setAppModeUi();
-      refresh();
+      if (vaultSupport()) openVaultGate();
+      else refresh();
     }
   }
 

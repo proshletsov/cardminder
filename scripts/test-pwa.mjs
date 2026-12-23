@@ -126,6 +126,7 @@ try {
   ok(bundle.includes('CardMinderBackend'), 'backend.bundle.js не регистрирует CardMinderBackend');
   ok(bundle.includes('buildNotificationSchedule'), 'в бандле нет buildNotificationSchedule');
   ok(bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'), 'в бандле нет браузерного IndexedDB-хранилища');
+  ok(bundle.includes('cardminder-vault-v1') && bundle.includes('vault'), 'в бандле нет шифрования сейфа');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
   ok(!/https?:\/\//.test(bundle), 'в бандле есть внешние URL');
