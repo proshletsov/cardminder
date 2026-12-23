@@ -137,6 +137,17 @@ try {
   ok(bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'), 'в бандле нет sync/owners');
   ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
   ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
+  ok(appJs.includes('await syncLocalNotifications();'), 'app.js не пересчитывает уведомления после синхронизации');
+  const css = read(outA, 'style.css');
+  ok(
+    css.includes('safe-area-inset-top') &&
+      css.includes('safe-area-inset-bottom') &&
+      css.includes('safe-area-inset-left') &&
+      css.includes('safe-area-inset-right'),
+    'style.css: не все safe-area inset',
+  );
+  const icsBundlePart = read(outA, 'backend.bundle.js');
+  ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
   ok(/https?:\/\/(?!cloud-api\.yandex\.net)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');

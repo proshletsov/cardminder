@@ -213,6 +213,7 @@ async function main() {
   const ics = await app1.backend.invoke('exportIcsFile', { horizon: 90 });
   eq(ics.mime, 'text/calendar', 'exportIcsFile: mime');
   ok(ics.content.includes('BEGIN:VCALENDAR'), 'exportIcsFile: VCALENDAR');
+  ok(ics.content.includes('BEGIN:VALARM') && ics.content.includes('TRIGGER;VALUE=DATE-TIME:'), 'exportIcsFile: VALARM для календаря');
   ok(ics.events > 0, 'exportIcsFile: есть события на 90 дней');
 
   const badImport = await app1.backend

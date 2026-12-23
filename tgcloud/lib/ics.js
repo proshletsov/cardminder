@@ -42,11 +42,43 @@ function compactDate(dateStr) {
   return String(dateStr || '').replace(/-/g, '');
 }
 
+function compactUtcTrigger(dateStr, timeMsk) {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+  if (!dm) return null;
+  let hours = 10;
+  let minutes = 0;
+  const tm = /^(\d{1,2}):(\d{2})$/.exec(String(timeMsk || '10:00').trim());
+  if (tm) {
+    const h = Number(tm[1]);
+    const m = Number(tm[2]);
+    if (Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59) {
+      hours = h;
+      minutes = m;
+    }
+  }
+  // Время уведомления задано в МСК (UTC+3) → абсолютный UTC-триггер для iOS Календаря.
+  const ms = Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), hours - 3, minutes, 0);
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = function (n) {
+    return String(n).padStart(2, '0');
+  };
+  return (
+    String(d.getUTCFullYear()) +
+    pad(d.getUTCMonth() + 1) +
+    pad(d.getUTCDate()) +
+    'T' +
+    pad(d.getUTCHours()) +
+    pad(d.getUTCMinutes()) +
+    '00Z'
+  );
+}
+
 export function buildIcs(events, today, calendarName = 'CardMinder — уведомления') {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//CardMinder//Telegram Serverless//RU',
+    'PRODID:-//CardMinder//CardMinder//RU',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${escapeIcsText(calendarName)}`,
@@ -76,6 +108,14 @@ export function buildIcs(events, today, calendarName = 'CardMinder — увед�
     lines.push(`SUMMARY:${escapeIcsText(summary)}`);
     lines.push(`DESCRIPTION:${escapeIcsText(descParts.join('\n'))}`);
     lines.push('TRANSP:TRANSPARENT');
+    const trigger = compactUtcTrigger(ev.date, ev.time_msk);
+    if (trigger) {
+      lines.push('BEGIN:VALARM');
+      lines.push('ACTION:DISPLAY');
+      lines.push(`DESCRIPTION:${escapeIcsText('CardMinder: ' + summary)}`);
+      lines.push(`TRIGGER;VALUE=DATE-TIME:${trigger}`);
+      lines.push('END:VALARM');
+    }
     lines.push('END:VEVENT');
   });
   lines.push('END:VCALENDAR');

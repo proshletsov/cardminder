@@ -891,24 +891,15 @@
     }
   }
 
-  function syncLocalNotifications() {
+  async function syncLocalNotifications() {
     if (APP_MODE !== 'local' || !ANDROID_BRIDGE) return;
     if (typeof ANDROID_BRIDGE.scheduleLocalNotifications !== 'function') return;
     if (!window.CardMinderBackend || typeof window.CardMinderBackend.buildNotificationSchedule !== 'function') {
       return;
     }
     try {
-      Promise.resolve(window.CardMinderBackend.buildNotificationSchedule(90))
-        .then(function (items) {
-          try {
-            ANDROID_BRIDGE.scheduleLocalNotifications(JSON.stringify(items || []));
-          } catch (err) {
-            console.warn('scheduleLocalNotifications failed', err);
-          }
-        })
-        .catch(function (err) {
-          console.warn('buildNotificationSchedule failed', err);
-        });
+      const items = await window.CardMinderBackend.buildNotificationSchedule(90);
+      ANDROID_BRIDGE.scheduleLocalNotifications(JSON.stringify(items || []));
     } catch (err) {
       console.warn('syncLocalNotifications failed', err);
     }
@@ -1833,6 +1824,7 @@
         return;
       }
       haptic('success');
+      await syncLocalNotifications();
       if (res && (res.status === 'downloaded' || res.status === 'conflict_resolved_download')) {
         if (res.key_changed) {
           await refreshDeviceUnlockState();

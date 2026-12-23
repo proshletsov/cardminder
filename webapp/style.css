@@ -144,8 +144,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 16px 8px;
-  padding-top: calc(10px + env(safe-area-inset-top));
+  padding: calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 8px calc(16px + env(safe-area-inset-left));
   background: var(--bg);
   z-index: 10;
 }
@@ -204,7 +203,7 @@ button {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding: 4px 14px 22px;
+  padding: 4px calc(14px + env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -223,8 +222,7 @@ button {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 3px;
-  padding: 6px 10px;
-  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+  padding: 6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
   background: var(--tabbar-bg);
   border-top: 1px solid var(--border);
   backdrop-filter: blur(14px);
@@ -1227,7 +1225,7 @@ button {
   border: 1px solid var(--border-strong);
   border-bottom: none;
   border-radius: 22px 22px 0 0;
-  padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+  padding: 16px calc(16px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: 13px;
@@ -1403,7 +1401,7 @@ button {
   bottom: calc(76px + env(safe-area-inset-bottom));
   transform: translateX(-50%) translateY(14px);
   z-index: 200;
-  max-width: calc(100% - 32px);
+  max-width: calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
   background: var(--toast-bg);
   color: var(--text);
   border: 1px solid var(--border-strong);
@@ -1544,8 +1542,8 @@ button {
 
 @media (min-width: 600px) {
   .view {
-    padding-left: 18px;
-    padding-right: 18px;
+    padding-left: calc(18px + env(safe-area-inset-left));
+    padding-right: calc(18px + env(safe-area-inset-right));
   }
 }
 
@@ -1555,7 +1553,7 @@ button {
     max-width: 1080px;
   }
   .view {
-    padding: 14px 24px 28px;
+    padding: 14px calc(24px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
     gap: 14px;
   }
   .cards-grid {

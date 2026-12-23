@@ -54,6 +54,7 @@ const PUBLIC_FILES = [
   'scripts/build-offline-bundle.mjs',
   'scripts/build-apk.sh',
   'scripts/test-device-unlock.mjs',
+  'scripts/test-ics.mjs',
   'scripts/test-offline.mjs',
   'scripts/test-owners.mjs',
   'scripts/test-pwa.mjs',
@@ -157,7 +158,7 @@ check('SW-шаблон и PWA-регистрация', () => {
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'verify:pwa', 'check:pwa', 'test:offline']) {
+  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');
@@ -193,9 +194,22 @@ check('Скрипты сборки и публичные тесты', () => {
     'yandex-sync-now',
     'openSyncConflictModal',
     'sync-passphrase-submit',
+    'await syncLocalNotifications();',
     'navigator.share',
   ]) {
     assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);
+  }
+  const icsLib = read('tgcloud/lib/ics.js');
+  assert(icsLib.includes('BEGIN:VALARM') && icsLib.includes('ACTION:DISPLAY'), 'ics.js: нет VALARM');
+  assert(icsLib.includes('TRIGGER;VALUE=DATE-TIME:'), 'ics.js: нет абсолютного UTC-триггера');
+  const styleCss = read('webapp/style.css');
+  for (const inset of [
+    'safe-area-inset-top',
+    'safe-area-inset-bottom',
+    'safe-area-inset-left',
+    'safe-area-inset-right',
+  ]) {
+    assert(styleCss.includes('env(' + inset + ')'), `style.css: нет env(${inset})`);
   }
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
