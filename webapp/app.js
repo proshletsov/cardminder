@@ -60,6 +60,43 @@
   }
   initAppConfig();
 
+  function applyStandaloneViewportHeight() {
+    try {
+      const standalone =
+        (window.navigator && window.navigator.standalone === true) ||
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      if (!standalone) {
+        document.documentElement.style.removeProperty('--app-height');
+        return;
+      }
+      const sw = Number(window.screen && window.screen.width) || 0;
+      const sh = Number(window.screen && window.screen.height) || 0;
+      const iw = Number(window.innerWidth) || 0;
+      const ih = Number(window.innerHeight) || 0;
+      let target = 0;
+      if (sw > 0 && sh > 0) {
+        const landscape = iw > ih;
+        target = landscape ? Math.min(sw, sh) : Math.max(sw, sh);
+        // Приводим к CSS-пикселям viewport, если iOS вернул screen в других единицах.
+        if (iw > 0 && Math.abs(sw - iw) > 2) target = target * (iw / sw);
+      }
+      if (!(target > 0)) target = ih;
+      if (target > 0) {
+        document.documentElement.style.setProperty('--app-height', Math.round(target) + 'px');
+      }
+    } catch (err) {
+      /* noop */
+    }
+  }
+  applyStandaloneViewportHeight();
+  window.addEventListener('resize', applyStandaloneViewportHeight);
+  window.addEventListener('orientationchange', function () {
+    setTimeout(applyStandaloneViewportHeight, 120);
+  });
+  if (window.visualViewport && window.visualViewport.addEventListener) {
+    window.visualViewport.addEventListener('resize', applyStandaloneViewportHeight);
+  }
+
   const YANDEX_OAUTH_CLIENT_ID_DEFAULT = 'fc908c9a6cb54b8bb14514c71d6025a4';
   const YANDEX_OAUTH_REDIRECT_FALLBACK = 'https://proshletsov.github.io/cardminder/';
   const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';

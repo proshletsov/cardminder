@@ -141,16 +141,16 @@ button {
   overflow: hidden;
 }
 
-/* iOS standalone: 100lvh стабильно равен полной высоте экрана,
-   даже если динамический viewport при запуске вернул меньшую высоту. */
+/* iOS standalone: высота оболочки задаётся JS по реальной высоте экрана
+   (screen.height в CSS-пикселях), т.к. динамический viewport при запуске
+   иногда возвращает уменьшенную высоту. */
 @media (display-mode: standalone) {
   .app {
     top: 0;
     left: 0;
     right: 0;
     bottom: auto;
-    height: 100vh;
-    height: 100lvh;
+    height: var(--app-height, 100dvh);
   }
 }
 

@@ -175,7 +175,11 @@ try {
       css.includes('safe-area-inset-right'),
     'style.css: не все safe-area inset',
   );
-  ok(css.includes('(display-mode: standalone)') && css.includes('100lvh'), 'style.css: нет standalone 100lvh');
+  ok(
+    css.includes('(display-mode: standalone)') && css.includes('--app-height') && !css.includes('height: 100lvh'),
+    'style.css: нет standalone --app-height',
+  );
+  ok(appJs.includes('applyStandaloneViewportHeight') && appJs.includes('--app-height'), 'app.js: нет JS-высоты standalone');
   ok(html.includes('name="cardminder-version"'), 'index.html: нет meta версии');
   const icsBundlePart = bundle;
   ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');

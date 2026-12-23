@@ -238,8 +238,10 @@ check('Скрипты сборки и публичные тесты', () => {
     assert(styleCss.includes('env(' + inset + ')'), `style.css: нет env(${inset})`);
   }
   assert(
-    styleCss.includes('(display-mode: standalone)') && styleCss.includes('100lvh'),
-    'style.css: нет standalone 100lvh для стабильной высоты',
+    styleCss.includes('(display-mode: standalone)') &&
+      styleCss.includes('--app-height') &&
+      !styleCss.includes('height: 100lvh'),
+    'style.css: нет standalone --app-height (или остался height:100lvh)',
   );
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
