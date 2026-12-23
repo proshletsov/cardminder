@@ -372,6 +372,7 @@ async function main() {
   eq((await A.sync.status()).hasToken, false, 'clearToken: токен удалён');
   ok(!lsA.map.get('cardminder_yandex_token_v1'), 'clearToken: шифрованный токен удалён из localStorage');
   ok(lsA.map.has('cardminder_yandex_sync_v1') === false, 'clearToken: sync-метаданные удалены');
+  ok((await A.invoke('getState', {})).cards.length > 0, 'clearToken: локальный сейф и карты остались на месте');
 
   /* 6. Секретов в бандле нет */
   ok(!bundleSource.includes(TOKEN), 'токен не попал в бандл');

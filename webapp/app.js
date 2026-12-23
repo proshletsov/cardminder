@@ -1887,6 +1887,33 @@
     }
   }
 
+  async function logoutYandexFromUi(btn) {
+    if (state.busy) return;
+    if (
+      !window.confirm(
+        'Выйти из аккаунта Яндекс Диска? Токен и данные синхронизации будут удалены с этого устройства, синхронизация остановится. Локальный сейф и файл в облаке останутся.',
+      )
+    ) {
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.sync.clearToken();
+      state.sync = null;
+      haptic('success');
+      toast('🚪 Вы вышли из аккаунта Яндекса');
+      await refreshSyncState();
+      if (!state.vaultGate) render();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось выйти из аккаунта'), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function openSyncConflictModal(res) {
     const remote = (res && res.remote) || {};
     const html =
@@ -1992,7 +2019,8 @@
           esc(lastSync) +
           '</div>' +
           '<button type="button" class="btn btn-primary" data-action="yandex-sync-now">🔄 Синхронизировать</button>' +
-          '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">⚙️ Токен / отключить</button>'
+          '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">⚙️ Токен / настройки</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="yandex-logout">🚪 Выйти из аккаунта Яндекса</button>'
         : '<div class="field-hint">Статус: <b>не подключено</b></div>' +
           '<button type="button" class="btn btn-primary" data-action="yandex-oauth">🔐 Войти через Яндекс</button>' +
           '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">✏️ Ввести токен вручную</button>') +
@@ -4301,6 +4329,8 @@
       openYandexTokenModal();
     } else if (action === 'yandex-sync-now') {
       runYandexSync({});
+    } else if (action === 'yandex-logout') {
+      logoutYandexFromUi(btn);
     }
   }
 
