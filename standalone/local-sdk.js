@@ -55,6 +55,7 @@ let vaultSalt = null;
 let vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
 let vaultCreatedAt = null;
 let unlocked = false;
+let pendingNewDevice = null;
 
 function bridge() {
   try {
@@ -379,6 +380,7 @@ async function createVault(passphrase) {
     throw err;
   }
   clearVaultFail();
+  pendingNewDevice = null;
   return { ok: true, migrated };
 }
 
@@ -516,6 +518,7 @@ async function resetVault() {
   lsRemove(YANDEX_META_KEY);
   lsRemove(LEGACY_STATE_CACHE_KEY);
   clearVaultFail();
+  pendingNewDevice = null;
   unlocked = false;
   vaultKey = null;
   vaultRawKey = null;
@@ -927,12 +930,142 @@ async function syncStatus() {
     hasToken = false;
   }
   const meta = getSyncMetaStore();
+  let localHash = null;
+  let localChanged = false;
+  if (unlocked) {
+    try {
+      const raw = String((await readRawAsync()) || '').trim();
+      if (raw && raw !== '{}') {
+        localHash = await sha256Hex(raw);
+        localChanged = Boolean(meta.last_local_hash && meta.last_local_hash !== localHash);
+      }
+    } catch (err) {
+      /* не мешаем статусу */
+    }
+  }
+  const syncedOnce = Boolean(meta.last_synced_at);
   return {
     hasToken,
     path: SYNC_VAULT_PATH,
     backupsKeep: SYNC_BACKUP_KEEP,
     meta,
+    local_changed: localChanged,
+    local_hash: localHash,
+    synced_once: syncedOnce,
   };
+}
+
+function cleanPendingNewDevice() {
+  pendingNewDevice = null;
+}
+
+// Шаг 1 нового устройства: скачать облачный сейф до создания локального сейфа.
+async function syncPrepareNewDevice(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const token = String(input.token || '').trim();
+  if (!token) throw new SyncError('Введите OAuth-токен Яндекс Диска', 'NO_TOKEN');
+  const fetchFn = getFetchFn(input);
+  await checkYandexToken(token, fetchFn);
+  const meta = await getResourceMeta(token, SYNC_VAULT_PATH, fetchFn);
+  if (!meta) {
+    throw new SyncError('В облаке нет сейфа app:/vault.enc', 'NOT_FOUND');
+  }
+  const content = await downloadResource(token, SYNC_VAULT_PATH, fetchFn);
+  const trimmed = String(content || '').trim();
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new SyncError('Облачный файл не похож на cardminder-vault-v1', 'VAULT_FORMAT');
+  }
+  pendingNewDevice = { content: trimmed, token, meta };
+  const size = meta.size != null ? meta.size : trimmed.length;
+  return {
+    ok: true,
+    meta: {
+      md5: meta.md5 || null,
+      revision: meta.revision != null ? meta.revision : null,
+      modified: meta.modified || null,
+      size: size,
+    },
+  };
+}
+
+// Шаг 2 нового устройства: расшифровать скачанный сейф фразой и сделать его локальным.
+async function restoreNewDevice(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  if (!pendingNewDevice) {
+    throw new VaultError('Сначала скачайте сейф из Яндекс Диска', 'NEW_DEVICE_NO_DATA');
+  }
+  const failState = getVaultFailState();
+  const cooldownMs = failState.until - Date.now();
+  if (cooldownMs > 0) {
+    throw new VaultError(
+      'Слишком много неверных попыток. Повторите через ' + Math.ceil(cooldownMs / 1000) + ' с.',
+      'VAULT_COOLDOWN',
+    );
+  }
+  const raw = await readRawAsync();
+  const current = String(raw == null ? '' : raw).trim();
+  if (current && current !== '{}' && input.overwrite !== true) {
+    throw new VaultError('На устройстве уже есть локальный сейф', 'VAULT_EXISTS');
+  }
+  const passphrase = String(input.passphrase || '');
+  if (!passphrase) throw new VaultError('Введите парольную фразу', 'VAULT_PASS');
+  const content = pendingNewDevice.content;
+  const env = parseVault(content);
+  let rawKey = null;
+  let key = null;
+  let plaintext = null;
+  try {
+    rawKey = await deriveVaultKeyRaw(passphrase, env.kdf.salt, env.kdf.iterations);
+    key = await importVaultKey(rawKey);
+    plaintext = await decryptWithKey(env, key);
+  } catch (err) {
+    const info = await registerVaultFail();
+    const msg =
+      info.delay > 0
+        ? 'Неверная парольная фраза. Повторите через ' + Math.ceil(info.delay / 1000) + ' с.'
+        : 'Неверная парольная фраза или повреждённый сейф';
+    throw new VaultError(msg, 'VAULT_AUTH');
+  }
+  clearVaultFail();
+  const mode = await writeRawAsync(content);
+  cleanupPlaintextArtifacts(mode);
+  const salt = env.kdf.salt;
+  const iterations = env.kdf.iterations;
+  const createdAt = env.meta && env.meta.created_at ? env.meta.created_at : null;
+  unlocked = true;
+  vaultKey = key;
+  vaultRawKey = rawKey;
+  vaultSalt = salt;
+  vaultIterations = iterations;
+  vaultCreatedAt = createdAt;
+  mem = parseKv(plaintext);
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  try {
+    await disableDeviceKey();
+  } catch (err) {
+    /* noop */
+  }
+  const token = pendingNewDevice.token;
+  const tokenEnv = await encryptWithKey(token, key, {
+    salt,
+    iterations,
+    meta: { created_at: createdAt || undefined },
+  });
+  lsSet(YANDEX_TOKEN_KEY, JSON.stringify(tokenEnv));
+  const localHash = await sha256Hex(content);
+  const rmeta = pendingNewDevice.meta || {};
+  saveSyncMetaStore({
+    path: SYNC_VAULT_PATH,
+    last_remote_md5: rmeta.md5 || null,
+    last_revision: rmeta.revision != null ? rmeta.revision : null,
+    last_remote_modified: rmeta.modified || null,
+    last_local_hash: localHash,
+    last_synced_at: new Date().toISOString(),
+  });
+  pendingNewDevice = null;
+  return { ok: true };
 }
 
 async function syncSetToken(rawInput) {
@@ -1167,6 +1300,8 @@ export const sync = {
   now: syncNow,
   listBackups: syncListBackups,
   restoreBackup: syncRestoreBackup,
+  prepareNewDevice: syncPrepareNewDevice,
+  cancelNewDevice: cleanPendingNewDevice,
 };
 
 export const vault = {
@@ -1180,6 +1315,7 @@ export const vault = {
   changePassphraseWithCurrentKey: changePassphraseWithCurrentKey,
   exportEncrypted: exportVaultEncrypted,
   importEncrypted: importEncryptedVault,
+  restoreNewDevice: restoreNewDevice,
   reset: resetVault,
   enableDeviceUnlock: enableDeviceUnlock,
   unlockWithDevice: unlockWithDevice,

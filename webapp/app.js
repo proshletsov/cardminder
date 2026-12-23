@@ -65,19 +65,31 @@
       const standalone =
         (window.navigator && window.navigator.standalone === true) ||
         (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      const vv = window.visualViewport;
+      const vh = vv && Number(vv.height) > 0 ? Number(vv.height) : Number(window.innerHeight) || 0;
+      const target = Math.round(vh);
+      const offsetTop =
+        vv && Number(vv.offsetTop) > 0 ? Math.round(Number(vv.offsetTop)) : 0;
+      // Видимая область с учётом клавиатуры — для модалок в любом режиме.
+      if (target > 0) {
+        document.documentElement.style.setProperty('--vv-height', target + 'px');
+      } else {
+        document.documentElement.style.removeProperty('--vv-height');
+      }
+      document.documentElement.style.setProperty('--vv-offset-top', offsetTop + 'px');
       if (!standalone) {
         document.documentElement.style.removeProperty('--app-height');
+        document.documentElement.style.removeProperty('--app-offset-top');
         return;
       }
       // Берём реальную видимую высоту WebView (visualViewport/innerHeight).
       // В iOS standalone innerHeight иногда = screen.height - safe-area-top (например 812 вместо 874) —
       // именно на эту высоту и должен приходиться низ .app, иначе tabbar уходит за экран.
-      const vv = window.visualViewport;
-      const vh = vv && Number(vv.height) > 0 ? Number(vv.height) : Number(window.innerHeight) || 0;
-      const target = Math.round(vh);
       if (target > 0) {
         document.documentElement.style.setProperty('--app-height', target + 'px');
       }
+      // При открытой клавиатуре iOS может прокрутить visual viewport — сдвигаем оболочку.
+      document.documentElement.style.setProperty('--app-offset-top', offsetTop + 'px');
     } catch (err) {
       /* noop */
     }
@@ -91,6 +103,7 @@
   });
   if (window.visualViewport && window.visualViewport.addEventListener) {
     window.visualViewport.addEventListener('resize', applyStandaloneViewportHeight);
+    window.visualViewport.addEventListener('scroll', applyStandaloneViewportHeight);
   }
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(applyStandaloneViewportHeight);
@@ -102,6 +115,7 @@
   const YANDEX_OAUTH_REDIRECT_FALLBACK = 'https://proshletsov.github.io/cardminder/';
   const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';
   const YANDEX_OAUTH_STATE_KEY = 'cardminder_yandex_oauth_state';
+  const NEW_DEVICE_OAUTH_FLAG = 'cardminder_restore_after_oauth';
   const AUTO_LOCK_BG_MS = 5 * 60 * 1000;
   const AUTO_LOCK_IDLE_MS = 15 * 60 * 1000;
   let pendingOAuthToken = null;
@@ -342,6 +356,7 @@
     pendingOwnersSave: null,
     sync: null,
     pendingSyncInput: null,
+    newDeviceRestore: null,
     syncBusy: false,
     autoLockBound: false,
     lastActivity: 0,
@@ -1267,6 +1282,13 @@
       '</div>' +
       '<button type="button" class="btn btn-primary" data-action="vault-create">🔐 Создать зашифрованный сейф</button>' +
       '</div>' +
+      (!isLegacy
+        ? '<div class="section-card setup-option">' +
+          '<div class="setup-option-title">☁️ Уже есть сейф в Яндекс Диске?</div>' +
+          '<div class="field-hint">На новом устройстве восстановите зашифрованный сейф <b>app:/vault.enc</b> из облака — понадобится только парольная фраза. Создавать новый локальный сейф не нужно.</div>' +
+          '<button type="button" class="btn btn-ghost" data-action="vault-new-device-restore">☁️ Восстановить с Яндекс Диска</button>' +
+          '</div>'
+        : '') +
       '</div>';
     if (viewEl) viewEl.innerHTML = html;
     const passInput = document.getElementById('vault-pass');
@@ -1276,6 +1298,141 @@
       });
     }
     if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function openNewDeviceRestoreModal(errorText) {
+    const html =
+      '<div class="modal-header"><div class="modal-title">☁️ Восстановление с Яндекс Диска</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">На новом устройстве скачайте зашифрованный сейф <b>app:/vault.enc</b> и расшифруйте его парольной фразой. Локальный сейф будет создан из облачного файла.</div>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-oauth">🔐 Войти через Яндекс</button>' +
+      '<div class="field-hint" style="text-align:center">или вставьте токен вручную</div>' +
+      '<div class="field"><label for="new-device-token">OAuth-токен Яндекс Диска</label><textarea id="new-device-token" rows="3" autocomplete="off" spellcheck="false" placeholder="Вставьте токен, полученный для вашего приложения"></textarea></div>' +
+      '<div class="setup-error" id="new-device-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-download">⬇️ Скачать сейф</button></div>';
+    openModal(html);
+  }
+
+  function openNewDevicePassphraseModal() {
+    const meta = (state.newDeviceRestore && state.newDeviceRestore.meta) || {};
+    const parts = [];
+    if (meta.modified) parts.push(formatDateTimeMsk(meta.modified) + ' МСК');
+    if (meta.size != null) parts.push(formatBackupSize(meta.size));
+    const info = parts.filter(Boolean).join(' · ');
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Фраза облачного сейфа</div>' +
+      '<button type="button" class="modal-close" data-modal-action="new-device-cancel" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Файл: <b>app:/vault.enc</b>' +
+      (info ? ' · ' + esc(info) : '') +
+      '</div></div>' +
+      '<div class="field-hint">Введите парольную фразу, которой этот сейф был создан на другом устройстве. После расшифровки он станет локальным сейфом на этом устройстве.</div>' +
+      '<div class="field"><label for="new-device-pass">Парольная фраза</label><input id="new-device-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="new-device-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="new-device-cancel">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-restore">🔓 Расшифровать и восстановить</button></div>';
+    openModal(html);
+  }
+
+  async function runNewDeviceDownload(token, btn) {
+    const value = String(token || '').trim();
+    const errEl = modalRoot ? modalRoot.querySelector('#new-device-error') : null;
+    if (errEl) errEl.textContent = '';
+    if (!value) {
+      if (errEl) errEl.textContent = 'Введите OAuth-токен Яндекс Диска';
+      else toast('⚠️ Введите OAuth-токен Яндекс Диска', 'error');
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const prep = await window.CardMinderBackend.sync.prepareNewDevice({ token: value });
+      state.newDeviceRestore = { meta: prep && prep.meta ? prep.meta : {} };
+      openNewDevicePassphraseModal();
+    } catch (err) {
+      const msg =
+        err && (err.message || err.description)
+          ? err.message || err.description
+          : 'Не удалось скачать сейф из Яндекс Диска';
+      haptic('error');
+      if (modalRoot && modalRoot.querySelector('#new-device-error')) {
+        const el = modalRoot.querySelector('#new-device-error');
+        if (el) el.textContent = msg;
+        if (btn) btn.disabled = false;
+      } else {
+        openNewDeviceRestoreModal(msg);
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function runNewDeviceRestore(btn) {
+    if (!vaultSupport() || state.busy) return;
+    const passEl = modalRoot.querySelector('#new-device-pass');
+    const errEl = modalRoot.querySelector('#new-device-error');
+    const pass = passEl ? String(passEl.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (!pass) {
+      if (errEl) errEl.textContent = 'Введите парольную фразу';
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.restoreNewDevice({ passphrase: pass });
+      if (passEl) passEl.value = '';
+      state.newDeviceRestore = null;
+      closeModal();
+      haptic('success');
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
+      toast('☁️ Сейф восстановлен из Яндекс Диска');
+    } catch (err) {
+      const msg =
+        err && (err.message || err.description)
+          ? err.message || err.description
+          : 'Не удалось восстановить сейф';
+      if (errEl) errEl.textContent = msg;
+      else toast('⚠️ ' + msg, 'error');
+      if (passEl) passEl.value = '';
+      haptic('error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function maybeResumeNewDeviceRestore() {
+    let flag = false;
+    try {
+      flag = sessionStorage.getItem(NEW_DEVICE_OAUTH_FLAG) === '1';
+    } catch (err) {
+      flag = false;
+    }
+    if (!flag) return false;
+    try {
+      sessionStorage.removeItem(NEW_DEVICE_OAUTH_FLAG);
+    } catch (err) {
+      /* noop */
+    }
+    if (pendingOAuthError) {
+      const msg = pendingOAuthError;
+      pendingOAuthError = null;
+      openNewDeviceRestoreModal('Ошибка Яндекс OAuth: ' + msg);
+      return true;
+    }
+    if (!pendingOAuthToken) {
+      openNewDeviceRestoreModal('Яндекс OAuth не вернул токен — попробуйте снова');
+      return true;
+    }
+    const token = pendingOAuthToken;
+    pendingOAuthToken = null;
+    await runNewDeviceDownload(token, null);
+    return true;
   }
 
   function showVaultUnlockScreen(errorText, deviceInfo) {
@@ -1419,8 +1576,10 @@
       await onVaultUnlocked();
       return true;
     }
-    if (status === 'empty') showVaultSetupScreen(false, '');
-    else if (status === 'legacy') showVaultSetupScreen(true, '');
+    if (status === 'empty') {
+      showVaultSetupScreen(false, '');
+      await maybeResumeNewDeviceRestore();
+    } else if (status === 'legacy') showVaultSetupScreen(true, '');
     else if (status === 'locked') {
       await refreshDeviceUnlockState();
       const deviceInfo = state.deviceUnlock;
@@ -2524,6 +2683,34 @@
     }
   }
 
+  function syncBadgeInfo(info, busy) {
+    if (busy) {
+      return { state: 'busy', label: '⏳ Синхронизация…', detail: 'идёт обмен с Яндекс Диском' };
+    }
+    if (!info || !info.hasToken) {
+      return { state: 'idle', label: '☁️ Не подключено', detail: 'войдите через Яндекс или введите токен' };
+    }
+    const meta = info.meta || {};
+    const when = meta.last_synced_at
+      ? formatDateTimeMsk(meta.last_synced_at) + ' МСК'
+      : '';
+    if (!info.synced_once && !meta.last_synced_at) {
+      return { state: 'pending', label: '○ Ожидает первой синхронизации', detail: 'нажмите «Синхронизировать»' };
+    }
+    if (info.local_changed) {
+      return {
+        state: 'dirty',
+        label: '● Есть локальные изменения',
+        detail: 'не отправлены в облако' + (when ? ' · последняя синхронизация ' + when : ''),
+      };
+    }
+    return {
+      state: 'ok',
+      label: '✓ Синхронизировано',
+      detail: when ? 'последняя синхронизация ' + when : 'изменений нет',
+    };
+  }
+
   function renderYandexSyncHtml() {
     if (!hasSyncSupport()) return '';
     const info = state.sync || {};
@@ -2532,10 +2719,18 @@
     const lastSync = meta.last_synced_at
       ? formatDateTimeMsk(meta.last_synced_at) + ' МСК'
       : 'ещё не синхронизировалось';
+    const badge = syncBadgeInfo(info, state.syncBusy);
     return (
       '<div class="section-card">' +
       '<div class="section-title">☁️ Яндекс Диск</div>' +
       '<div class="field-hint">Синхронизация напрямую с вашим Яндекс Диском: <b>app:/vault.enc</b>, резервные копии — <b>app:/backups/</b>. Токен хранится только на устройстве в зашифрованном виде.</div>' +
+      '<div class="sync-status sync-' +
+      esc(badge.state) +
+      '" role="status" aria-live="polite"><span class="sync-dot" aria-hidden="true"></span><span><b>' +
+      esc(badge.label) +
+      '</b>' +
+      (badge.detail ? ' <span class="sync-detail">· ' + esc(badge.detail) + '</span>' : '') +
+      '</span></div>' +
       (hasToken
         ? '<div class="field-hint">Статус: <b>подключено</b><br>Последняя синхронизация: ' +
           esc(lastSync) +
@@ -2802,6 +2997,8 @@
           active +
           '" data-action="set-owner" data-owner="' +
           o.key +
+          '" aria-pressed="' +
+          (state.ownerFilter === o.key ? 'true' : 'false') +
           '"><span>' +
           esc(o.label) +
           '</span><span class="chip-sum">' +
@@ -2840,12 +3037,14 @@
 
     return (
       '<div class="payments-tools">' +
-      '<input id="card-search" class="search-input" type="search" autocomplete="off" placeholder="Поиск карты, банка, владельца…" value="' +
+      '<input id="card-search" class="search-input" type="search" autocomplete="off" aria-label="Поиск карты, банка, владельца" placeholder="Поиск карты, банка, владельца…" value="' +
       esc(state.searchQuery) +
       '">' +
       '<button type="button" class="urgent-toggle' +
       (state.urgentOnly ? ' active' : '') +
-      '" data-action="toggle-urgent">🔥 ≤2 дн.</button>' +
+      '" data-action="toggle-urgent" aria-pressed="' +
+      (state.urgentOnly ? 'true' : 'false') +
+      '">🔥 ≤2 дн.</button>' +
       '</div>' +
       '<div class="owner-filter">' +
       chips +
@@ -3395,6 +3594,8 @@
           (horizon === days ? ' active' : '') +
           '" data-action="set-horizon" data-days="' +
           days +
+          '" aria-pressed="' +
+          (horizon === days ? 'true' : 'false') +
           '">' +
           days +
           ' дн.</button>'
@@ -3707,7 +3908,7 @@
 
   function openModal(innerHtml) {
     modalRoot.innerHTML =
-      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal">' +
+      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal" role="dialog" aria-modal="true">' +
       innerHtml +
       '</div></div>';
     updateBackButton();
@@ -3723,6 +3924,20 @@
       state.pendingFileUrl = null;
     }
     state.pendingShareFile = null;
+    if (state.newDeviceRestore) {
+      state.newDeviceRestore = null;
+      try {
+        if (
+          window.CardMinderBackend &&
+          window.CardMinderBackend.sync &&
+          typeof window.CardMinderBackend.sync.cancelNewDevice === 'function'
+        ) {
+          window.CardMinderBackend.sync.cancelNewDevice();
+        }
+      } catch (err) {
+        /* noop */
+      }
+    }
     modalRoot.innerHTML = '';
     state.editId = null;
     state.editOpts = null;
@@ -4904,6 +5119,9 @@
       sendTest(btn);
     } else if (action === 'vault-create') {
       createVaultFromUi(btn);
+    } else if (action === 'vault-new-device-restore') {
+      state.newDeviceRestore = null;
+      openNewDeviceRestoreModal('');
     } else if (action === 'vault-unlock') {
       unlockVaultFromUi(btn);
     } else if (action === 'vault-forgot') {
@@ -5087,6 +5305,32 @@
       saveYandexTokenFromModal(el);
     } else if (action === 'yandex-token-clear') {
       clearYandexToken(el);
+    } else if (action === 'new-device-oauth') {
+      try {
+        sessionStorage.setItem(NEW_DEVICE_OAUTH_FLAG, '1');
+      } catch (err) {
+        /* noop */
+      }
+      startYandexOAuth();
+    } else if (action === 'new-device-download') {
+      const tokenEl = modalRoot.querySelector('#new-device-token');
+      runNewDeviceDownload(tokenEl ? tokenEl.value : '', el);
+    } else if (action === 'new-device-restore') {
+      runNewDeviceRestore(el);
+    } else if (action === 'new-device-cancel') {
+      try {
+        if (
+          window.CardMinderBackend &&
+          window.CardMinderBackend.sync &&
+          typeof window.CardMinderBackend.sync.cancelNewDevice === 'function'
+        ) {
+          window.CardMinderBackend.sync.cancelNewDevice();
+        }
+      } catch (err) {
+        /* noop */
+      }
+      state.newDeviceRestore = null;
+      closeModal();
     } else if (action === 'sync-conflict-download') {
       closeModal();
       runYandexSync({ conflictChoice: 'download' });
@@ -5212,6 +5456,9 @@
     modalRoot.addEventListener('click', handleModalClick);
     modalRoot.addEventListener('change', handleModalChange);
     modalRoot.addEventListener('submit', handleModalSubmit);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && modalRoot.innerHTML.trim()) closeModal();
+    });
 
     // Pull-to-refresh (мобильные Telegram WebView)
     let pullStartY = null;

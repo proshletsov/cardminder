@@ -165,6 +165,10 @@ try {
   ok(appJs.includes('passphraseStrength') && appJs.includes('vault-strength'), 'app.js: нет индикатора надёжности фразы');
   ok(appJs.includes('AUTO_LOCK_BG_MS') && appJs.includes('setupAutoLock') && appJs.includes('maybeAutoSync'), 'app.js: нет авто-блокировки/автосинхронизации');
   ok(appJs.includes('YANDEX_OAUTH_STATE_KEY') && appJs.includes('randomOAuthState') && appJs.includes('android-biometric'), 'app.js: нет OAuth state/Android biometric');
+  ok(appJs.includes('syncBadgeInfo') && appJs.includes('sync-status'), 'app.js: нет индикатора синхронизации');
+  ok(appJs.includes('openNewDeviceRestoreModal') && appJs.includes('prepareNewDevice') && appJs.includes('restoreNewDevice') && appJs.includes('maybeResumeNewDeviceRestore'), 'app.js: нет восстановления на новом устройстве');
+  ok(appJs.includes('NEW_DEVICE_OAUTH_FLAG') && appJs.includes('--app-offset-top') && appJs.includes('--vv-height'), 'app.js: нет safe-area/учёта клавиатуры');
+  ok(appJs.includes('role="dialog"') && appJs.includes('aria-modal="true"'), 'app.js: нет aria-атрибутов модалок');
   ok(html.includes('accept=".json,.enc'), 'index.html: импорт не принимает .enc');
   ok(appJs.includes('yandex-logout') && appJs.includes('logoutYandexFromUi') && appJs.includes('Выйти из аккаунта Яндекса'), 'app.js: нет кнопки выхода из аккаунта Яндекса');
   ok(appJs.includes('await syncLocalNotifications();'), 'app.js не пересчитывает уведомления после синхронизации');
@@ -184,6 +188,18 @@ try {
   ok(
     css.includes('(display-mode: standalone)') && css.includes('--app-height') && !css.includes('height: 100lvh'),
     'style.css: нет standalone --app-height',
+  );
+  ok(
+    css.includes('--tap-size') && css.includes('min-height: var(--tap-size)'),
+    'style.css: нет тап-таргетов 44px',
+  );
+  ok(
+    css.includes('focus-visible') &&
+      css.includes('orientation: landscape') &&
+      css.includes('--vv-height') &&
+      css.includes('--app-offset-top') &&
+      css.includes('font-size: 16px'),
+    'style.css: нет focus-visible/ландшафта/клавиатуры/16px полей',
   );
   ok(appJs.includes('applyStandaloneViewportHeight') && appJs.includes('--app-height'), 'app.js: нет JS-высоты standalone');
   ok(html.includes('name="cardminder-version"'), 'index.html: нет meta версии');

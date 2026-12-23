@@ -355,6 +355,9 @@ async function main() {
   ok(backupTextB !== yandex.getFile('app:/vault.enc').text, 'бэкап содержит предыдущую версию');
 
   await addCard(A, 'Карта A2', 3000);
+  const stDirty = await A.sync.status();
+  eq(stDirty.synced_once, true, 'sync.status: synced_once после первой синхронизации');
+  eq(stDirty.local_changed, true, 'sync.status: local_changed после локального изменения');
   res = await A.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'conflict', 'A: конфликт (локальные и облако изменились)');
   eq(res.local && res.local.cards, 2, 'конфликт: число карт локальной версии');
@@ -374,6 +377,7 @@ async function main() {
   ok(yandex.backups().length <= 2, 'ротация: бэкапов не больше 2');
   res = await A.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'up_to_date', 'A: после разрешения конфликта up_to_date');
+  eq((await A.sync.status()).local_changed, false, 'sync.status: local_changed=false после синхронизации');
 
   /* 3b. Восстановление из бэкапа app:/backups/ */
   const listedBackups = await A.sync.listBackups({ fetch: yandex.fetch });
@@ -429,6 +433,47 @@ async function main() {
   ok(!lsA.map.get('cardminder_yandex_token_v1'), 'clearToken: шифрованный токен удалён из localStorage');
   ok(lsA.map.has('cardminder_yandex_sync_v1') === false, 'clearToken: sync-метаданные удалены');
   ok((await A.invoke('getState', {})).cards.length > 0, 'clearToken: локальный сейф и карты остались на месте');
+
+  /* 5b. Новое устройство: восстановление из облака до создания локального сейфа */
+  const storageD = { raw: '{}' };
+  const lsD = makeLocalStorage();
+  const D = loadBackend(storageD, lsD.api);
+  const prepBad = await D.sync
+    .prepareNewDevice({ token: 'bad-token', fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(prepBad && prepBad.code === 'AUTH', 'prepareNewDevice: неверный токен отклонён');
+  const prep = await D.sync.prepareNewDevice({ token: TOKEN, fetch: yandex.fetch });
+  eq(prep.ok, true, 'prepareNewDevice: сейф скачан из облака');
+  ok(prep.meta && prep.meta.md5, 'prepareNewDevice: метаданные облака');
+  const wrongNew = await D.vault
+    .restoreNewDevice({ passphrase: 'wrong-pass' })
+    .then(() => null)
+    .catch((e) => e);
+  ok(wrongNew && wrongNew.code === 'VAULT_AUTH', 'restoreNewDevice: неверная фраза отклонена');
+  const restoredD = await D.vault.restoreNewDevice({ passphrase: PASS });
+  eq(restoredD.ok, true, 'restoreNewDevice: ok');
+  eq(await D.vault.status(), 'unlocked', 'restoreNewDevice: сейф разблокирован');
+  const stateD = await D.invoke('getState', {});
+  ok(stateD.cards.length >= 1, 'restoreNewDevice: карты из облака');
+  eq(stateD.cards[0].name, 'Карта A', 'restoreNewDevice: первая карта из облака');
+  const stD = await D.sync.status();
+  eq(stD.hasToken, true, 'restoreNewDevice: токен сохранён зашифрованным');
+  eq(stD.local_changed, false, 'restoreNewDevice: локальная копия совпадает с облаком');
+  const dTokenRaw = lsD.map.get('cardminder_yandex_token_v1');
+  ok(
+    dTokenRaw && !dTokenRaw.includes(TOKEN) && JSON.parse(dTokenRaw).format === 'cardminder-vault-v1',
+    'restoreNewDevice: токен не хранится открытым текстом',
+  );
+  const dSync = await D.sync.now({ fetch: yandex.fetch });
+  eq(dSync.status, 'up_to_date', 'restoreNewDevice: повторный sync up_to_date');
+  await D.sync.prepareNewDevice({ token: TOKEN, fetch: yandex.fetch });
+  const existsErr = await D.vault
+    .restoreNewDevice({ passphrase: PASS })
+    .then(() => null)
+    .catch((e) => e);
+  ok(existsErr && existsErr.code === 'VAULT_EXISTS', 'restoreNewDevice: существующий сейф без overwrite не перезаписывается');
+  D.sync.cancelNewDevice();
 
   /* 6. Секретов в бандле нет */
   ok(!bundleSource.includes(TOKEN), 'токен не попал в бандл');

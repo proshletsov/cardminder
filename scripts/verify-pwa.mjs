@@ -39,6 +39,7 @@ const PUBLIC_FILES = [
   'README.md',
   '.gitignore',
   '.github/workflows/deploy-pages.yml',
+  '.github/workflows/release-apk.yml',
   'webapp/index.html',
   'webapp/style.css',
   'webapp/app.js',
@@ -233,6 +234,11 @@ check('Скрипты сборки и публичные тесты', () => {
     'vault-set-new-submit',
     'Забыли парольную фразу?',
     'Сбросить локальный сейф',
+    'syncBadgeInfo',
+    'openNewDeviceRestoreModal',
+    'maybeResumeNewDeviceRestore',
+    'new-device-oauth',
+    'NEW_DEVICE_OAUTH_FLAG',
     'navigator.share',
   ]) {
     assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);
@@ -255,6 +261,18 @@ check('Скрипты сборки и публичные тесты', () => {
       !styleCss.includes('height: 100lvh'),
     'style.css: нет standalone --app-height (или остался height:100lvh)',
   );
+  assert(
+    styleCss.includes('--tap-size') &&
+      styleCss.includes('min-height: var(--tap-size)') &&
+      styleCss.includes('focus-visible'),
+    'style.css: нет тап-таргетов 44px/focus-visible',
+  );
+  assert(
+    styleCss.includes('orientation: landscape') &&
+      styleCss.includes('--app-offset-top') &&
+      styleCss.includes('--vv-height'),
+    'style.css: нет ландшафта/учёта клавиатуры (--vv-height)',
+  );
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
   assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');
@@ -271,6 +289,12 @@ check('Скрипты сборки и публичные тесты', () => {
   assert(yandex.includes('fetchWithRetry'), 'yandex-sync: нет retry/backoff');
   assert(localSdk.includes('yandex-sync.js') && localSdk.includes('syncNow'), 'local-sdk: нет синхронизации Яндекс Диска');
   assert(localSdk.includes('importEncryptedVault') && localSdk.includes('VAULT_COOLDOWN'), 'local-sdk: нет импорта .enc/задержки попыток');
+  assert(
+    localSdk.includes('prepareNewDevice') &&
+      localSdk.includes('restoreNewDevice') &&
+      localSdk.includes('local_changed'),
+    'local-sdk: нет восстановления на новом устройстве/индикатора изменений',
+  );
   const mainActivity = read('android/java/com/cardminder/app/MainActivity.java');
   assert(mainActivity.includes('https://appassets.androidplatform.net'), 'MainActivity: нет secure origin для WebView');
   assert(mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'), 'MainActivity: нет раздачи assets по HTTPS-origin');
@@ -289,9 +313,35 @@ check('GitHub Actions: деплой только dist-pwa', () => {
   assert(wf.includes('npm run check:pwa'), 'workflow не запускает публичные проверки');
   assert(wf.includes('scripts/build-pwa.mjs'), 'workflow не собирает PWA');
   assert(wf.includes('path: dist-pwa'), 'workflow деплоит не dist-pwa');
-  assert(wf.includes('actions/deploy-pages@'), 'нет deploy-pages');
+  assert(wf.includes('actions/checkout@v7'), 'checkout не обновлён до v7 (Node 24)');
+  assert(wf.includes('actions/setup-node@v7'), 'setup-node не обновлён до v7 (Node 24)');
+  assert(wf.includes('actions/configure-pages@v6'), 'configure-pages не обновлён до v6 (Node 24)');
+  assert(wf.includes('actions/upload-pages-artifact@v5'), 'upload-pages-artifact не обновлён до v5');
+  assert(wf.includes('actions/deploy-pages@v5'), 'deploy-pages не обновлён до v5 (Node 24)');
+  assert(!/@v4\b/.test(wf) && !/configure-pages@v5/.test(wf) && !/upload-pages-artifact@v3/.test(wf), 'остались старые версии действий с Node 20');
   assert(!wf.includes('secrets.'), 'workflow не должен использовать secrets');
-  return 'push в main → check:pwa → build-pwa → Pages(dist-pwa)';
+  return 'push в main → check:pwa → build-pwa → Pages(dist-pwa); действия на Node 24';
+});
+
+check('GitHub Actions: автосборка APK по тегу', () => {
+  const wf = read('.github/workflows/release-apk.yml');
+  assert(wf.includes("tags:") && wf.includes("'v*'"), 'нет триггера push тега v*');
+  assert(wf.includes('workflow_dispatch'), 'нет ручного запуска workflow_dispatch');
+  assert(wf.includes('permissions:') && wf.includes('contents: write'), 'нет прав на публикацию Release');
+  assert(wf.includes('actions/checkout@v7') && wf.includes('actions/setup-node@v7') && wf.includes('actions/setup-java@v6'), 'действия не на Node 24');
+  assert(wf.includes('npm run check:pwa') && wf.includes('bash scripts/build-apk.sh'), 'workflow не проверяет и не собирает APK');
+  assert(wf.includes('APK_VERSION_NAME') && wf.includes('APK_VERSION_CODE'), 'workflow не передаёт версию из тега');
+  assert(wf.includes('secrets.ANDROID_KEYSTORE_BASE64') && wf.includes('secrets.ANDROID_KEYSTORE_PASS'), 'не подписывает APK ключом из секретов');
+  assert(wf.includes('gh release upload') && wf.includes('dist/CardMinder.apk'), 'APK не прикрепляется к GitHub Release');
+  const build = read('scripts/build-apk.sh');
+  assert(
+    build.includes('APK_VERSION_NAME') &&
+      build.includes('APK_VERSION_CODE') &&
+      build.includes('--replace-version') &&
+      build.includes('CARDMINDER_KEY_DIR'),
+    'build-apk.sh не умеет версию из env/каталог ключа',
+  );
+  return 'тег vX.Y[.Z] → check:pwa → APK с versionName/versionCode → Release (APK + sha256)';
 });
 
 check('.gitignore: секреты и legacy исключены', () => {

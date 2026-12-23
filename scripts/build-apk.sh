@@ -16,6 +16,12 @@ export JAVA_HOME
 TOOL="$ANDROID_HOME/build-tools/35.0.0"
 PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
 
+# Опционально версия APK задаётся окружением (CI берёт её из тега релиза).
+VERSION_ARGS=()
+if [ -n "${APK_VERSION_CODE:-}" ]; then VERSION_ARGS+=(--version-code "$APK_VERSION_CODE"); fi
+if [ -n "${APK_VERSION_NAME:-}" ]; then VERSION_ARGS+=(--version-name "$APK_VERSION_NAME"); fi
+if [ "${#VERSION_ARGS[@]}" -gt 0 ]; then VERSION_ARGS+=(--replace-version); fi
+
 [ -x "$TOOL/aapt2" ] || { echo "Нет aapt2: $TOOL/aapt2" >&2; exit 1; }
 [ -f "$PLATFORM" ] || { echo "Нет android.jar: $PLATFORM" >&2; exit 1; }
 
@@ -53,7 +59,8 @@ echo "== aapt2 compile/link =="
   --java "$BUILD/gen" \
   --min-sdk-version 29 \
   --target-sdk-version 34 \
-  --auto-add-overlay
+  --auto-add-overlay \
+  ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
 
 echo "== javac =="
 find "$ROOT/android/java" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
@@ -71,7 +78,7 @@ cp "$BUILD/base.apk" "$BUILD/unaligned.apk"
 "$TOOL/zipalign" -f -p 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
 
 echo "== signing =="
-KS_DIR="/root/.config/cardminder"
+KS_DIR="${CARDMINDER_KEY_DIR:-/root/.config/cardminder}"
 KEYSTORE="$KS_DIR/android.keystore"
 PASSFILE="$KS_DIR/android-keystore.pass"
 mkdir -p "$KS_DIR"
@@ -102,4 +109,5 @@ PASS="$(cat "$PASSFILE")"
   --out "$ROOT/dist/CardMinder.apk" \
   "$BUILD/aligned.apk"
 "$TOOL/apksigner" verify --verbose "$ROOT/dist/CardMinder.apk"
+echo "APK version: ${APK_VERSION_NAME:-из AndroidManifest.xml} (versionCode ${APK_VERSION_CODE:-из AndroidManifest.xml})"
 ls -lh "$ROOT/dist/CardMinder.apk"
