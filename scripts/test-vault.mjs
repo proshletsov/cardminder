@@ -323,6 +323,72 @@ async function testBackendVault() {
     .then(() => null)
     .catch((e) => e);
   ok(tamperedUnlock && tamperedUnlock.code === 'VAULT_AUTH', 'tampered: unlock отклонён');
+
+  // Сброс локального сейфа с экрана «Забыли фразу?» (без старой фразы).
+  const resetStorage = { raw: '{}' };
+  const resetLs = new Map([
+    ['cardminder_yandex_token_v1', '{"dummy":1}'],
+    ['cardminder_yandex_sync_v1', '{"path":"app:/vault.enc"}'],
+    ['cardminder_state_cache_local_v2', '{"cards":[]}'],
+  ]);
+  const resetApp = loadBackend(resetStorage, {
+    localStorage: {
+      getItem: (k) => (resetLs.has(k) ? resetLs.get(k) : null),
+      setItem: (k, v) => resetLs.set(k, String(v)),
+      removeItem: (k) => resetLs.delete(k),
+    },
+  });
+  await resetApp.backend.vault.create(PASS);
+  await resetApp.backend.invoke('saveCard', {
+    name: 'Карта до сброса',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 999,
+    grace_days: 100,
+    due_date: '2027-06-01',
+  });
+  await resetApp.backend.vault.lock();
+  eq(await resetApp.backend.vault.status(), 'locked', 'reset: сейф заблокирован перед сбросом');
+  const resetRes = await resetApp.backend.vault.reset();
+  eq(resetRes.ok, true, 'reset: выполнен из заблокированного состояния');
+  eq(await resetApp.backend.vault.status(), 'empty', 'reset: статус empty');
+  eq(resetStorage.raw, '{}', 'reset: локальное хранилище очищено');
+  ok(!resetLs.has('cardminder_yandex_token_v1'), 'reset: локальный токен Яндекса удалён');
+  ok(!resetLs.has('cardminder_yandex_sync_v1'), 'reset: sync-метаданные удалены');
+  ok(!resetLs.has('cardminder_state_cache_local_v2'), 'reset: кэш состояния удалён');
+  const afterReset = await resetApp.backend
+    .invoke('getState', {})
+    .then(() => null)
+    .catch((e) => e);
+  ok(afterReset && afterReset.code === 'VAULT_LOCKED', 'reset: старые данные недоступны');
+  await resetApp.backend.vault.create('new-passphrase-after-reset');
+  const freshState = await resetApp.backend.invoke('getState', {});
+  eq(freshState.cards.length, 0, 'reset: новый сейф пуст (старые карты удалены)');
+
+  // Смена фразы без старой из разблокированного сейфа (после быстрого входа).
+  const cpStorage = { raw: '{}' };
+  const cpApp = loadBackend(cpStorage);
+  await cpApp.backend.vault.create(PASS);
+  await cpApp.backend.invoke('saveCard', {
+    name: 'Карта при смене фразы',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 1234,
+    grace_days: 100,
+    due_date: '2027-06-02',
+  });
+  const cpRes = await cpApp.backend.vault.changePassphraseWithCurrentKey('fresh-passphrase-2');
+  eq(cpRes.ok, true, 'changePassphraseWithCurrentKey: ok');
+  await cpApp.backend.vault.lock();
+  const oldPassFails = await cpApp.backend.vault
+    .unlock(PASS)
+    .then(() => null)
+    .catch((e) => e);
+  ok(oldPassFails && oldPassFails.code === 'VAULT_AUTH', 'changePassphraseWithCurrentKey: старая фраза не подходит');
+  await cpApp.backend.vault.unlock('fresh-passphrase-2');
+  const cpState = await cpApp.backend.invoke('getState', {});
+  eq(cpState.cards.length, 1, 'changePassphraseWithCurrentKey: карта на месте');
+  eq(cpState.cards[0].name, 'Карта при смене фразы', 'changePassphraseWithCurrentKey: имя карты');
 }
 
 try {

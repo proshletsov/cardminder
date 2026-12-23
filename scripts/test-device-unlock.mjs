@@ -202,6 +202,17 @@ async function testIndexedDbFallback() {
   await app3.backend.vault.unlock(PASS);
   const state3 = await app3.backend.invoke('getState', {});
   eq(state3.cards.length, 1, 'IDB: парольная фраза по-прежнему работает');
+
+  // Сброс сейфа из заблокированного состояния очищает и быстрый вход устройства.
+  await app3.backend.vault.enableDeviceUnlock();
+  eq((await app3.backend.vault.deviceUnlockStatus()).enabled, true, 'IDB reset: быстрый вход включён');
+  await app3.backend.vault.lock();
+  const resetRes = await app3.backend.vault.reset();
+  eq(resetRes.ok, true, 'IDB reset: reset ok');
+  eq(await app3.backend.vault.status(), 'empty', 'IDB reset: статус empty');
+  eq((await app3.backend.vault.deviceUnlockStatus()).enabled, false, 'IDB reset: быстрый вход очищен');
+  const unlockAfterReset = await app3.backend.vault.unlockWithDevice();
+  eq(unlockAfterReset.ok, false, 'IDB reset: device-ключ больше не разблокирует');
 }
 
 async function testWebAuthnPrf() {

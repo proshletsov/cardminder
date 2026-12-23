@@ -474,6 +474,84 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
   return { ok: true };
 }
 
+async function resetVault() {
+  try {
+    await writeChain;
+  } catch (err) {
+    /* noop */
+  }
+  try {
+    await disableDeviceKey();
+  } catch (err) {
+    /* noop */
+  }
+  const mode = await writeRawAsync('{}');
+  cleanupPlaintextArtifacts(mode);
+  lsRemove(YANDEX_TOKEN_KEY);
+  lsRemove(YANDEX_META_KEY);
+  lsRemove(LEGACY_STATE_CACHE_KEY);
+  unlocked = false;
+  vaultKey = null;
+  vaultRawKey = null;
+  vaultSalt = null;
+  vaultIterations = DEFAULT_PBKDF2_ITERATIONS;
+  vaultCreatedAt = null;
+  mem = null;
+  loadPromise = null;
+  writeChain = Promise.resolve();
+  return { ok: true };
+}
+
+async function changePassphraseWithCurrentKey(newPassphrase) {
+  if (!unlocked || !vaultKey) {
+    throw new VaultError('Сейф должен быть разблокирован', 'VAULT_LOCKED');
+  }
+  if (typeof newPassphrase !== 'string' || !newPassphrase) {
+    throw new VaultError('Введите новую парольную фразу', 'VAULT_PASS');
+  }
+  await writeChain;
+  const map = await ensureLoaded();
+  const plaintext = JSON.stringify(Object.fromEntries(map.entries()));
+  const oldKey = vaultKey;
+  const oldDeviceStatus = await getDeviceUnlockStatus().catch(function () {
+    return { enabled: false };
+  });
+  const newSalt = bytesToBase64(randomBytes(SALT_BYTES));
+  const iterations = DEFAULT_PBKDF2_ITERATIONS;
+  const newRawKey = await deriveVaultKeyRaw(newPassphrase, newSalt, iterations);
+  const newKey = await importVaultKey(newRawKey);
+  const newEnv = await encryptWithKey(plaintext, newKey, {
+    salt: newSalt,
+    iterations,
+    meta: { created_at: vaultCreatedAt || undefined },
+  });
+  const tokenPlain = await decryptLocalTokenWithKey(oldKey);
+  const mode = await writeRawAsync(JSON.stringify(newEnv));
+  cleanupPlaintextArtifacts(mode);
+  try {
+    await disableDeviceKey();
+  } catch (err) {
+    /* noop */
+  }
+  await reencryptLocalToken(tokenPlain, newKey, newSalt, iterations);
+  vaultKey = newKey;
+  vaultRawKey = newRawKey;
+  vaultSalt = newSalt;
+  vaultIterations = iterations;
+  vaultCreatedAt = newEnv.meta.created_at;
+  mem = parseKv(plaintext);
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  if (oldDeviceStatus && oldDeviceStatus.enabled) {
+    try {
+      await enableDeviceKey(newRawKey);
+    } catch (err) {
+      /* быстрый вход можно включить заново вручную */
+    }
+  }
+  return { ok: true };
+}
+
 async function unlockWithRawKey(rawKeyInput) {
   const rawKey = rawKeyInput instanceof Uint8Array ? rawKeyInput : new Uint8Array(rawKeyInput || []);
   if (rawKey.length !== 32) throw new VaultError('Некорректный ключ сейфа', 'VAULT_KEY');
@@ -929,6 +1007,8 @@ export const vault = {
   unlock: unlockVault,
   lock: lockVault,
   changePassphrase: changePassphrase,
+  changePassphraseWithCurrentKey: changePassphraseWithCurrentKey,
+  reset: resetVault,
   enableDeviceUnlock: enableDeviceUnlock,
   unlockWithDevice: unlockWithDevice,
   disableDeviceUnlock: disableDeviceUnlock,

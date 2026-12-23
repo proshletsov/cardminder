@@ -195,6 +195,13 @@ check('Скрипты сборки и публичные тесты', () => {
     'openSyncConflictModal',
     'sync-passphrase-submit',
     'await syncLocalNotifications();',
+    'vault-forgot',
+    'showVaultRecoveryScreen',
+    'vault-reset-do',
+    'changePassphraseWithCurrentKey',
+    'vault-set-new-submit',
+    'Забыли парольную фразу?',
+    'Сбросить локальный сейф',
     'navigator.share',
   ]) {
     assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);

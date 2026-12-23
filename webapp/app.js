@@ -1116,6 +1116,7 @@
       '<button type="button" class="btn ' +
       (hasDevice ? 'btn-ghost' : 'btn-primary') +
       '" data-action="vault-unlock">🔓 Разблокировать</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="vault-forgot">Забыли парольную фразу?</button>' +
       '</div>' +
       '</div>';
     if (viewEl) viewEl.innerHTML = html;
@@ -1139,6 +1140,79 @@
       '</div>';
     if (viewEl) viewEl.innerHTML = html;
     if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function showVaultRecoveryScreen(step) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    let html;
+    if (step === 'confirm') {
+      html =
+        '<div class="setup-screen">' +
+        '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сбросить локальный сейф?</div></div>' +
+        '<div class="section-card setup-option">' +
+        '<div class="error-box">Это действие необратимо. На этом устройстве будут удалены зашифрованный сейф, сохранённый быстрый вход, локальный токен Яндекс Диска и кэш. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его без старой парольной фразы нельзя.</div>' +
+        '<div class="field-hint">После сброса вы сможете создать новую парольную фразу и при необходимости импортировать старый JSON-бэкап в «Бэкап» → «Импорт из JSON».</div>' +
+        '<div class="setup-error" id="vault-error"></div>' +
+        '<button type="button" class="btn btn-ghost" data-action="vault-forgot">← Отмена</button>' +
+        '<button type="button" class="btn btn-danger" data-action="vault-reset-do">🗑 Да, удалить локальные данные</button>' +
+        '</div>' +
+        '</div>';
+    } else {
+      html =
+        '<div class="setup-screen">' +
+        '<div class="setup-hero"><div class="setup-logo">🆘</div><div class="setup-title">Восстановление доступа</div><div class="setup-subtitle">Парольная фраза не хранится — восстановить её невозможно.</div></div>' +
+        '<div class="section-card setup-option">' +
+        '<div class="error-box">Без парольной фразы зашифрованные данные (локальные и облачные) расшифровать нельзя. Если доступен быстрый вход (Face ID / Android Keystore / ключ устройства), вернитесь и используйте его — затем новую фразу можно задать в «Бэкап» → «Шифрование данных».</div>' +
+        '<div class="field-hint">Если быстрый вход недоступен, единственный вариант на этом устройстве — сбросить локальный сейф и создать новый с новой фразой. Локальные карты и настройки будут удалены; старый JSON-бэкап можно импортировать после сброса.</div>' +
+        '<button type="button" class="btn btn-primary" data-action="vault-back-unlock">← Вернуться к разблокировке</button>' +
+        '<button type="button" class="btn btn-ghost danger" data-action="vault-reset-confirm">🗑 Сбросить локальный сейф</button>' +
+        '</div>' +
+        '</div>';
+    }
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  async function resetVaultFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Сброс…';
+    }
+    try {
+      await window.CardMinderBackend.vault.reset();
+      closeModal();
+      state.data = null;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      try {
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+      } catch (err) {
+        /* noop */
+      }
+      haptic('success');
+      await openVaultGate();
+      toast('🗑 Локальный сейф сброшен — создайте новую фразу');
+    } catch (err) {
+      const el = document.getElementById('vault-error');
+      if (el) el.textContent = err && err.message ? err.message : 'Не удалось сбросить сейф';
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🗑 Да, удалить локальные данные';
+      }
+    } finally {
+      state.busy = false;
+    }
   }
 
   async function openVaultGate() {
@@ -1373,9 +1447,54 @@
       '<div class="field"><label for="change-new">Новая фраза</label><input id="change-new" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="change-new2">Повторите новую фразу</label><input id="change-new2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
       '<div class="setup-error" id="change-error"></div>' +
+      '<div class="field-hint">Если не помните текущую фразу, но сейф уже разблокирован быстрым входом, можно задать новую фразу без старой.</div>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="vault-change-no-old">Задать новую фразу без старой</button>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="button" class="btn btn-primary" data-modal-action="vault-change-submit">🔑 Сменить</button></div>';
     openModal(html);
+  }
+
+  function openSetNewPassModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Новая парольная фраза</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Сейф уже разблокирован. Задайте новую парольную фразу — старая перестанет работать. Новая фраза не хранится и не восстанавливается: сразу сохраните её в менеджере паролей (Пароли iCloud / Google Пароли).</div>' +
+      '<div class="field"><label for="setnew-pass">Новая фраза</label><input id="setnew-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="setnew-pass2">Повторите новую фразу</label><input id="setnew-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="setnew-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="vault-set-new-submit">🔑 Сохранить новую фразу</button></div>';
+    openModal(html);
+  }
+
+  async function setNewPassFromModal(btn) {
+    const passEl = modalRoot.querySelector('#setnew-pass');
+    const pass2El = modalRoot.querySelector('#setnew-pass2');
+    const errEl = modalRoot.querySelector('#setnew-error');
+    const pass = passEl ? String(passEl.value || '') : '';
+    const pass2 = pass2El ? String(pass2El.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (pass.length < 8) {
+      if (errEl) errEl.textContent = 'Парольная фраза должна быть не короче 8 символов';
+      return;
+    }
+    if (pass !== pass2) {
+      if (errEl) errEl.textContent = 'Парольные фразы не совпадают';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.changePassphraseWithCurrentKey(pass);
+      closeModal();
+      haptic('success');
+      toast('🔑 Парольная фраза изменена');
+      await refreshDeviceUnlockState();
+      if (!state.vaultGate) render();
+    } catch (err) {
+      if (errEl) errEl.textContent = err && err.message ? err.message : 'Не удалось изменить фразу';
+      haptic('error');
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function changePassFromModal(btn) {
@@ -4154,6 +4273,14 @@
       createVaultFromUi(btn);
     } else if (action === 'vault-unlock') {
       unlockVaultFromUi(btn);
+    } else if (action === 'vault-forgot') {
+      showVaultRecoveryScreen('info');
+    } else if (action === 'vault-reset-confirm') {
+      showVaultRecoveryScreen('confirm');
+    } else if (action === 'vault-back-unlock') {
+      openVaultGate();
+    } else if (action === 'vault-reset-do') {
+      resetVaultFromUi(btn);
     } else if (action === 'vault-device-unlock') {
       vaultUnlockWithDeviceFromUi(btn);
     } else if (action === 'enable-device-unlock') {
@@ -4299,6 +4426,10 @@
       handleDeleteCard(el.dataset.id);
     } else if (action === 'vault-change-submit') {
       changePassFromModal(el);
+    } else if (action === 'vault-change-no-old') {
+      openSetNewPassModal();
+    } else if (action === 'vault-set-new-submit') {
+      setNewPassFromModal(el);
     } else if (action === 'add-owner-row') {
       addOwnerRow();
     } else if (action === 'remove-owner-row') {
