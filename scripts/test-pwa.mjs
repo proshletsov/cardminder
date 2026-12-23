@@ -167,6 +167,7 @@ try {
   ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
   ok(appJs.includes('screen-diagnostics') && appJs.includes('openScreenDiagnosticsModal'), 'app.js: нет диагностики экрана');
+  ok(appJs.includes('applyStandaloneViewportHeight') && !appJs.includes('target * (iw / sw)'), 'app.js: масштабирование высоты не убрано');
   const css = read(outA, styleFile);
   ok(
     css.includes('safe-area-inset-top') &&

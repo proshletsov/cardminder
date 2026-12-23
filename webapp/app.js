@@ -71,16 +71,16 @@
       }
       const sw = Number(window.screen && window.screen.width) || 0;
       const sh = Number(window.screen && window.screen.height) || 0;
-      const iw = Number(window.innerWidth) || 0;
-      const ih = Number(window.innerHeight) || 0;
       let target = 0;
       if (sw > 0 && sh > 0) {
-        const landscape = iw > ih;
-        target = landscape ? Math.min(sw, sh) : Math.max(sw, sh);
-        // Приводим к CSS-пикселям viewport, если iOS вернул screen в других единицах.
-        if (iw > 0 && Math.abs(sw - iw) > 2) target = target * (iw / sw);
+        // screen.width/height в iOS уже в CSS-пикселях; не масштабируем по innerWidth,
+        // который при старте может быть временно 980 до применения viewport.
+        const portrait = window.matchMedia
+          ? window.matchMedia('(orientation: portrait)').matches
+          : sh >= sw;
+        target = portrait ? Math.max(sw, sh) : Math.min(sw, sh);
       }
-      if (!(target > 0)) target = ih;
+      if (!(target > 0)) target = Number(window.innerHeight) || 0;
       if (target > 0) {
         document.documentElement.style.setProperty('--app-height', Math.round(target) + 'px');
       }
@@ -89,13 +89,20 @@
     }
   }
   applyStandaloneViewportHeight();
+  window.addEventListener('load', applyStandaloneViewportHeight);
   window.addEventListener('resize', applyStandaloneViewportHeight);
   window.addEventListener('orientationchange', function () {
-    setTimeout(applyStandaloneViewportHeight, 120);
+    applyStandaloneViewportHeight();
+    setTimeout(applyStandaloneViewportHeight, 150);
   });
   if (window.visualViewport && window.visualViewport.addEventListener) {
     window.visualViewport.addEventListener('resize', applyStandaloneViewportHeight);
   }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(applyStandaloneViewportHeight);
+  }
+  setTimeout(applyStandaloneViewportHeight, 150);
+  setTimeout(applyStandaloneViewportHeight, 600);
 
   const YANDEX_OAUTH_CLIENT_ID_DEFAULT = 'fc908c9a6cb54b8bb14514c71d6025a4';
   const YANDEX_OAUTH_REDIRECT_FALLBACK = 'https://proshletsov.github.io/cardminder/';
@@ -4866,6 +4873,12 @@
 
   function init() {
     initTelegram();
+    const brandEl = document.querySelector('.brand');
+    if (brandEl) {
+      brandEl.addEventListener('click', function () {
+        if (IS_PWA) openScreenDiagnosticsModal();
+      });
+    }
     window.CardMinderHandleBack = function () {
       if (modalRoot.innerHTML.trim()) {
         closeModal();

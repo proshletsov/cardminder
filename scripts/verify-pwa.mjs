@@ -213,6 +213,7 @@ check('Скрипты сборки и публичные тесты', () => {
     'vault-reset-do',
     'screen-diagnostics',
     'openScreenDiagnosticsModal',
+    'applyStandaloneViewportHeight',
     'logout-cardminder',
     'openLogoutCardMinderModal',
     'performLogoutCardMinder',
