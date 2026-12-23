@@ -224,6 +224,13 @@ async function testBackendVault() {
   eq(env.format, 'cardminder-vault-v1', 'backend: в хранилище формат vault');
   ok(!storage.raw.includes('Секретная карта') && !storage.raw.includes('4242.42'), 'backend: в хранилище нет открытых данных');
 
+  const exported = await app.backend.vault.exportEncrypted();
+  eq(exported.ok, true, 'exportEncrypted: ok');
+  eq(exported.mime, 'application/octet-stream', 'exportEncrypted: mime');
+  ok(/\.enc$/.test(exported.filename), 'exportEncrypted: имя .enc');
+  eq(JSON.parse(exported.content).format, 'cardminder-vault-v1', 'exportEncrypted: формат vault');
+  ok(!exported.content.includes('Секретная карта') && !exported.content.includes('4242.42'), 'exportEncrypted: нет открытых данных');
+
   // Смена парольной фразы.
   const badChange = await app.backend.vault
     .changePassphrase('неверная', 'new-passphrase')

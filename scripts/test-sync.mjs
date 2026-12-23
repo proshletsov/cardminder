@@ -366,9 +366,29 @@ async function main() {
   eq(res.status, 'conflict_resolved_upload', 'A: конфликт разрешён загрузкой');
   ok(res.backup && yandex.getFile(res.backup), 'A: создан бэкап облака перед перезаписью');
   eq(yandex.getFile(res.backup).text, remoteBeforeUpload, 'бэкап содержит облачную версию до перезаписи');
+  const conflictBackup = res.backup;
   ok(yandex.backups().length <= 2, 'ротация: бэкапов не больше 2');
   res = await A.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'up_to_date', 'A: после разрешения конфликта up_to_date');
+
+  /* 3b. Восстановление из бэкапа app:/backups/ */
+  const listedBackups = await A.sync.listBackups({ fetch: yandex.fetch });
+  ok(
+    Array.isArray(listedBackups) && listedBackups.some((it) => it.path === conflictBackup),
+    'listBackups: созданный бэкап в списке',
+  );
+  const restoreRes = await A.sync.restoreBackup({ path: conflictBackup, fetch: yandex.fetch });
+  eq(restoreRes.ok, true, 'restoreBackup: ok');
+  eq(restoreRes.restored, true, 'restoreBackup: restored');
+  const stateRestored = await A.invoke('getState', {});
+  eq(stateRestored.cards.length, 2, 'restoreBackup: восстановлены 2 карты из бэкапа');
+  ok(
+    stateRestored.cards.some((c) => c.name === 'Карта B2'),
+    'restoreBackup: восстановлена карта из предыдущей облачной версии',
+  );
+  res = await A.sync.now({ fetch: yandex.fetch, keepBackups: 3 });
+  eq(res.status, 'uploaded', 'после restoreBackup sync загружает восстановленную версию');
+  ok(res.backup && yandex.getFile(res.backup), 'после restoreBackup создан бэкап текущей облачной версии');
 
   /* 4. Ротация бэкапов при нескольких загрузках */
   for (let i = 0; i < 3; i++) {

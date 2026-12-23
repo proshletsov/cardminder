@@ -1940,6 +1940,86 @@
     }
   }
 
+  function formatBackupSize(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' КБ';
+    return (n / (1024 * 1024)).toFixed(1) + ' МБ';
+  }
+
+  async function openYandexBackupsModal() {
+    if (!hasSyncSupport() || state.busy) return;
+    state.busy = true;
+    try {
+      const items = await window.CardMinderBackend.sync.listBackups({});
+      const rows = Array.isArray(items) && items.length
+        ? items
+            .map(function (it) {
+              const name = it.name || String(it.path || '').split('/').pop();
+              const when = it.created ? formatDateTimeMsk(it.created) + ' МСК' : '';
+              const size = formatBackupSize(it.size);
+              const path = it.path || 'app:/backups/' + name;
+              return (
+                '<button type="button" class="btn btn-ghost" style="justify-content:flex-start;text-align:left" data-modal-action="sync-restore-backup" data-path="' +
+                esc(path) +
+                '">📦 <b>' +
+                esc(name) +
+                '</b>' +
+                (when ? ' · ' + esc(when) : '') +
+                (size ? ' · ' + esc(size) : '') +
+                '</button>'
+              );
+            })
+            .join('')
+        : '<div class="field-hint">На Яндекс Диске пока нет резервных копий в app:/backups/.</div>';
+      const html =
+        '<div class="modal-header"><div class="modal-title">🗂 Восстановить из бэкапа</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="error-box">Восстановление заменит локальные данные версией из выбранного бэкапа. Текущий облачный <b>app:/vault.enc</b> не изменится до следующей синхронизации (перед загрузкой будет создана ещё одна копия).</div>' +
+        '<div class="field-hint">Если бэкап создан с другой парольной фразой, приложение запросит её.</div>' +
+        rows +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+      openModal(html);
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось получить список бэкапов'), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function runYandexRestore(path, passphrase) {
+    if (!hasSyncSupport() || state.busy) return;
+    state.busy = true;
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const input = { path: path };
+      if (passphrase) input.passphrase = passphrase;
+      const res = await window.CardMinderBackend.sync.restoreBackup(input);
+      if (res && res.key_changed) {
+        await refreshDeviceUnlockState();
+        if (hadDevice) await ensureDeviceUnlockEnabled();
+      }
+      await syncLocalNotifications();
+      haptic('success');
+      toast('🗂 Сейф восстановлен из бэкапа — нажмите «Синхронизировать», чтобы обновить облако');
+      await refresh();
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = { __restorePath: path };
+        openSyncPassphraseModal();
+        return;
+      }
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      await refreshSyncState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
   async function logoutYandexFromUi(btn) {
     if (state.busy) return;
     if (
@@ -2005,7 +2085,15 @@
       if (errEl) errEl.textContent = 'Введите парольную фразу';
       return;
     }
-    const input = Object.assign({}, state.pendingSyncInput || {}, { passphrase: pass });
+    const baseInput = state.pendingSyncInput || {};
+    if (baseInput.__restorePath) {
+      const restorePath = baseInput.__restorePath;
+      state.pendingSyncInput = null;
+      closeModal();
+      await runYandexRestore(restorePath, pass);
+      return;
+    }
+    const input = Object.assign({}, baseInput, { passphrase: pass });
     state.pendingSyncInput = null;
     closeModal();
     await runYandexSync(input);
@@ -2072,6 +2160,7 @@
           esc(lastSync) +
           '</div>' +
           '<button type="button" class="btn btn-primary" data-action="yandex-sync-now">🔄 Синхронизировать</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="yandex-backups">🗂 Восстановить из бэкапа</button>' +
           '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">⚙️ Токен / настройки</button>' +
           '<button type="button" class="btn btn-ghost danger" data-action="yandex-logout">🚪 Выйти из аккаунта Яндекса</button>'
         : '<div class="field-hint">Статус: <b>не подключено</b></div>' +
@@ -4123,47 +4212,121 @@
     }
   }
 
-  async function downloadBackup(btn) {
+  function openBackupExportModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">💾 Экспорт бэкапа</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">JSON-файл содержит все карты, суммы и историю <b>в открытом виде</b>. Не пересылайте его в мессенджерах и не храните в облаке без защиты. Для хранения и переноса лучше скачать зашифрованный сейф.</div>' +
+      '<div class="field-hint">Зашифрованный файл <b>.enc</b> — это конверт <b>cardminder-vault-v1</b>; для его открытия понадобится ваша парольная фраза.</div>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="export-backup-encrypted">🔐 Скачать зашифрованный сейф (.enc)</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="export-backup-json">📄 Скачать JSON (не зашифрован)</button>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button></div>';
+    openModal(html);
+  }
+
+  async function exportJsonBackupStandalone(btn) {
     if (state.busy) return;
     state.busy = true;
     if (btn) btn.disabled = true;
     try {
-      if (STANDALONE) {
-        const res = await callEndpoint('exportBackupFile', {});
-        const saved = await deliverFile(
-          res.filename || 'cardminder-backup.json',
-          res.mime || 'application/json',
-          res.content || '',
+      const res = await callEndpoint('exportBackupFile', {});
+      const saved = await deliverFile(
+        res.filename || 'cardminder-backup.json',
+        res.mime || 'application/json',
+        res.content || '',
+      );
+      if (saved.cancelled) return;
+      if (saved.fallback) {
+        openFileShareModal(
+          saved.filename || res.filename || 'cardminder-backup.json',
+          saved.mime || res.mime || 'application/json',
+          saved.content || res.content || '',
+          'Файл бэкапа готов. Нажмите «Скачать / открыть» или «Поделиться», чтобы сохранить JSON.',
         );
-        if (saved.cancelled) return;
-        if (saved.fallback) {
-          openFileShareModal(
-            saved.filename || res.filename || 'cardminder-backup.json',
-            saved.mime || res.mime || 'application/json',
-            saved.content || res.content || '',
-            'Файл бэкапа готов. Нажмите «Скачать / открыть» или «Поделиться», чтобы сохранить JSON.',
-          );
-          return;
-        }
-        if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
-        haptic('success');
-        toast(
-          (saved.shared ? '📤 Бэкап передан: ' : '💾 Бэкап сохранён: ') +
-            (res.filename || 'cardminder-backup.json') +
-            ' (' +
-            (res.cards != null ? res.cards : 15) +
-            ' карт)',
-        );
-        await refresh();
-      } else {
-        const data = await callEndpoint('exportData', {});
-        haptic('success');
-        toast(
-          '📤 Бэкап отправлен в чат с ботом (' +
-            (data.cards != null ? data.cards : 15) +
-            ' карт)',
-        );
+        return;
       }
+      if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+      haptic('success');
+      toast(
+        (saved.shared ? '📤 Бэкап передан: ' : '💾 Бэкап сохранён: ') +
+          (res.filename || 'cardminder-backup.json') +
+          ' (' +
+          (res.cards != null ? res.cards : 15) +
+          ' карт)',
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function downloadEncryptedBackup(btn) {
+    if (state.busy) return;
+    if (
+      !vaultSupport() ||
+      typeof window.CardMinderBackend.vault.exportEncrypted !== 'function'
+    ) {
+      toast('⚠️ Зашифрованный экспорт недоступен', 'error');
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await window.CardMinderBackend.vault.exportEncrypted();
+      const saved = await deliverFile(
+        res.filename || 'cardminder-vault.enc',
+        res.mime || 'application/octet-stream',
+        res.content || '',
+      );
+      if (saved.cancelled) return;
+      if (saved.fallback) {
+        openFileShareModal(
+          saved.filename || res.filename || 'cardminder-vault.enc',
+          saved.mime || res.mime || 'application/octet-stream',
+          saved.content || res.content || '',
+          'Зашифрованный сейф готов. Нажмите «Скачать / открыть» или «Поделиться».',
+        );
+        return;
+      }
+      if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+      haptic('success');
+      toast(
+        (saved.shared ? '🔐 Зашифрованный сейф передан: ' : '🔐 Зашифрованный сейф сохранён: ') +
+          (res.filename || 'cardminder-vault.enc'),
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function downloadBackup(btn) {
+    if (state.busy) return;
+    if (STANDALONE && vaultSupport()) {
+      openBackupExportModal();
+      return;
+    }
+    if (STANDALONE) {
+      await exportJsonBackupStandalone(btn);
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const data = await callEndpoint('exportData', {});
+      haptic('success');
+      toast(
+        '📤 Бэкап отправлен в чат с ботом (' +
+          (data.cards != null ? data.cards : 15) +
+          ' карт)',
+      );
     } catch (err) {
       haptic('error');
       toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
@@ -4385,6 +4548,8 @@
       openYandexTokenModal();
     } else if (action === 'yandex-sync-now') {
       runYandexSync({});
+    } else if (action === 'yandex-backups') {
+      openYandexBackupsModal();
     } else if (action === 'yandex-logout') {
       logoutYandexFromUi(btn);
     }
@@ -4542,6 +4707,16 @@
       submitSyncPassphrase(el);
     } else if (action === 'logout-cardminder-confirm') {
       performLogoutCardMinder(el);
+    } else if (action === 'sync-restore-backup') {
+      const path = el.dataset.path || '';
+      closeModal();
+      if (path) runYandexRestore(path);
+    } else if (action === 'export-backup-encrypted') {
+      closeModal();
+      downloadEncryptedBackup();
+    } else if (action === 'export-backup-json') {
+      closeModal();
+      exportJsonBackupStandalone();
     } else if (action === 'share-pending-file') {
       const pending = state.pendingShareFile;
       if (!pending || !pending.file || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {

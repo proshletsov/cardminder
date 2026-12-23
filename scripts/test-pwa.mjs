@@ -137,6 +137,8 @@ try {
   ok(bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'), 'в бандле нет sync/owners');
   ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
   ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
+  ok(appJs.includes('yandex-backups') && appJs.includes('openYandexBackupsModal') && appJs.includes('sync-restore-backup'), 'app.js: нет восстановления из бэкапов Яндекса');
+  ok(appJs.includes('openBackupExportModal') && appJs.includes('export-backup-encrypted') && appJs.includes('downloadEncryptedBackup'), 'app.js: нет зашифрованного экспорта/предупреждения JSON');
   ok(appJs.includes('yandex-logout') && appJs.includes('logoutYandexFromUi') && appJs.includes('Выйти из аккаунта Яндекса'), 'app.js: нет кнопки выхода из аккаунта Яндекса');
   ok(appJs.includes('await syncLocalNotifications();'), 'app.js не пересчитывает уведомления после синхронизации');
   ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');

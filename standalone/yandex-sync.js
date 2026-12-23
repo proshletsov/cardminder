@@ -227,7 +227,10 @@ export async function backupRemoteVault(token, fetchFn, options = {}) {
   const meta = await getResourceMeta(token, SYNC_VAULT_PATH, f);
   if (!meta) return null;
   await ensureFolder(token, SYNC_BACKUPS_DIR, f);
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const stamp =
+    new Date().toISOString().replace(/[-:.]/g, '') +
+    '-' +
+    Math.random().toString(36).slice(2, 6);
   const shortMd5 = String(meta.md5 || 'nohash').slice(0, 8);
   const backupPath = `${SYNC_BACKUPS_DIR}/vault-${stamp}-${shortMd5}.enc`;
   const copied = await copyResource(token, SYNC_VAULT_PATH, backupPath, f);

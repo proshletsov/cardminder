@@ -26,6 +26,7 @@ import {
 import {
   SyncError,
   SYNC_VAULT_PATH,
+  SYNC_BACKUPS_DIR,
   SYNC_BACKUP_KEEP,
   checkYandexToken,
   getResourceMeta,
@@ -500,6 +501,21 @@ async function resetVault() {
   loadPromise = null;
   writeChain = Promise.resolve();
   return { ok: true };
+}
+
+async function exportVaultEncrypted() {
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  await writeChain;
+  const raw = String((await readRawAsync()) || '').trim();
+  const env = parseVault(raw);
+  const date = new Date().toISOString().slice(0, 10);
+  return {
+    ok: true,
+    filename: `cardminder-vault-${date}.enc`,
+    mime: 'application/octet-stream',
+    content: raw,
+    format: env.format,
+  };
 }
 
 async function changePassphraseWithCurrentKey(newPassphrase) {
@@ -989,6 +1005,36 @@ async function syncListBackups(rawInput) {
   return listRemoteBackups(token, getFetchFn(input));
 }
 
+async function syncRestoreBackup(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const path = String(input.path || '').trim();
+  if (
+    !path.startsWith(SYNC_BACKUPS_DIR + '/') ||
+    path.includes('..') ||
+    !/\.enc$/i.test(path)
+  ) {
+    throw new SyncError('Некорректный путь резервной копии', 'BAD_PATH');
+  }
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const token = await getYandexToken();
+  if (!token) throw new SyncError('Подключите Яндекс Диск', 'NO_TOKEN');
+  const fetchFn = getFetchFn(input);
+  await writeChain;
+  const prevMeta = getSyncMetaStore();
+  const backupText = await downloadResource(token, path, fetchFn);
+  const applied = await applyRemoteVaultText(
+    backupText,
+    { modified: null, md5: null },
+    input.passphrase ? String(input.passphrase) : '',
+    fetchFn,
+  );
+  // Бэкап не меняет облачный app:/vault.enc — сохраняем прежние sync-метаданные,
+  // чтобы следующая синхронизация увидела локальное изменение и предложила загрузку.
+  if (Object.keys(prevMeta).length) saveSyncMetaStore(prevMeta);
+  else lsRemove(YANDEX_META_KEY);
+  return { ok: true, restored: true, path, key_changed: applied.keyChanged };
+}
+
 export const sync = {
   path: SYNC_VAULT_PATH,
   backupsKeep: SYNC_BACKUP_KEEP,
@@ -997,6 +1043,7 @@ export const sync = {
   clearToken: syncClearToken,
   now: syncNow,
   listBackups: syncListBackups,
+  restoreBackup: syncRestoreBackup,
 };
 
 export const vault = {
@@ -1008,6 +1055,7 @@ export const vault = {
   lock: lockVault,
   changePassphrase: changePassphrase,
   changePassphraseWithCurrentKey: changePassphraseWithCurrentKey,
+  exportEncrypted: exportVaultEncrypted,
   reset: resetVault,
   enableDeviceUnlock: enableDeviceUnlock,
   unlockWithDevice: unlockWithDevice,
