@@ -31,6 +31,7 @@
   --accent-text: #8ab8ff;
   --accent-text-strong: #b7d1ff;
   --toast-bg: #1f2937;
+  --toast-text: #f4f5f7;
   --toast-error-bg: #7f1d1d;
   --toast-error-text: #fee2e2;
   --hero-bg: linear-gradient(145deg, #1a1f27, #0f1115);
@@ -79,6 +80,7 @@ html[data-theme="light"] {
   --accent-text: #1d4ed8;
   --accent-text-strong: #1e40af;
   --toast-bg: #1f2937;
+  --toast-text: #f4f5f7;
   --toast-error-bg: #7f1d1d;
   --toast-error-text: #fee2e2;
   --hero-bg: linear-gradient(145deg, #ffffff, #eef4fc);
@@ -1456,7 +1458,7 @@ button {
   z-index: 200;
   max-width: calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
   background: var(--toast-bg);
-  color: var(--text);
+  color: var(--toast-text);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   padding: 9px 16px;

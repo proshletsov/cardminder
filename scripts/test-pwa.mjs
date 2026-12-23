@@ -194,6 +194,10 @@ try {
     'style.css: нет тап-таргетов 44px',
   );
   ok(
+    css.includes('--toast-text') && css.includes('color: var(--toast-text)'),
+    'style.css: текст toast не привязан к --toast-text (сливается в светлой теме)',
+  );
+  ok(
     css.includes('focus-visible') &&
       css.includes('orientation: landscape') &&
       css.includes('--vv-height') &&
