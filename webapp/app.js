@@ -998,6 +998,62 @@
     if (viewEl) viewEl.scrollTop = 0;
   }
 
+  function readCssEnv(name) {
+    try {
+      const probe = document.createElement('div');
+      probe.style.cssText =
+        'position:fixed;visibility:hidden;pointer-events:none;padding-bottom:env(' +
+        name +
+        ');';
+      document.body.appendChild(probe);
+      const value = getComputedStyle(probe).paddingBottom;
+      probe.remove();
+      return value || '0px';
+    } catch (err) {
+      return 'n/a';
+    }
+  }
+
+  function openScreenDiagnosticsModal() {
+    const metaVer = document.querySelector('meta[name="cardminder-version"]');
+    const appEl = document.getElementById('app');
+    const tabEl = document.getElementById('tabbar');
+    const ar = appEl ? appEl.getBoundingClientRect() : null;
+    const tr = tabEl ? tabEl.getBoundingClientRect() : null;
+    const vv = window.visualViewport;
+    const standalone =
+      (window.navigator && window.navigator.standalone === true) ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    const lines = [
+      'version: ' + (metaVer && metaVer.content ? metaVer.content : '?'),
+      'standalone: ' + Boolean(standalone),
+      'inner: ' + window.innerWidth + ' x ' + window.innerHeight,
+      'visualViewport: ' + (vv ? Math.round(vv.width) + ' x ' + Math.round(vv.height) + ' scale ' + vv.scale : 'n/a'),
+      'screen: ' + window.screen.width + ' x ' + window.screen.height,
+      'safe-area-bottom: ' + readCssEnv('safe-area-inset-bottom'),
+      'app rect: top ' +
+        (ar ? Math.round(ar.top) : '?') +
+        ', bottom ' +
+        (ar ? Math.round(ar.bottom) : '?') +
+        ', h ' +
+        (ar ? Math.round(ar.height) : '?'),
+      'tabbar rect: top ' +
+        (tr ? Math.round(tr.top) : '?') +
+        ', bottom ' +
+        (tr ? Math.round(tr.bottom) : '?') +
+        ', h ' +
+        (tr ? Math.round(tr.height) : '?'),
+    ];
+    const html =
+      '<div class="modal-header"><div class="modal-title">🩺 Диагностика экрана</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:0;padding:10px;background:var(--card);border:1px solid var(--border);border-radius:12px">' +
+      esc(lines.join('\n')) +
+      '</pre>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+    openModal(html);
+  }
+
   function vaultSupport() {
     return Boolean(
       APP_MODE === 'local' &&
@@ -3311,6 +3367,7 @@
       esc(lastRunText) +
       '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК</div>' +
       '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="screen-diagnostics">🩺 Диагностика экрана</button>' +
       '</div>'
     );
   }
@@ -4552,6 +4609,8 @@
       openYandexBackupsModal();
     } else if (action === 'yandex-logout') {
       logoutYandexFromUi(btn);
+    } else if (action === 'screen-diagnostics') {
+      openScreenDiagnosticsModal();
     }
   }
 

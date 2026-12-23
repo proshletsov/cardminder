@@ -166,6 +166,7 @@ try {
   ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');
   ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
+  ok(appJs.includes('screen-diagnostics') && appJs.includes('openScreenDiagnosticsModal'), 'app.js: нет диагностики экрана');
   const css = read(outA, styleFile);
   ok(
     css.includes('safe-area-inset-top') &&
@@ -174,6 +175,8 @@ try {
       css.includes('safe-area-inset-right'),
     'style.css: не все safe-area inset',
   );
+  ok(css.includes('(display-mode: standalone)') && css.includes('100lvh'), 'style.css: нет standalone 100lvh');
+  ok(html.includes('name="cardminder-version"'), 'index.html: нет meta версии');
   const icsBundlePart = bundle;
   ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');

@@ -141,6 +141,19 @@ button {
   overflow: hidden;
 }
 
+/* iOS standalone: 100lvh стабильно равен полной высоте экрана,
+   даже если динамический viewport при запуске вернул меньшую высоту. */
+@media (display-mode: standalone) {
+  .app {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: 100vh;
+    height: 100lvh;
+  }
+}
+
 .app-header {
   flex: 0 0 auto;
   display: flex;

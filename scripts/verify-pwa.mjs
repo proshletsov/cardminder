@@ -211,6 +211,8 @@ check('Скрипты сборки и публичные тесты', () => {
     'vault-forgot',
     'showVaultRecoveryScreen',
     'vault-reset-do',
+    'screen-diagnostics',
+    'openScreenDiagnosticsModal',
     'logout-cardminder',
     'openLogoutCardMinderModal',
     'performLogoutCardMinder',
@@ -235,6 +237,10 @@ check('Скрипты сборки и публичные тесты', () => {
   ]) {
     assert(styleCss.includes('env(' + inset + ')'), `style.css: нет env(${inset})`);
   }
+  assert(
+    styleCss.includes('(display-mode: standalone)') && styleCss.includes('100lvh'),
+    'style.css: нет standalone 100lvh для стабильной высоты',
+  );
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
   assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');
