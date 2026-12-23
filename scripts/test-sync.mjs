@@ -1,0 +1,389 @@
+// Тесты синхронизации CardMinder с Яндекс Диском (mock REST API):
+// OAuth-токен (шифрованное локальное хранение), первый upload, up_to_date,
+// второй девайс с другой солью (PASSPHRASE_REQUIRED + download),
+// конфликт, бэкап предыдущей версии app:/backups/ и ротация.
+// Запуск: node scripts/test-sync.mjs
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { webcrypto } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP_DIR = '/tmp/opencode';
+fs.mkdirSync(TMP_DIR, { recursive: true });
+const bundlePath = path.join(TMP_DIR, `cardminder-sync-test-${process.pid}.bundle.js`);
+const build = spawnSync(
+  process.execPath,
+  ['scripts/build-offline-bundle.mjs', '--out', bundlePath],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+if (build.status !== 0) {
+  console.error(build.stdout, build.stderr);
+  process.exit(1);
+}
+const bundleSource = fs.readFileSync(bundlePath, 'utf8');
+
+let checks = 0;
+function ok(cond, message) {
+  assert.ok(cond, message);
+  checks++;
+}
+function eq(actual, expected, message) {
+  assert.equal(actual, expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  checks++;
+}
+function errCode(err) {
+  return err && (err.code || (err.parameters && err.parameters.code)) ? err.code || err.parameters.code : '';
+}
+
+function response(status, payload) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => (typeof payload === 'string' ? payload : JSON.stringify(payload)),
+  };
+}
+
+function makeMockYandex(goodToken) {
+  const files = new Map();
+  const dirs = new Set();
+  let revision = 0;
+  const nowIso = () => new Date(Date.now() + revision).toISOString();
+
+  function putFile(filePath, text) {
+    revision++;
+    const now = nowIso();
+    const md5 = createHash('md5').update(String(text)).digest('hex');
+    files.set(filePath, {
+      text: String(text),
+      md5,
+      revision,
+      modified: now,
+      created: now,
+      name: filePath.split('/').pop(),
+      path: filePath,
+    });
+  }
+
+  async function fetchFn(url, options = {}) {
+    const u = new URL(String(url));
+    const method = String(options.method || 'GET').toUpperCase();
+    if (u.origin === 'https://upload.test') {
+      if (method !== 'PUT') return response(405, { message: 'method' });
+      const filePath = decodeURIComponent(u.pathname.slice(1));
+      putFile(filePath, options.body == null ? '' : String(options.body));
+      return response(201, {});
+    }
+    if (u.origin === 'https://download.test') {
+      const filePath = decodeURIComponent(u.pathname.slice(1));
+      const f = files.get(filePath);
+      if (!f) return response(404, { message: 'not found' });
+      return response(200, f.text);
+    }
+    if (u.origin !== 'https://cloud-api.yandex.net' || !u.pathname.startsWith('/v1/disk')) {
+      return response(404, { message: 'unknown host' });
+    }
+    const headers = options.headers || {};
+    const auth = headers.Authorization || headers.authorization || '';
+    if (auth !== 'OAuth ' + goodToken) return response(401, { message: 'invalid token' });
+    const p = u.pathname;
+    const sp = u.searchParams;
+
+    if (p === '/v1/disk' && method === 'GET') {
+      return response(200, { user: { login: 'tester' } });
+    }
+    if (p === '/v1/disk/resources' && method === 'GET') {
+      const resPath = sp.get('path');
+      const fields = sp.get('fields') || '';
+      if (fields.includes('_embedded')) {
+        const prefix = resPath.endsWith('/') ? resPath : resPath + '/';
+        const items = [...files.keys()]
+          .filter((k) => k.startsWith(prefix))
+          .map((k) => {
+            const f = files.get(k);
+            return {
+              name: f.name,
+              path: k,
+              type: 'file',
+              created: f.created,
+              modified: f.modified,
+              md5: f.md5,
+              size: f.text.length,
+            };
+          })
+          .sort((a, b) => String(b.created).localeCompare(String(a.created)));
+        return response(200, { _embedded: { items } });
+      }
+      if (dirs.has(resPath)) {
+        return response(200, {
+          name: resPath.split('/').pop(),
+          path: resPath,
+          type: 'dir',
+          created: new Date(0).toISOString(),
+        });
+      }
+      const f = files.get(resPath);
+      if (!f) return response(404, { message: 'not found' });
+      return response(200, {
+        name: f.name,
+        path: f.path,
+        type: 'file',
+        md5: f.md5,
+        size: f.text.length,
+        revision: f.revision,
+        modified: f.modified,
+        created: f.created,
+      });
+    }
+    if (p === '/v1/disk/resources' && method === 'PUT') {
+      const resPath = sp.get('path');
+      if (dirs.has(resPath) || files.has(resPath)) return response(409, { message: 'exists' });
+      dirs.add(resPath);
+      return response(201, {});
+    }
+    if (p === '/v1/disk/resources' && method === 'DELETE') {
+      const resPath = sp.get('path');
+      if (files.delete(resPath)) return response(204, {});
+      if (dirs.delete(resPath)) return response(204, {});
+      return response(404, { message: 'not found' });
+    }
+    if (p === '/v1/disk/resources/upload' && method === 'GET') {
+      const resPath = sp.get('path');
+      return response(200, {
+        href: 'https://upload.test/' + encodeURIComponent(resPath),
+        method: 'PUT',
+      });
+    }
+    if (p === '/v1/disk/resources/download' && method === 'GET') {
+      const resPath = sp.get('path');
+      if (!files.has(resPath)) return response(404, { message: 'not found' });
+      return response(200, {
+        href: 'https://download.test/' + encodeURIComponent(resPath),
+        method: 'GET',
+      });
+    }
+    if (p === '/v1/disk/resources/copy' && method === 'POST') {
+      const fromPath = sp.get('from');
+      const toPath = sp.get('path');
+      const src = files.get(fromPath);
+      if (!src) return response(404, { message: 'not found' });
+      if (files.has(toPath) && sp.get('overwrite') !== 'true') {
+        return response(409, { message: 'exists' });
+      }
+      putFile(toPath, src.text);
+      return response(201, {});
+    }
+    return response(404, { message: 'unknown request' });
+  }
+
+  return {
+    fetch: fetchFn,
+    files,
+    dirs,
+    putFile,
+    getFile: (p) => files.get(p),
+    setRemoteVault: (text) => putFile('app:/vault.enc', text),
+    backups: () => [...files.keys()].filter((k) => k.startsWith('app:/backups/')),
+  };
+}
+
+function makeLocalStorage() {
+  const map = new Map();
+  return {
+    map,
+    api: {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    },
+  };
+}
+
+function loadBackend(storage, lsApi) {
+  const bridge = {
+    kvLoad: () => storage.raw,
+    kvSave: (text) => {
+      storage.raw = String(text);
+      return true;
+    },
+    notifyNow: () => true,
+    scheduleLocalNotifications: () => true,
+  };
+  const windowObj = { CardMinderAndroid: bridge };
+  const sandbox = {
+    window: windowObj,
+    console,
+    JSON,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    Promise,
+    Error,
+    Uint8Array,
+    ArrayBuffer,
+    DataView,
+    crypto: webcrypto,
+    TextEncoder,
+    TextDecoder,
+    localStorage: lsApi,
+    setTimeout,
+    clearTimeout,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(bundleSource, sandbox, { filename: 'backend.bundle.js' });
+  const backend = sandbox.CardMinderBackend || windowObj.CardMinderBackend;
+  if (!backend || !backend.sync) throw new Error('CardMinderBackend.sync не зарегистрирован');
+  return backend;
+}
+
+async function addCard(backend, name, debt = 1000) {
+  await backend.invoke('saveCard', {
+    name,
+    owner: 'me',
+    type: 'floating_grace',
+    debt,
+    grace_days: 100,
+    due_date: '2027-05-01',
+  });
+}
+
+async function main() {
+  const TOKEN = 'yandex-test-token';
+  const PASS = 'sync-test-passphrase';
+  const yandex = makeMockYandex(TOKEN);
+
+  /* 1. Первый девайс: сейф, токен, upload */
+  const storageA = { raw: '{}' };
+  const lsA = makeLocalStorage();
+  const A = loadBackend(storageA, lsA.api);
+  await A.vault.create(PASS);
+  await addCard(A, 'Карта A', 1000);
+
+  let st = await A.sync.status();
+  eq(st.hasToken, false, 'sync.status: токена нет');
+  eq(st.path, 'app:/vault.enc', 'sync.status: путь app:/vault.enc');
+
+  const badToken = await A.sync
+    .setToken({ token: 'wrong-token', validate: true, fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(badToken && badToken.code === 'AUTH', 'неверный токен отклонён при проверке');
+
+  const saved = await A.sync.setToken({ token: TOKEN, validate: true, fetch: yandex.fetch });
+  eq(saved.ok, true, 'токен сохранён');
+  eq(saved.hasToken, true, 'hasToken true');
+  const tokenRaw = lsA.map.get('cardminder_yandex_token_v1');
+  ok(tokenRaw && !tokenRaw.includes(TOKEN), 'токен не хранится открытым текстом');
+  eq(JSON.parse(tokenRaw).format, 'cardminder-vault-v1', 'токен хранится в зашифрованном конверте');
+  eq((await A.sync.status()).hasToken, true, 'status: hasToken');
+
+  let res = await A.sync.now({ fetch: yandex.fetch });
+  eq(res.ok, true, 'первый sync ok');
+  eq(res.status, 'uploaded', 'первый sync: uploaded');
+  eq(res.created, true, 'первый sync: created');
+  const remoteA = yandex.getFile('app:/vault.enc');
+  ok(remoteA, 'app:/vault.enc создан');
+  eq(JSON.parse(remoteA.text).format, 'cardminder-vault-v1', 'в облаке зашифрованный конверт');
+  ok(!remoteA.text.includes('Карта A'), 'в облаке нет открытых названий карт');
+  res = await A.sync.now({ fetch: yandex.fetch });
+  eq(res.status, 'up_to_date', 'повторный sync: up_to_date');
+
+  /* 2. Второй девайс с другой солью: конфликт → требуется фраза → download */
+  const storageB = { raw: '{}' };
+  const lsB = makeLocalStorage();
+  const B = loadBackend(storageB, lsB.api);
+  await B.vault.create(PASS);
+  await addCard(B, 'Локальная карта B', 500);
+  await B.sync.setToken({ token: TOKEN, validate: true, fetch: yandex.fetch });
+  res = await B.sync.now({ fetch: yandex.fetch });
+  eq(res.status, 'conflict', 'первый sync B: конфликт (локальные + облако)');
+  const needPass = await B.sync
+    .now({ fetch: yandex.fetch, conflictChoice: 'download' })
+    .then(() => null)
+    .catch((e) => e);
+  ok(needPass && needPass.code === 'PASSPHRASE_REQUIRED', 'другая соль: требуется парольная фраза');
+  res = await B.sync.now({
+    fetch: yandex.fetch,
+    conflictChoice: 'download',
+    passphrase: PASS,
+  });
+  eq(res.status, 'conflict_resolved_download', 'скачивание из облака выполнено');
+  eq(res.key_changed, true, 'ключ/соль приняты из облака');
+  let stateB = await B.invoke('getState', {});
+  eq(stateB.cards.length, 1, 'B: принята 1 облачная карта');
+  eq(stateB.cards[0].name, 'Карта A', 'B: карта из облака');
+  eq((await B.sync.status()).hasToken, true, 'B: токен остался расшифровываемым после смены ключа');
+  res = await B.sync.now({ fetch: yandex.fetch });
+  eq(res.status, 'up_to_date', 'B: после скачивания up_to_date');
+
+  /* 3. Изменение на B → upload с бэкапом; локальное изменение на A → конфликт */
+  await addCard(B, 'Карта B2', 2000);
+  res = await B.sync.now({ fetch: yandex.fetch, keepBackups: 2 });
+  eq(res.status, 'uploaded', 'B: загружено изменение');
+  ok(res.backup && res.backup.startsWith('app:/backups/vault-'), 'B: перед перезаписью создан бэкап');
+  const backupTextB = yandex.getFile(res.backup).text;
+  ok(backupTextB !== yandex.getFile('app:/vault.enc').text, 'бэкап содержит предыдущую версию');
+
+  await addCard(A, 'Карта A2', 3000);
+  res = await A.sync.now({ fetch: yandex.fetch });
+  eq(res.status, 'conflict', 'A: конфликт (локальные и облако изменились)');
+  const remoteBeforeUpload = yandex.getFile('app:/vault.enc').text;
+  res = await A.sync.now({
+    fetch: yandex.fetch,
+    conflictChoice: 'upload',
+    keepBackups: 2,
+  });
+  eq(res.status, 'conflict_resolved_upload', 'A: конфликт разрешён загрузкой');
+  ok(res.backup && yandex.getFile(res.backup), 'A: создан бэкап облака перед перезаписью');
+  eq(yandex.getFile(res.backup).text, remoteBeforeUpload, 'бэкап содержит облачную версию до перезаписи');
+  ok(yandex.backups().length <= 2, 'ротация: бэкапов не больше 2');
+  res = await A.sync.now({ fetch: yandex.fetch });
+  eq(res.status, 'up_to_date', 'A: после разрешения конфликта up_to_date');
+
+  /* 4. Ротация бэкапов при нескольких загрузках */
+  for (let i = 0; i < 3; i++) {
+    await addCard(A, 'Ротация ' + i, 100 + i);
+    res = await A.sync.now({ fetch: yandex.fetch, keepBackups: 2 });
+    eq(res.status, 'uploaded', 'загрузка ' + i);
+    ok(res.backup, 'бэкап ' + i + ' создан');
+    ok(yandex.backups().length <= 2, 'ротация ' + i + ': бэкапов <= 2');
+  }
+
+  /* 5. Нет токена / отключение */
+  const storageC = { raw: '{}' };
+  const lsC = makeLocalStorage();
+  const C = loadBackend(storageC, lsC.api);
+  await C.vault.create(PASS);
+  const noToken = await C.sync
+    .now({ fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(noToken && errCode(noToken) === 'NO_TOKEN', 'без токена sync.now отклонён (NO_TOKEN)');
+  await A.sync.clearToken();
+  eq((await A.sync.status()).hasToken, false, 'clearToken: токен удалён');
+  ok(!lsA.map.get('cardminder_yandex_token_v1'), 'clearToken: шифрованный токен удалён из localStorage');
+  ok(lsA.map.has('cardminder_yandex_sync_v1') === false, 'clearToken: sync-метаданные удалены');
+
+  /* 6. Секретов в бандле нет */
+  ok(!bundleSource.includes(TOKEN), 'токен не попал в бандл');
+
+  console.log(`ALL SYNC TESTS PASSED (${checks} assertions)`);
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    fs.rmSync(bundlePath, { force: true });
+  });

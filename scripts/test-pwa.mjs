@@ -131,9 +131,12 @@ try {
   ok(bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'), 'в бандле нет браузерного IndexedDB-хранилища');
   ok(bundle.includes('cardminder-vault-v1') && bundle.includes('vault'), 'в бандле нет шифрования сейфа');
   ok(bundle.includes('webauthn-prf') && bundle.includes('indexeddb-key') && bundle.includes('android-keystore'), 'в бандле нет быстрой разблокировки');
+  ok(bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'), 'в бандле нет sync/owners');
+  ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
+  ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
-  ok(!/https?:\/\//.test(bundle), 'в бандле есть внешние URL');
+  ok(/https?:\/\/(?!cloud-api\.yandex\.net)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundle), 'в бандле есть токен');
 
   console.log(`ALL PWA BUILD TESTS PASSED (${checks} assertions)`);

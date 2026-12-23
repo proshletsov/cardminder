@@ -232,9 +232,14 @@ export function buildMonthlyReportText(state) {
     `Дата: ${formatDateRu(state.today)}`,
     '',
     `Общий долг в работе: <b>${formatMoney(state.totals.total)}</b>`,
-    `• Я: ${formatMoney(state.totals.by_owner.me)}`,
-    `• Жена: ${formatMoney(state.totals.by_owner.wife)}`,
-    `• Отец: ${formatMoney(state.totals.by_owner.father)}`,
+    ...(Array.isArray(state.owners) && state.owners.length
+      ? state.owners
+      : [
+          { key: 'me', label: 'Я' },
+          { key: 'wife', label: 'Жена' },
+          { key: 'father', label: 'Отец' },
+        ]
+    ).map((o) => `• ${o.label}: ${formatMoney(state.totals.by_owner[o.key] || 0)}`),
     '',
     `Сохранённая ставка накопительного счёта: <b>${s.rate}%</b> годовых`,
     `Сумма на счёте: ${formatMoney(s.amount)}`,

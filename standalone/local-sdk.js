@@ -14,6 +14,7 @@ import {
   parseVault,
   randomBytes,
   bytesToBase64,
+  utf8Encode,
   VaultError,
 } from './vault-crypto.js';
 import {
@@ -22,12 +23,25 @@ import {
   unlockWithDeviceKey,
   disableDeviceUnlock as disableDeviceKey,
 } from './device-unlock.js';
+import {
+  SyncError,
+  SYNC_VAULT_PATH,
+  SYNC_BACKUP_KEEP,
+  checkYandexToken,
+  getResourceMeta,
+  downloadResource,
+  uploadResource,
+  backupRemoteVault,
+  listRemoteBackups,
+} from './yandex-sync.js';
 
 const LOCAL_STORAGE_KEY = 'cardminder_local_kv_v1';
 const IDB_NAME = 'cardminder-pwa';
 const IDB_STORE = 'kv';
 const IDB_RECORD_KEY = 'local_kv_v1';
 const LEGACY_STATE_CACHE_KEY = 'cardminder_state_cache_local_v2';
+const YANDEX_TOKEN_KEY = 'cardminder_yandex_token_v1';
+const YANDEX_META_KEY = 'cardminder_yandex_sync_v1';
 
 let mem = null;
 let loadPromise = null;
@@ -439,6 +453,7 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
     iterations,
     meta: { created_at: env.meta && env.meta.created_at },
   });
+  const tokenPlain = await decryptLocalTokenWithKey(oldKey);
   const mode = await writeRawAsync(JSON.stringify(newEnv));
   cleanupPlaintextArtifacts(mode);
   try {
@@ -446,6 +461,7 @@ async function changePassphrase(oldPassphrase, newPassphrase) {
   } catch (err) {
     /* noop */
   }
+  await reencryptLocalToken(tokenPlain, newKey, newSalt, iterations);
   if (unlocked) {
     vaultKey = newKey;
     vaultRawKey = newRawKey;
@@ -521,6 +537,389 @@ async function disableDeviceUnlock() {
 async function deviceUnlockStatus() {
   return getDeviceUnlockStatus();
 }
+
+/* ---------------- Яндекс Диск: токен, метаданные, синхронизация ---------------- */
+
+function lsGet(key) {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage.getItem(key);
+  } catch (err) {
+    /* noop */
+  }
+  return null;
+}
+
+function lsSet(key, value) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+      return true;
+    }
+  } catch (err) {
+    /* noop */
+  }
+  return false;
+}
+
+function lsRemove(key) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+  } catch (err) {
+    /* noop */
+  }
+}
+
+function getSyncMetaStore() {
+  const raw = lsGet(YANDEX_META_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function saveSyncMetaStore(meta) {
+  lsSet(YANDEX_META_KEY, JSON.stringify(meta || {}));
+}
+
+async function decryptLocalTokenWithKey(key) {
+  const raw = lsGet(YANDEX_TOKEN_KEY);
+  if (!raw) return null;
+  try {
+    const env = parseVault(raw);
+    const token = await decryptWithKey(env, key);
+    return token || null;
+  } catch (err) {
+    return null;
+  }
+}
+
+async function reencryptLocalToken(tokenPlain, newKey, newSalt, newIterations) {
+  if (!tokenPlain) {
+    if (lsGet(YANDEX_TOKEN_KEY)) lsRemove(YANDEX_TOKEN_KEY);
+    return;
+  }
+  try {
+    const env = await encryptWithKey(tokenPlain, newKey, {
+      salt: newSalt,
+      iterations: newIterations,
+      meta: { created_at: vaultCreatedAt || undefined },
+    });
+    lsSet(YANDEX_TOKEN_KEY, JSON.stringify(env));
+  } catch (err) {
+    lsRemove(YANDEX_TOKEN_KEY);
+  }
+}
+
+async function getYandexToken() {
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const token = await decryptLocalTokenWithKey(vaultKey);
+  return token || '';
+}
+
+async function setYandexTokenEncrypted(token) {
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const trimmed = String(token || '').trim();
+  if (!trimmed) {
+    lsRemove(YANDEX_TOKEN_KEY);
+    lsRemove(YANDEX_META_KEY);
+    return { ok: true, hasToken: false };
+  }
+  const env = await encryptWithKey(trimmed, vaultKey, {
+    salt: vaultSalt,
+    iterations: vaultIterations,
+    meta: { created_at: vaultCreatedAt || undefined },
+  });
+  lsSet(YANDEX_TOKEN_KEY, JSON.stringify(env));
+  return { ok: true, hasToken: true };
+}
+
+function toHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
+  return out;
+}
+
+async function sha256Hex(text) {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+  if (!c || !c.subtle) throw new VaultError('WebCrypto недоступен', 'NO_WEBCRYPTO');
+  const digest = await c.subtle.digest('SHA-256', utf8Encode(String(text || '')));
+  return toHex(new Uint8Array(digest));
+}
+
+function getFetchFn(input) {
+  if (input && typeof input.fetch === 'function') return input.fetch;
+  if (typeof fetch === 'function') return fetch;
+  throw new SyncError('fetch недоступен', 'NO_FETCH');
+}
+
+async function waitForRemoteMeta(token, fetchFn, previousMd5) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const meta = await getResourceMeta(token, SYNC_VAULT_PATH, fetchFn);
+      if (meta && (!previousMd5 || meta.md5 !== previousMd5)) return meta;
+      if (meta && attempt >= 2) return meta;
+    } catch (err) {
+      if (attempt >= 4) throw err;
+    }
+    if (typeof setTimeout === 'function' && attempt < 4) {
+      await new Promise(function (resolve) {
+        setTimeout(resolve, 200);
+      });
+    }
+  }
+  return getResourceMeta(token, SYNC_VAULT_PATH, fetchFn);
+}
+
+async function applyRemoteVaultText(remoteText, remoteMeta, passphrase, fetchFn) {
+  const trimmed = String(remoteText || '').trim();
+  if (!trimmed) throw new VaultError('Облачный сейф пуст или повреждён', 'VAULT_CORRUPT');
+  const parsed = parseJsonObject(trimmed);
+  if (!parsed || parsed.format !== VAULT_FORMAT) {
+    throw new VaultError('Облачный файл не похож на cardminder-vault-v1', 'VAULT_FORMAT');
+  }
+  const env = parseVault(trimmed);
+  const oldKey = vaultKey;
+  const oldSalt = vaultSalt;
+  const oldIterations = vaultIterations;
+  let newKey = oldKey;
+  let newRawKey = vaultRawKey;
+  let keyChanged = false;
+  let plaintext = null;
+  try {
+    plaintext = await decryptWithKey(env, oldKey);
+  } catch (err) {
+    if (!passphrase) {
+      const need = new VaultError(
+        'Облачный сейф зашифрован другой солью — введите парольную фразу для расшифровки',
+        'PASSPHRASE_REQUIRED',
+      );
+      throw need;
+    }
+    newRawKey = await deriveVaultKeyRaw(passphrase, env.kdf.salt, env.kdf.iterations);
+    newKey = await importVaultKey(newRawKey);
+    plaintext = await decryptWithKey(env, newKey);
+    keyChanged =
+      env.kdf.salt !== oldSalt || Number(env.kdf.iterations) !== Number(oldIterations);
+  }
+  const oldTokenPlain = await decryptLocalTokenWithKey(oldKey);
+  const mode = await writeRawAsync(trimmed);
+  cleanupPlaintextArtifacts(mode);
+  if (keyChanged) {
+    try {
+      await disableDeviceKey();
+    } catch (err) {
+      /* noop */
+    }
+    await reencryptLocalToken(oldTokenPlain, newKey, env.kdf.salt, env.kdf.iterations);
+  }
+  unlocked = true;
+  vaultKey = newKey;
+  vaultRawKey = newRawKey;
+  vaultSalt = env.kdf.salt;
+  vaultIterations = env.kdf.iterations;
+  vaultCreatedAt = env.meta && env.meta.created_at ? env.meta.created_at : vaultCreatedAt;
+  mem = parseKv(plaintext);
+  loadPromise = Promise.resolve(mem);
+  writeChain = Promise.resolve();
+  const localHash = await sha256Hex(trimmed);
+  const now = new Date().toISOString();
+  saveSyncMetaStore({
+    path: SYNC_VAULT_PATH,
+    last_remote_md5: remoteMeta && remoteMeta.md5 ? remoteMeta.md5 : null,
+    last_revision: remoteMeta && remoteMeta.revision != null ? remoteMeta.revision : null,
+    last_remote_modified: remoteMeta && remoteMeta.modified ? remoteMeta.modified : null,
+    last_local_hash: localHash,
+    last_synced_at: now,
+  });
+  return { keyChanged, localHash };
+}
+
+async function syncStatus() {
+  let hasToken = false;
+  try {
+    hasToken = Boolean(await getYandexToken());
+  } catch (err) {
+    hasToken = false;
+  }
+  const meta = getSyncMetaStore();
+  return {
+    hasToken,
+    path: SYNC_VAULT_PATH,
+    backupsKeep: SYNC_BACKUP_KEEP,
+    meta,
+  };
+}
+
+async function syncSetToken(rawInput) {
+  const input = typeof rawInput === 'string' ? { token: rawInput } : rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const token = String(input.token || '').trim();
+  if (!token) throw new SyncError('Введите OAuth-токен Яндекс Диска', 'NO_TOKEN');
+  if (input.validate !== false) {
+    await checkYandexToken(token, getFetchFn(input));
+  }
+  return setYandexTokenEncrypted(token);
+}
+
+async function syncClearToken() {
+  const result = await setYandexTokenEncrypted('');
+  return result;
+}
+
+async function syncNow(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const token = await getYandexToken();
+  if (!token) throw new SyncError('Подключите Яндекс Диск (введите токен)', 'NO_TOKEN');
+  const fetchFn = getFetchFn(input);
+  await writeChain;
+  const localText = String((await readRawAsync()) || '').trim();
+  if (!localText || localText === '{}') throw new VaultError('Локальный сейф не создан', 'VAULT_NOT_CREATED');
+  const localHash = await sha256Hex(localText);
+  const meta = getSyncMetaStore();
+  const passphrase = input.passphrase ? String(input.passphrase) : '';
+  let conflictChoice = input.conflictChoice ? String(input.conflictChoice) : '';
+  if (conflictChoice === 'local') conflictChoice = 'upload';
+  if (conflictChoice === 'remote') conflictChoice = 'download';
+  const remoteMeta = await getResourceMeta(token, SYNC_VAULT_PATH, fetchFn);
+
+  if (!remoteMeta) {
+    await uploadResource(token, SYNC_VAULT_PATH, localText, fetchFn);
+    const after = await waitForRemoteMeta(token, fetchFn, null).catch(() => null);
+    const now = new Date().toISOString();
+    saveSyncMetaStore({
+      path: SYNC_VAULT_PATH,
+      last_remote_md5: after && after.md5 ? after.md5 : null,
+      last_revision: after && after.revision != null ? after.revision : null,
+      last_remote_modified: after && after.modified ? after.modified : null,
+      last_local_hash: localHash,
+      last_synced_at: now,
+    });
+    return {
+      ok: true,
+      status: 'uploaded',
+      created: true,
+      backup: null,
+      last_synced_at: now,
+    };
+  }
+
+  const remoteChanged = !meta.last_remote_md5 || meta.last_remote_md5 !== remoteMeta.md5;
+  const localChanged = !meta.last_local_hash || meta.last_local_hash !== localHash;
+  const nowIso = new Date().toISOString();
+
+  if (!remoteChanged && !localChanged) {
+    return {
+      ok: true,
+      status: 'up_to_date',
+      last_synced_at: meta.last_synced_at || nowIso,
+      backup: null,
+    };
+  }
+
+  if (remoteChanged && !localChanged) {
+    const remoteText = await downloadResource(token, SYNC_VAULT_PATH, fetchFn);
+    const applied = await applyRemoteVaultText(remoteText, remoteMeta, passphrase, fetchFn);
+    return {
+      ok: true,
+      status: 'downloaded',
+      key_changed: applied.keyChanged,
+      last_synced_at: new Date().toISOString(),
+    };
+  }
+
+  if (localChanged && !remoteChanged) {
+    const backup = await backupRemoteVault(token, fetchFn, { keep: input.keepBackups });
+    await uploadResource(token, SYNC_VAULT_PATH, localText, fetchFn);
+    const after = await waitForRemoteMeta(token, fetchFn, remoteMeta.md5).catch(() => null);
+    const syncedMeta = {
+      path: SYNC_VAULT_PATH,
+      last_remote_md5: after && after.md5 ? after.md5 : null,
+      last_revision: after && after.revision != null ? after.revision : null,
+      last_remote_modified: after && after.modified ? after.modified : null,
+      last_local_hash: localHash,
+      last_synced_at: nowIso,
+    };
+    if (after && after.md5 && after.md5 === remoteMeta.md5) {
+      // Если облако ещё не успело обновить метаданные, не считаем его текущим.
+      syncedMeta.last_remote_md5 = null;
+    }
+    saveSyncMetaStore(syncedMeta);
+    return {
+      ok: true,
+      status: 'uploaded',
+      created: false,
+      backup,
+      last_synced_at: nowIso,
+    };
+  }
+
+  // Конфликт: изменились и локальные данные, и облако.
+  if (conflictChoice === 'upload') {
+    const backup = await backupRemoteVault(token, fetchFn, { keep: input.keepBackups });
+    await uploadResource(token, SYNC_VAULT_PATH, localText, fetchFn);
+    const after = await waitForRemoteMeta(token, fetchFn, remoteMeta.md5).catch(() => null);
+    const syncedMeta = {
+      path: SYNC_VAULT_PATH,
+      last_remote_md5: after && after.md5 ? after.md5 : null,
+      last_revision: after && after.revision != null ? after.revision : null,
+      last_remote_modified: after && after.modified ? after.modified : null,
+      last_local_hash: localHash,
+      last_synced_at: nowIso,
+    };
+    if (after && after.md5 && after.md5 === remoteMeta.md5) syncedMeta.last_remote_md5 = null;
+    saveSyncMetaStore(syncedMeta);
+    return {
+      ok: true,
+      status: 'conflict_resolved_upload',
+      backup,
+      last_synced_at: nowIso,
+    };
+  }
+  if (conflictChoice === 'download') {
+    const remoteText = await downloadResource(token, SYNC_VAULT_PATH, fetchFn);
+    const applied = await applyRemoteVaultText(remoteText, remoteMeta, passphrase, fetchFn);
+    return {
+      ok: true,
+      status: 'conflict_resolved_download',
+      key_changed: applied.keyChanged,
+      last_synced_at: new Date().toISOString(),
+    };
+  }
+  return {
+    ok: true,
+    status: 'conflict',
+    local_changed: true,
+    remote_changed: true,
+    remote: {
+      md5: remoteMeta.md5 || null,
+      revision: remoteMeta.revision != null ? remoteMeta.revision : null,
+      modified: remoteMeta.modified || null,
+      size: remoteMeta.size != null ? remoteMeta.size : null,
+    },
+    local_hash: localHash,
+    last_synced_at: meta.last_synced_at || null,
+  };
+}
+
+async function syncListBackups(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const token = await getYandexToken();
+  if (!token) throw new SyncError('Подключите Яндекс Диск', 'NO_TOKEN');
+  return listRemoteBackups(token, getFetchFn(input));
+}
+
+export const sync = {
+  path: SYNC_VAULT_PATH,
+  backupsKeep: SYNC_BACKUP_KEEP,
+  status: syncStatus,
+  setToken: syncSetToken,
+  clearToken: syncClearToken,
+  now: syncNow,
+  listBackups: syncListBackups,
+};
 
 export const vault = {
   format: VAULT_FORMAT,

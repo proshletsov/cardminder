@@ -4,7 +4,7 @@
 import { OWNER_ID } from '../tgcloud/lib/config.js';
 import { buildState } from '../tgcloud/lib/cards.js';
 import { formatMoney } from '../tgcloud/lib/format.js';
-import { EndpointError, vault } from './local-sdk.js';
+import { EndpointError, vault, sync } from './local-sdk.js';
 import { exportBackupFile, exportIcsFile } from './exports.js';
 
 import getState from '../tgcloud/endpoints/getState.js';
@@ -15,6 +15,7 @@ import quickEdit from '../tgcloud/endpoints/quickEdit.js';
 import reconcileSplit from '../tgcloud/endpoints/reconcileSplit.js';
 import deleteCard from '../tgcloud/endpoints/deleteCard.js';
 import saveSettings from '../tgcloud/endpoints/saveSettings.js';
+import saveOwners from '../tgcloud/endpoints/saveOwners.js';
 import exportData from '../tgcloud/endpoints/exportData.js';
 import importData from '../tgcloud/endpoints/importData.js';
 import testNotify from '../tgcloud/endpoints/testNotify.js';
@@ -30,6 +31,7 @@ const handlers = {
   reconcileSplit,
   deleteCard,
   saveSettings,
+  saveOwners,
   exportData,
   importData,
   testNotify,
@@ -95,10 +97,11 @@ async function buildNotificationSchedule(horizonDays = 90) {
 }
 
 const backend = {
-  version: '2.1',
+  version: '2.2',
   invoke,
   buildNotificationSchedule,
   vault,
+  sync,
 };
 
 if (typeof window !== 'undefined') window.CardMinderBackend = backend;

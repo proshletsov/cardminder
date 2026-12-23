@@ -8,6 +8,7 @@
 
 import { kv } from 'sdk';
 import { DEFAULT_SETTINGS, SEED_CARDS } from './seed.js';
+import { DEFAULT_OWNERS, normalizeOwners } from './owners.js';
 
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
 
@@ -19,6 +20,7 @@ export const KEYS = {
   history_prefix: 'cardminder:history:',
   savings_history: 'cardminder:savings_history',
   notification_log: 'cardminder:notification_log',
+  owners: 'cardminder:owners',
 };
 
 function clone(value) {
@@ -103,10 +105,22 @@ export async function ensureSeeded() {
     else savingsHistory = Array.isArray(res.value) ? res.value : [];
   }
 
+  const ownersRaw = await kv.get(KEYS.owners);
+  let owners = normalizeOwners(ownersRaw);
+  if (!owners) {
+    const res = await kv.compareAndSwap(
+      KEYS.owners,
+      ownersRaw === undefined ? null : ownersRaw,
+      DEFAULT_OWNERS,
+    );
+    owners = normalizeOwners(res.ok ? DEFAULT_OWNERS : res.value) || DEFAULT_OWNERS;
+  }
+
   return {
     cards: normalizedCards,
     settings: { ...DEFAULT_SETTINGS, ...settings },
     savings_history: clone(savingsHistory),
+    owners: clone(owners),
   };
 }
 
@@ -152,6 +166,25 @@ export async function mutateSettings(mutator) {
 
 export async function saveSettings(settings) {
   return mutateSettings(() => ({ next: clone(settings), result: settings }));
+}
+
+export async function getOwners() {
+  const { owners } = await ensureSeeded();
+  return owners;
+}
+
+export async function mutateOwners(mutator) {
+  await ensureSeeded();
+  return mutateKey(KEYS.owners, (current) => {
+    const base = normalizeOwners(current) || DEFAULT_OWNERS;
+    return mutator(clone(base));
+  });
+}
+
+export async function saveOwners(owners) {
+  const normalized = normalizeOwners(owners);
+  if (!normalized) throw new Error('Некорректный список владельцев');
+  return mutateOwners(() => ({ next: clone(normalized), result: normalized }));
 }
 
 /* ---------------- История платежей по месяцам ---------------- */
@@ -216,6 +249,7 @@ async function ensureHistoryIndex() {
   return mutateKey(KEYS.history_index, (current) => {
     const idx = normalizeMonthIndex(current);
     if (Array.isArray(current)) return { result: idx };
+    if (!idx.length) return { result: [] };
     return { next: idx, result: idx };
   });
 }

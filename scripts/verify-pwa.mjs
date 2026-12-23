@@ -55,7 +55,9 @@ const PUBLIC_FILES = [
   'scripts/build-apk.sh',
   'scripts/test-device-unlock.mjs',
   'scripts/test-offline.mjs',
+  'scripts/test-owners.mjs',
   'scripts/test-pwa.mjs',
+  'scripts/test-sync.mjs',
   'scripts/test-vault.mjs',
   'scripts/verify-pwa.mjs',
   'standalone/device-unlock.js',
@@ -64,6 +66,7 @@ const PUBLIC_FILES = [
   'standalone/local-seed.js',
   'standalone/local-sdk.js',
   'standalone/vault-crypto.js',
+  'standalone/yandex-sync.js',
   'standalone/exports.js',
   'tgcloud/lib/access.js',
   'tgcloud/lib/cards.js',
@@ -71,6 +74,7 @@ const PUBLIC_FILES = [
   'tgcloud/lib/format.js',
   'tgcloud/lib/ics.js',
   'tgcloud/lib/notify.js',
+  'tgcloud/lib/owners.js',
   'tgcloud/lib/store.js',
   'tgcloud/endpoints/addSpending.js',
   'tgcloud/endpoints/deleteCard.js',
@@ -82,6 +86,7 @@ const PUBLIC_FILES = [
   'tgcloud/endpoints/quickEdit.js',
   'tgcloud/endpoints/reconcileSplit.js',
   'tgcloud/endpoints/saveCard.js',
+  'tgcloud/endpoints/saveOwners.js',
   'tgcloud/endpoints/saveSettings.js',
   'tgcloud/endpoints/testNotify.js',
   'tgcloud/endpoints/undoPayment.js',
@@ -152,7 +157,7 @@ check('SW-шаблон и PWA-регистрация', () => {
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'verify:pwa', 'check:pwa', 'test:offline']) {
+  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'verify:pwa', 'check:pwa', 'test:offline']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');
@@ -172,6 +177,18 @@ check('Скрипты сборки и публичные тесты', () => {
     'Восстановить забытую парольную фразу невозможно',
     'Пароли iCloud',
     'Google Пароли',
+    'ownersList',
+    'openOwnersEditorModal',
+    'confirmOwnerReassign',
+    'saveOwners',
+    'YANDEX_OAUTH_CLIENT_ID_DEFAULT',
+    'fc908c9a6cb54b8bb14514c71d6025a4',
+    'response_type=token',
+    'yandex-oauth',
+    'yandex-sync-now',
+    'openSyncConflictModal',
+    'sync-passphrase-submit',
+    'navigator.share',
   ]) {
     assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);
   }
@@ -185,6 +202,10 @@ check('Скрипты сборки и публичные тесты', () => {
   const device = read('standalone/device-unlock.js');
   assert(device.includes('webauthn-prf') && device.includes('indexeddb-key') && device.includes('android-keystore'), 'device-unlock: нет методов разблокировки');
   assert(device.includes('vaultKeySave') && device.includes('vaultKeyLoad'), 'device-unlock: нет Android-моста');
+  const yandex = read('standalone/yandex-sync.js');
+  assert(yandex.includes('cloud-api.yandex.net') && yandex.includes('app:/vault.enc'), 'yandex-sync: нет API/пути сейфа');
+  assert(yandex.includes('app:/backups') && yandex.includes('backupRemoteVault'), 'yandex-sync: нет бэкапов/ротации');
+  assert(localSdk.includes('yandex-sync.js') && localSdk.includes('syncNow'), 'local-sdk: нет синхронизации Яндекс Диска');
   const mainActivity = read('android/java/com/cardminder/app/MainActivity.java');
   assert(mainActivity.includes('https://appassets.androidplatform.net'), 'MainActivity: нет secure origin для WebView');
   assert(mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'), 'MainActivity: нет раздачи assets по HTTPS-origin');
@@ -192,7 +213,7 @@ check('Скрипты сборки и публичные тесты', () => {
   for (const m of ['vaultKeySave', 'vaultKeyLoad', 'vaultKeyAvailable', 'vaultKeyClear', 'AndroidKeyStore']) {
     assert(webBridge.includes(m), `WebBridge: нет ${m}`);
   }
-  return 'build:pwa, test:pwa, test:vault, test:device, verify:pwa, check:pwa, test:offline; UI, крипто и platform-хуки на месте';
+  return 'build:pwa, test:pwa, test:vault, test:device, test:owners, test:sync, verify:pwa, check:pwa, test:offline; UI, крипто, owners, sync и platform-хуки на месте';
 });
 
 check('GitHub Actions: деплой только dist-pwa', () => {

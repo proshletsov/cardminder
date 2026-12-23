@@ -4,7 +4,6 @@
 import { api, InputFile, EndpointError } from 'sdk';
 import {
   OWNER_ID,
-  OWNER_LABELS,
   CARD_TYPE_LABELS,
   MINI_APP_URL,
 } from './config.js';
@@ -44,7 +43,10 @@ import {
   mutateSavingsHistory,
   saveSavingsHistory,
   getNotificationLog,
+  getOwners,
+  saveOwners,
 } from './store.js';
+import { DEFAULT_OWNERS, normalizeOwners, ownersToMap } from './owners.js';
 
 export const CARD_TYPES = [
   'fixed_cycle',
@@ -54,7 +56,21 @@ export const CARD_TYPES = [
   'kubyshka',
   'installment_schedule',
 ];
-export const OWNER_KEYS = ['me', 'wife', 'father'];
+export const OWNER_KEYS = DEFAULT_OWNERS.map((o) => o.key);
+
+let currentOwners = DEFAULT_OWNERS.slice();
+let currentOwnerLabels = ownersToMap(currentOwners);
+
+async function loadOwners() {
+  const owners = await getOwners();
+  currentOwners = Array.isArray(owners) && owners.length ? owners : DEFAULT_OWNERS.slice();
+  currentOwnerLabels = ownersToMap(currentOwners);
+  return currentOwners;
+}
+
+function defaultOwnerKey() {
+  return currentOwners[0] ? currentOwners[0].key : 'me';
+}
 
 function bad(description, code) {
   return new EndpointError(description, { code });
@@ -220,7 +236,9 @@ export async function syncFixedCycleStatements(today = mskDateString()) {
 
 function normalizeOwner(value) {
   const owner = String(value ?? '').trim();
-  if (!OWNER_KEYS.includes(owner)) throw bad('Неизвестный владелец карты', 'INVALID_OWNER');
+  if (!Object.prototype.hasOwnProperty.call(currentOwnerLabels, owner)) {
+    throw bad('Неизвестный владелец карты', 'INVALID_OWNER');
+  }
   return owner;
 }
 
@@ -417,7 +435,7 @@ export function enrichCard(card, today) {
     actual_due_date: actualDue,
     status_text: statusText,
     type_label: CARD_TYPE_LABELS[card.type] || card.type,
-    owner_label: OWNER_LABELS[card.owner] || card.owner,
+    owner_label: currentOwnerLabels[card.owner] || card.owner,
     next_items: nextItems,
     actual_due_date_label: actualDue ? formatDateRu(actualDue) : null,
     schedule_total: scheduleTotal,
@@ -450,8 +468,14 @@ export function sortCardsForUi(cards) {
 }
 
 export function computeTotals(cards) {
-  const byOwner = { me: 0, wife: 0, father: 0 };
-  const counts = { me: 0, wife: 0, father: 0 };
+  const byOwner = {};
+  const counts = {};
+  for (const owner of currentOwners) {
+    if (owner && owner.key) {
+      byOwner[owner.key] = 0;
+      counts[owner.key] = 0;
+    }
+  }
   let total = 0;
   for (const card of cards) {
     const debt = round2(card.debt);
@@ -512,7 +536,7 @@ export function buildPaymentCalendar(cards, today, monthsCount = 4) {
     const bucket = {
       month,
       total: 0,
-      by_owner: { me: 0, wife: 0, father: 0 },
+      by_owner: Object.fromEntries(currentOwners.map((o) => [o.key, 0])),
       items: [],
     };
     months.push(bucket);
@@ -536,9 +560,8 @@ export function buildPaymentCalendar(cards, today, monthsCount = 4) {
       amount: amt,
     });
     bucket.total = round2(bucket.total + amt);
-    if (bucket.by_owner[card.owner] !== undefined) {
-      bucket.by_owner[card.owner] = round2(bucket.by_owner[card.owner] + amt);
-    }
+    if (bucket.by_owner[card.owner] === undefined) bucket.by_owner[card.owner] = 0;
+    bucket.by_owner[card.owner] = round2(bucket.by_owner[card.owner] + amt);
   };
 
   for (const card of cards) {
@@ -804,6 +827,7 @@ export function buildNotificationTimeline(cards, today, horizonDays = 90, settin
 /* ---------------- Состояние для Mini App ---------------- */
 
 export async function buildState() {
+  const owners = await loadOwners();
   const today = mskDateString();
   const synced = await syncFixedCycleStatements(today);
   const { settings, savings_history: savingsHistory } = await ensureSeeded();
@@ -838,7 +862,7 @@ export async function buildState() {
     notification_log: notificationLog,
     totals,
     savings,
-    owners: OWNER_LABELS,
+    owners: owners,
     card_types: CARD_TYPE_LABELS,
     mini_app_url: MINI_APP_URL,
     owner_id: OWNER_ID,
@@ -884,6 +908,7 @@ export async function recordSavingsMonth(state) {
 /* ---------------- Создание / редактирование ---------------- */
 
 export async function saveCard(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const today = mskDateString();
   const inputId =
@@ -903,7 +928,7 @@ export async function saveCard(rawInput) {
 
     const owner = hasOwn(input, 'owner')
       ? normalizeOwner(input.owner)
-      : existing?.owner ?? 'me';
+      : existing?.owner ?? defaultOwnerKey();
 
     let debt = existing ? round2(existing.debt) : 0;
     if (hasOwn(input, 'debt')) {
@@ -1234,6 +1259,7 @@ export async function saveCard(rawInput) {
 }
 
 export async function deleteCard(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -1277,6 +1303,7 @@ function subtractFromDated(items, amount, targetDate) {
 }
 
 export async function payCard(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -1418,6 +1445,7 @@ export async function payCard(rawInput) {
 
 /** Быстрое действие «+ трата / увеличить долг» с карточки. */
 export async function addSpending(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -1500,6 +1528,7 @@ export async function addSpending(rawInput) {
 
 /** Быстрое редактирование долга и/или даты без полной формы. */
 export async function quickEditCard(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -1582,6 +1611,7 @@ export async function quickEditCard(rawInput) {
 
 /** Сплит: распределить разницу по будущим платежам или выделить «вне графика». */
 export async function reconcileSplit(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -1647,6 +1677,7 @@ export async function reconcileSplit(rawInput) {
 }
 
 export async function undoPayment(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const wantId = input.history_id ? String(input.history_id) : null;
   const history = await getAllHistory();
@@ -1672,6 +1703,7 @@ export async function undoPayment(rawInput) {
 /* ---------------- Настройки / бэкап ---------------- */
 
 export async function updateSettings(rawInput) {
+  await loadOwners();
   const input = asRecord(rawInput);
   const saved = await mutateSettings((current) => {
     const next = { ...current };
@@ -1713,7 +1745,42 @@ export async function updateSettings(rawInput) {
   return { settings: saved, savings_history_entry: savingsHistoryEntry };
 }
 
+export async function updateOwners(rawInput) {
+  const input = asRecord(rawInput);
+  const current = await loadOwners();
+  const nextOwners = normalizeOwners(input.owners);
+  if (!nextOwners) {
+    throw bad('Проверьте список владельцев: имена не пустые (до 40 символов), ключи уникальны', 'INVALID_OWNERS');
+  }
+  const nextKeys = new Set(nextOwners.map((o) => o.key));
+  const removed = current.filter((o) => !nextKeys.has(o.key)).map((o) => o.key);
+  let targetKey = String(input.reassignTo ?? '').trim();
+  if (!targetKey || !nextKeys.has(targetKey)) targetKey = nextOwners[0].key;
+
+  const { cards } = await ensureSeeded();
+  let reassigned = 0;
+  if (cards.some((c) => c && !nextKeys.has(c.owner))) {
+    const res = await mutateCards((list) => {
+      let count = 0;
+      const nextCards = list.map((c) => {
+        if (c && !nextKeys.has(c.owner)) {
+          count++;
+          return { ...c, owner: targetKey, updated_at: new Date().toISOString() };
+        }
+        return c;
+      });
+      return { nextCards, result: { reassigned: count } };
+    });
+    reassigned = res && typeof res.reassigned === 'number' ? res.reassigned : 0;
+  }
+  await saveOwners(nextOwners);
+  currentOwners = nextOwners;
+  currentOwnerLabels = ownersToMap(nextOwners);
+  return { owners: nextOwners, reassigned, reassigned_to: targetKey, removed };
+}
+
 export async function buildBackup() {
+  const owners = await loadOwners();
   const { cards, settings, savings_history: savingsHistory } = await ensureSeeded();
   const history = await getAllHistory();
   return {
@@ -1722,6 +1789,7 @@ export async function buildBackup() {
     exported_at: new Date().toISOString(),
     cards,
     settings,
+    owners,
     history,
     savings_history: savingsHistory,
   };
@@ -1809,6 +1877,12 @@ export async function restoreBackup(rawInput) {
     throw bad('В бэкапе нет массива cards', 'INVALID_BACKUP');
   }
 
+  const existingOwners = await loadOwners();
+  const explicitOwners = normalizeOwners(data.owners);
+  const incomingOwners = explicitOwners || existingOwners;
+  const incomingOwnerKeys = new Set(incomingOwners.map((o) => o.key));
+  const fallbackOwner = incomingOwners[0].key;
+
   const seen = new Set();
   const cards = data.cards.map((raw, idx) => {
     const c = asRecord(raw);
@@ -1818,7 +1892,15 @@ export async function restoreBackup(rawInput) {
     }
     if (seen.has(id)) throw bad(`Повторяющийся id карты ${id}`, 'INVALID_BACKUP');
     seen.add(id);
-    const owner = normalizeOwner(c.owner);
+    const rawOwner = String(c.owner ?? '').trim();
+    let owner;
+    if (incomingOwnerKeys.has(rawOwner)) {
+      owner = rawOwner;
+    } else if (explicitOwners) {
+      owner = fallbackOwner;
+    } else {
+      throw bad('Неизвестный владелец карты в бэкапе', 'INVALID_OWNER');
+    }
     const type = String(c.type ?? '');
     if (!CARD_TYPES.includes(type)) {
       throw bad(`cards[${idx}].type неизвестен`, 'INVALID_BACKUP');
@@ -1872,9 +1954,11 @@ export async function restoreBackup(rawInput) {
     settings: await getSettings(),
     savingsHistory: await getSavingsHistory(),
     history: await getAllHistory(),
+    owners: await getOwners(),
   };
 
   try {
+    await saveOwners(incomingOwners);
     await saveCards(cards);
     await saveSettings(settings);
     await replaceHistory(history);
@@ -1882,6 +1966,7 @@ export async function restoreBackup(rawInput) {
   } catch (err) {
     console.error('restoreBackup failed, rolling back', err);
     try {
+      await saveOwners(snapshot.owners);
       await saveCards(snapshot.cards);
       await saveSettings(snapshot.settings);
       await replaceHistory(snapshot.history);
@@ -1892,12 +1977,15 @@ export async function restoreBackup(rawInput) {
     throw bad('Не удалось импортировать бэкап — данные возвращены как были', 'RESTORE_FAILED');
   }
 
+  currentOwners = incomingOwners;
+  currentOwnerLabels = ownersToMap(incomingOwners);
   return {
     restored: true,
     cards: cards.length,
     history: history.length,
     savings_history: savingsHistory.length,
     settings,
+    owners: incomingOwners,
   };
 }
 
