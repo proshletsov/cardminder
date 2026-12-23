@@ -52,6 +52,7 @@ function response(status, payload) {
 function makeMockYandex(goodToken) {
   const files = new Map();
   const dirs = new Set();
+  const downloadRequests = [];
   let revision = 0;
   const nowIso = () => new Date(Date.now() + revision).toISOString();
 
@@ -83,6 +84,10 @@ function makeMockYandex(goodToken) {
       const filePath = decodeURIComponent(u.pathname.slice(1));
       const f = files.get(filePath);
       if (!f) return response(404, { message: 'not found' });
+      downloadRequests.push({ headers: options.headers || {}, credentials: options.credentials });
+      if (!options.headers || options.headers.Authorization !== 'OAuth ' + goodToken) {
+        return response(401, { message: 'unauthorized download' });
+      }
       return response(200, f.text);
     }
     if (u.origin !== 'https://cloud-api.yandex.net' || !u.pathname.startsWith('/v1/disk')) {
@@ -185,6 +190,7 @@ function makeMockYandex(goodToken) {
     fetch: fetchFn,
     files,
     dirs,
+    downloadRequests,
     putFile,
     getFile: (p) => files.get(p),
     setRemoteVault: (text) => putFile('app:/vault.enc', text),
@@ -322,6 +328,16 @@ async function main() {
   eq(stateB.cards.length, 1, 'B: принята 1 облачная карта');
   eq(stateB.cards[0].name, 'Карта A', 'B: карта из облака');
   eq((await B.sync.status()).hasToken, true, 'B: токен остался расшифровываемым после смены ключа');
+  ok(
+    yandex.downloadRequests.length >= 1 &&
+      yandex.downloadRequests.every(
+        (req) =>
+          req.headers &&
+          req.headers.Authorization === 'OAuth ' + TOKEN &&
+          req.credentials === 'omit',
+      ),
+    'download: ссылка скачивается с Authorization OAuth и credentials:omit',
+  );
   res = await B.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'up_to_date', 'B: после скачивания up_to_date');
 

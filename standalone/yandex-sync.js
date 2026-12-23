@@ -110,7 +110,11 @@ export async function downloadResource(token, path, fetchFn) {
   if (!info || !info.href) throw new SyncError('Яндекс Диск не вернул ссылку на скачивание', 'API');
   let res;
   try {
-    res = await f(info.href, { method: info.method || 'GET' });
+    res = await f(info.href, {
+      method: info.method || 'GET',
+      headers: authHeaders(token),
+      credentials: 'omit',
+    });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском при скачивании', 'NETWORK');
   }
@@ -132,8 +136,8 @@ export async function uploadResource(token, path, content, fetchFn) {
   try {
     res = await f(info.href, {
       method: info.method || 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream' },
       body: content,
+      credentials: 'omit',
     });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском при загрузке', 'NETWORK');
