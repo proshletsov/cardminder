@@ -72,7 +72,8 @@ try {
   ok(html.includes('name="apple-mobile-web-app-status-bar-style"'), 'нет iOS status bar meta');
   ok(html.includes('src="./backend.bundle.js"'), 'не подключён offline-бэкенд');
   ok(html.includes('src="./pwa-register.js"'), 'не подключена регистрация SW');
-  ok(html.includes('src="./app.js"') && html.includes('href="./style.css"'), 'скрипт/стиль не относительные');
+  ok(html.includes('src="./app.js"') && html.includes('href="./style.css?v='), 'скрипт/стиль не относительные или style.css без версии');
+  ok(html.includes('href="./style.css?v=test-build-a"'), 'style.css без версии сборки в query');
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
   ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');

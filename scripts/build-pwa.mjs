@@ -58,7 +58,11 @@ function transformIndexHtml(html) {
   }
 
   // Все локальные ссылки/скрипты — явно относительные ./ для подпапки Pages.
-  out = out.replace(/href="style\.css"/g, 'href="./style.css"');
+  // style.css версионируется, чтобы iOS/Safari не отдавал старый кэш после обновления.
+  out = out.replace(
+    /href="style\.css"/g,
+    'href="./style.css?v=' + encodeURIComponent(version) + '"',
+  );
   out = out.replace(/src="standalone-config\.js"/g, 'src="./standalone-config.js"');
   out = out.replace(/src="app\.js"/g, 'src="./app.js"');
 
