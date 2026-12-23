@@ -1,0 +1,1931 @@
+// Бизнес-логика CardMinder: 6 типов правил, расчёт дедлайнов, погашения,
+// итоги по долгам и доходности, экспорт/импорт.
+
+import { api, InputFile, EndpointError } from 'sdk';
+import {
+  OWNER_ID,
+  OWNER_LABELS,
+  CARD_TYPE_LABELS,
+  MINI_APP_URL,
+} from './config.js';
+import {
+  mskDateString,
+  isValidDateOnly,
+  daysBetween,
+  addDays,
+  computeFixedNextDue,
+  nextFixedDueAfter,
+  computeNextEndOfMonthDue,
+  nextEndOfMonthDueAfter,
+  actualBankDeadline,
+  dayOfMonth,
+  monthLength,
+  isMonthlyReportDay,
+  formatDateRu,
+  parseDateOnly,
+  dateOnly,
+  addMonthsParts,
+  daysInMonth,
+} from './dates.js';
+import { round2, escapeHtml, formatMoney, utf8Encode } from './format.js';
+import {
+  ensureSeeded,
+  saveCards,
+  mutateCards,
+  getSettings,
+  mutateSettings,
+  saveSettings,
+  replaceHistory,
+  appendHistory,
+  getRecentHistory,
+  getAllHistory,
+  removeHistoryEntry,
+  getSavingsHistory,
+  mutateSavingsHistory,
+  saveSavingsHistory,
+  getNotificationLog,
+} from './store.js';
+
+export const CARD_TYPES = [
+  'fixed_cycle',
+  'end_of_month_offset',
+  'floating_grace',
+  'tranche_grace',
+  'kubyshka',
+  'installment_schedule',
+];
+export const OWNER_KEYS = ['me', 'wife', 'father'];
+
+function bad(description, code) {
+  return new EndpointError(description, { code });
+}
+
+function cloneValue(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function asRecord(input) {
+  return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+}
+
+function parseAmount(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(String(value).replace(/\s+/g, '').replace(',', '.'));
+  if (!Number.isFinite(n) || n < 0) return null;
+  return round2(n);
+}
+
+function parseOptionalAmount(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = parseAmount(value);
+  if (n === null || n <= 0) return null;
+  return n;
+}
+
+function parseIntInRange(value, min, max) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) return null;
+  return n;
+}
+
+function normalizeReminderDays(value) {
+  if (value === null || value === undefined || value === '') return null;
+  let raw = value;
+  if (typeof raw === 'string') raw = raw.split(/[,\s]+/).filter(Boolean);
+  if (!Array.isArray(raw)) return null;
+  const nums = raw
+    .map((v) => Number(String(v).trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 60);
+  const unique = [...new Set(nums)].sort((a, b) => b - a);
+  return unique.length ? unique : null;
+}
+
+function clampMonthDay(year, month, day) {
+  return Math.min(Math.max(1, Number(day) || 1), daysInMonth(year, month));
+}
+
+function statementDateInMonth(year, month, statementDay) {
+  return dateOnly(year, month, clampMonthDay(year, month, statementDay));
+}
+
+function previousFixedStatementDate(statementDay, today) {
+  const p = parseDateOnly(today);
+  if (!p) return null;
+  let y = p.y;
+  let m = p.m;
+  let cand = statementDateInMonth(y, m, statementDay);
+  if (cand >= today) {
+    const prev = addMonthsParts(y, m, -1);
+    y = prev.y;
+    m = prev.m;
+    cand = statementDateInMonth(y, m, statementDay);
+  }
+  return cand;
+}
+
+function latestFixedStatementDate(statementDay, today) {
+  const p = parseDateOnly(today);
+  if (!p) return null;
+  let y = p.y;
+  let m = p.m;
+  let cand = statementDateInMonth(y, m, statementDay);
+  if (cand > today) {
+    const prev = addMonthsParts(y, m, -1);
+    y = prev.y;
+    m = prev.m;
+    cand = statementDateInMonth(y, m, statementDay);
+  }
+  return cand;
+}
+
+function fixedDueAfterStatement(statementDate, dueDay) {
+  const p = parseDateOnly(statementDate);
+  if (!p) return null;
+  const dueMonth = addMonthsParts(p.y, p.m, 1);
+  return dateOnly(
+    dueMonth.y,
+    dueMonth.m,
+    clampMonthDay(dueMonth.y, dueMonth.m, dueDay),
+  );
+}
+
+function nextTrancheDefaultDate(today) {
+  const p = parseDateOnly(today);
+  if (!p) return today;
+  let cand = statementDateInMonth(p.y, p.m, 25);
+  if (cand < today) {
+    const next = addMonthsParts(p.y, p.m, 1);
+    cand = statementDateInMonth(next.y, next.m, 25);
+  }
+  return cand;
+}
+
+/** Автоматически формирует новую выписку по fixed_cycle в день выписки. */
+export async function syncFixedCycleStatements(today = mskDateString()) {
+  const events = [];
+  const result = await mutateCards((cards) => {
+    let changed = false;
+    const nextCards = cards.map((card) => {
+      if (!card || card.type !== 'fixed_cycle') return card;
+      const next = { ...card };
+      const debt0 = round2(card.debt);
+      const stRaw = Number(card.statement_amount);
+      const curRaw = Number(card.current_amount);
+      let st = Number.isFinite(stRaw) ? round2(stRaw) : debt0;
+      let cur = Number.isFinite(curRaw) ? round2(curRaw) : 0;
+      if (Math.abs(round2(st + cur) - debt0) > 0.005) {
+        st = debt0;
+        cur = 0;
+      }
+      const statementDay = Number(card.statement_day) || 1;
+      const dueDay = Number(card.due_day) || 1;
+      let lastStm = isValidDateOnly(card.last_statement_date)
+        ? card.last_statement_date
+        : previousFixedStatementDate(statementDay, today);
+      const latest = latestFixedStatementDate(statementDay, today);
+      let dueDate = isValidDateOnly(card.next_due_date) ? card.next_due_date : null;
+      if (latest && lastStm && latest > lastStm) {
+        st = round2(st + cur);
+        cur = 0;
+        dueDate = fixedDueAfterStatement(latest, dueDay);
+        lastStm = latest;
+        events.push({
+          card_id: card.id,
+          card_name: card.name,
+          statement_date: latest,
+          statement_amount: st,
+          due_date: dueDate,
+        });
+      }
+      if (!dueDate) dueDate = computeFixedNextDue(statementDay, dueDay, today);
+      next.statement_amount = st;
+      next.current_amount = cur;
+      next.debt = round2(st + cur);
+      next.last_statement_date = lastStm;
+      next.next_due_date = dueDate;
+      if (JSON.stringify(next) !== JSON.stringify(card)) changed = true;
+      return next;
+    });
+    if (!changed) return { result: { cards: nextCards, changed: false, events } };
+    return { nextCards, result: { cards: nextCards, changed: true, events } };
+  });
+  return result;
+}
+
+function normalizeOwner(value) {
+  const owner = String(value ?? '').trim();
+  if (!OWNER_KEYS.includes(owner)) throw bad('Неизвестный владелец карты', 'INVALID_OWNER');
+  return owner;
+}
+
+function sortDated(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter((x) => x && isValidDateOnly(x.date) && round2(x.amount) > 0)
+    .map((x) => ({ date: x.date, amount: round2(x.amount) }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+function normalizeDatedItems(value) {
+  if (!Array.isArray(value)) return [];
+  return sortDated(
+    value.map((row) => {
+      const rec = asRecord(row);
+      const amount = parseAmount(rec.amount);
+      return { date: String(rec.date ?? '').trim(), amount: amount ?? 0 };
+    }),
+  );
+}
+
+function normalizeReminders(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((row) => {
+      const rec = asRecord(row);
+      const day = parseIntInRange(rec.day, 1, 31);
+      if (!day) return null;
+      return { day, amount: parseOptionalAmount(rec.amount) };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.day - b.day);
+}
+
+/* ---------------- Расчёт дедлайнов и статусов ---------------- */
+
+export function effectiveDueDate(card, today) {
+  switch (card.type) {
+    case 'fixed_cycle':
+      if (isValidDateOnly(card.next_due_date)) return card.next_due_date;
+      return computeFixedNextDue(card.statement_day || 1, card.due_day || 1, today);
+    case 'end_of_month_offset':
+      if (isValidDateOnly(card.due_date)) return card.due_date;
+      return computeNextEndOfMonthDue(today, card.offset_days ?? 1);
+    case 'floating_grace':
+      return isValidDateOnly(card.due_date) ? card.due_date : null;
+    case 'tranche_grace': {
+      const list = sortDated(card.tranches);
+      return list.length ? list[0].date : null;
+    }
+    case 'kubyshka':
+      return isValidDateOnly(card.due_date) ? card.due_date : null;
+    case 'installment_schedule': {
+      const list = sortDated(card.schedule);
+      return list.length ? list[0].date : null;
+    }
+    default:
+      return null;
+  }
+}
+
+export function effectiveAmount(card) {
+  const debt = round2(card.debt);
+  if (debt <= 0.005) return 0;
+  if (card.type === 'fixed_cycle') {
+    const st = Number(card.statement_amount);
+    if (Number.isFinite(st)) return round2(Math.max(0, st));
+    return debt;
+  }
+  if (card.type === 'tranche_grace') {
+    const list = sortDated(card.tranches);
+    if (list.length) return round2(list[0].amount);
+  }
+  if (card.type === 'installment_schedule') {
+    const list = sortDated(card.schedule);
+    if (list.length) return round2(list[0].amount);
+  }
+  return debt;
+}
+
+export function urgencyOf(active, daysLeft) {
+  if (!active || daysLeft === null || daysLeft === undefined) return 'gray';
+  if (daysLeft <= 2) return 'red';
+  if (daysLeft <= 6) return 'yellow';
+  return 'green';
+}
+
+/** Дни до дедлайна, в которые cron присылает напоминание о погашении. */
+export function paymentReminderOffsets(card) {
+  const custom = normalizeReminderDays(card.reminder_days);
+  if (custom) return custom;
+  if (card.type === 'kubyshka') return [1, 0];
+  if (card.type === 'installment_schedule') return [2, 1, 0];
+  return [3, 2, 1, 0];
+}
+
+export function enrichCard(card, today) {
+  const debt = round2(card.debt);
+  const due = effectiveDueDate(card, today);
+  const active = debt > 0.005 || (card.type === 'kubyshka' && Boolean(due));
+  const daysLeft = due ? daysBetween(today, due) : null;
+  const amountDue = effectiveAmount(card);
+  const urgency = urgencyOf(active, daysLeft);
+
+  let actualDue = null;
+  if (card.type === 'end_of_month_offset' && due) {
+    actualDue = actualBankDeadline(due);
+  }
+
+  let statusText;
+  if (!active) {
+    if (card.type === 'floating_grace') statusText = 'Ожидает новой траты';
+    else if (card.type === 'kubyshka') statusText = 'Не активна';
+    else statusText = 'Нет долга';
+  } else if (daysLeft === null) {
+    statusText = 'Нет даты';
+  } else if (daysLeft < 0) {
+    statusText = `Просрочено на ${-daysLeft} дн.`;
+  } else if (daysLeft === 0) {
+    statusText = 'Дедлайн сегодня';
+  } else {
+    statusText = `Через ${daysLeft} дн.`;
+  }
+
+  let nextItems = null;
+  if (card.type === 'tranche_grace') nextItems = sortDated(card.tranches);
+  if (card.type === 'installment_schedule') nextItems = sortDated(card.schedule);
+
+  let scheduleTotal = null;
+  let offSchedule = null;
+  let offScheduleStored = 0;
+  let offScheduleNote = '';
+  let offScheduleExplained = false;
+  if (card.type === 'installment_schedule') {
+    scheduleTotal = round2(
+      sortDated(card.schedule).reduce((sum, item) => sum + item.amount, 0),
+    );
+    offSchedule = round2(debt - scheduleTotal);
+    offScheduleStored = round2(card.off_schedule_amount);
+    offScheduleNote = String(card.off_schedule_note || '');
+    offScheduleExplained =
+      offScheduleStored > 0.005 && Math.abs(offScheduleStored - offSchedule) < 0.01;
+  }
+
+  let statementAmount = null;
+  let currentAmount = null;
+  if (card.type === 'fixed_cycle') {
+    statementAmount = Number.isFinite(Number(card.statement_amount))
+      ? round2(card.statement_amount)
+      : debt;
+    currentAmount = Number.isFinite(Number(card.current_amount))
+      ? round2(card.current_amount)
+      : 0;
+  }
+
+  let minPaymentPercent = null;
+  let minPaymentMin = null;
+  let minPaymentAmount = null;
+  if (card.type === 'tranche_grace') {
+    const pctRaw = Number(card.min_payment_percent);
+    minPaymentPercent = Number.isFinite(pctRaw) && pctRaw >= 0 ? pctRaw : 5;
+    minPaymentMin = round2(card.min_payment_min);
+    if (!Number.isFinite(minPaymentMin) || minPaymentMin < 0) minPaymentMin = 0;
+    minPaymentAmount =
+      debt > 0.005
+        ? round2(Math.max((debt * minPaymentPercent) / 100, minPaymentMin))
+        : 0;
+  }
+
+  const creditLimit = round2(card.credit_limit);
+  const creditUtilization =
+    creditLimit > 0 && debt > 0 ? Math.round((debt / creditLimit) * 1000) / 10 : null;
+
+  let limitReminders = card.limit_reminders;
+  if (card.type === 'fixed_cycle') {
+    const statementDay = Number(card.statement_day) || 1;
+    const list = Array.isArray(card.limit_reminders) ? card.limit_reminders.slice() : [];
+    if (!list.some((r) => r && Number(r.day) === statementDay)) {
+      list.push({ day: statementDay, amount: null });
+    }
+    list.sort((a, b) => Number(a.day) - Number(b.day));
+    limitReminders = list;
+  }
+
+  return {
+    ...card,
+    limit_reminders: limitReminders,
+    debt,
+    active,
+    due_date_effective: due,
+    days_left: daysLeft,
+    amount_due: amountDue,
+    urgency,
+    actual_due_date: actualDue,
+    status_text: statusText,
+    type_label: CARD_TYPE_LABELS[card.type] || card.type,
+    owner_label: OWNER_LABELS[card.owner] || card.owner,
+    next_items: nextItems,
+    actual_due_date_label: actualDue ? formatDateRu(actualDue) : null,
+    schedule_total: scheduleTotal,
+    off_schedule: offSchedule,
+    off_schedule_amount: offScheduleStored,
+    off_schedule_note: offScheduleNote,
+    off_schedule_explained: offScheduleExplained,
+    statement_amount: statementAmount,
+    current_amount: currentAmount,
+    min_payment_percent: minPaymentPercent,
+    min_payment_min: minPaymentMin,
+    min_payment_amount: minPaymentAmount,
+    credit_limit: creditLimit,
+    credit_utilization: creditUtilization,
+  };
+}
+
+export function sortCardsForUi(cards) {
+  return cards.slice().sort((a, b) => {
+    const aa = a.active ? 0 : 1;
+    const bb = b.active ? 0 : 1;
+    if (aa !== bb) return aa - bb;
+    const ad = a.due_date_effective;
+    const bd = b.due_date_effective;
+    if (ad && bd && ad !== bd) return ad < bd ? -1 : 1;
+    if (ad && !bd) return -1;
+    if (!ad && bd) return 1;
+    return Number(a.id) - Number(b.id);
+  });
+}
+
+export function computeTotals(cards) {
+  const byOwner = { me: 0, wife: 0, father: 0 };
+  const counts = { me: 0, wife: 0, father: 0 };
+  let total = 0;
+  for (const card of cards) {
+    const debt = round2(card.debt);
+    if (debt > 0.005) {
+      total += debt;
+      if (byOwner[card.owner] === undefined) byOwner[card.owner] = 0;
+      byOwner[card.owner] += debt;
+      counts[card.owner] = (counts[card.owner] || 0) + 1;
+    }
+  }
+  total = round2(total);
+  for (const key of Object.keys(byOwner)) byOwner[key] = round2(byOwner[key]);
+  return { total, by_owner: byOwner, active_counts: counts };
+}
+
+export function computeSavings(totalDebt, settings, today) {
+  const rate = Number(settings?.rate);
+  const safeRate = Number.isFinite(rate) && rate >= 0 ? rate : 0;
+  const rawOverride = settings?.savings_override;
+  const hasOverride =
+    rawOverride !== null &&
+    rawOverride !== undefined &&
+    rawOverride !== '' &&
+    Number.isFinite(Number(rawOverride)) &&
+    Number(rawOverride) >= 0;
+  const amount = round2(hasOverride ? Number(rawOverride) : totalDebt);
+  const dim = monthLength(today);
+  const dom = dayOfMonth(today);
+  const daily = round2((amount * (safeRate / 100)) / 365);
+  const monthly = round2(amount * (safeRate / 100) * (dim / 365));
+  const accumulated = round2(amount * (safeRate / 100) * (dom / 365));
+  return {
+    rate: safeRate,
+    savings_override: hasOverride ? amount : null,
+    amount,
+    days_in_month: dim,
+    day_of_month: dom,
+    daily,
+    monthly,
+    accumulated,
+  };
+}
+
+export function isReportDay(today) {
+  return isMonthlyReportDay(today);
+}
+
+/* ---------------- Календарь платежей по месяцам ---------------- */
+
+export function buildPaymentCalendar(cards, today, monthsCount = 4) {
+  const p = parseDateOnly(today);
+  if (!p) return [];
+  const months = [];
+  const monthMap = new Map();
+  for (let i = 0; i < monthsCount; i++) {
+    const ym = addMonthsParts(p.y, p.m, i);
+    const month = dateOnly(ym.y, ym.m, 1).slice(0, 7);
+    const bucket = {
+      month,
+      total: 0,
+      by_owner: { me: 0, wife: 0, father: 0 },
+      items: [],
+    };
+    months.push(bucket);
+    monthMap.set(month, bucket);
+  }
+  const lastYm = addMonthsParts(p.y, p.m, monthsCount - 1);
+  const horizonEnd = dateOnly(lastYm.y, lastYm.m, daysInMonth(lastYm.y, lastYm.m));
+
+  const addItem = (date, card, amount) => {
+    if (!date || date < today || date > horizonEnd) return;
+    const bucket = monthMap.get(date.slice(0, 7));
+    if (!bucket) return;
+    const amt = round2(amount);
+    if (amt <= 0) return;
+    bucket.items.push({
+      date,
+      card_id: card.id,
+      card_name: card.name,
+      owner: card.owner,
+      owner_label: card.owner_label,
+      amount: amt,
+    });
+    bucket.total = round2(bucket.total + amt);
+    if (bucket.by_owner[card.owner] !== undefined) {
+      bucket.by_owner[card.owner] = round2(bucket.by_owner[card.owner] + amt);
+    }
+  };
+
+  for (const card of cards) {
+    if (!card.active) continue;
+    if (
+      (card.type === 'installment_schedule' || card.type === 'tranche_grace') &&
+      Array.isArray(card.next_items)
+    ) {
+      for (const item of card.next_items) addItem(item.date, card, item.amount);
+    } else if (card.type === 'fixed_cycle') {
+      let due = effectiveDueDate(card, today);
+      let guard = 0;
+      while (due && due <= horizonEnd && guard < 24) {
+        addItem(due, card, card.debt);
+        const next = nextFixedDueAfter(due, card.due_day || 1, due);
+        if (!next || next <= due) break;
+        due = next;
+        guard++;
+      }
+    } else if (card.type === 'end_of_month_offset') {
+      let due = effectiveDueDate(card, today);
+      let guard = 0;
+      while (due && due <= horizonEnd && guard < 24) {
+        addItem(due, card, card.debt);
+        const next = nextEndOfMonthDueAfter(due, card.offset_days ?? 1, due);
+        if (!next || next <= due) break;
+        due = next;
+        guard++;
+      }
+    } else {
+      addItem(effectiveDueDate(card, today), card, card.amount_due);
+    }
+  }
+
+  for (const bucket of months) {
+    bucket.items.sort((a, b) =>
+      a.date !== b.date ? (a.date < b.date ? -1 : 1) : Number(a.card_id) - Number(b.card_id),
+    );
+  }
+  return months;
+}
+
+/* ---------------- Прогноз кассового разрыва на неделю ---------------- */
+
+export function buildCashGapForecast(cards, today, savings, days = 7) {
+  const to = addDays(today, days - 1);
+  const calendar = buildPaymentCalendar(cards, today, 2);
+  const items = [];
+  for (const month of calendar) {
+    for (const item of month.items) {
+      if (item.date >= today && item.date <= to) items.push(item);
+    }
+  }
+  items.sort((a, b) =>
+    a.date !== b.date ? (a.date < b.date ? -1 : 1) : Number(a.card_id) - Number(b.card_id),
+  );
+  const need = round2(items.reduce((sum, item) => sum + item.amount, 0));
+  const income = round2(
+    ((Number(savings.amount) || 0) * ((Number(savings.rate) || 0) / 100) * days) / 365,
+  );
+  const gap = round2(need - income);
+  return {
+    from: today,
+    to,
+    days,
+    need,
+    income,
+    gap,
+    covered: gap <= 0.005,
+    items,
+  };
+}
+
+/* ---------------- Временная шкала уведомлений ---------------- */
+
+const TIMELINE_KIND_ORDER = { payment: 0, limit: 1, min_payment: 2, report: 3 };
+
+function monthlyDates(today, day, horizonEnd, maxMonths = 6) {
+  const p = parseDateOnly(today);
+  if (!p) return [];
+  const list = [];
+  for (let i = 0; i < maxMonths; i++) {
+    const ym = addMonthsParts(p.y, p.m, i);
+    const d = Math.min(Math.max(1, Number(day) || 1), daysInMonth(ym.y, ym.m));
+    const date = dateOnly(ym.y, ym.m, d);
+    if (date > horizonEnd) break;
+    if (date >= today) list.push(date);
+  }
+  return list;
+}
+
+/**
+ * Все уведомления, которые пришлёт cron на ближайшие horizonDays дней
+ * (включая сегодня), в виде отсортированной временной шкалы.
+ */
+export function buildNotificationTimeline(cards, today, horizonDays = 90, settings = {}) {
+  const horizonEnd = addDays(today, horizonDays);
+  const pToday = parseDateOnly(today);
+  if (!pToday || !horizonEnd) return [];
+  const events = [];
+  const rawHour = Number(settings.notification_hour_msk);
+  const notifyHour =
+    Number.isInteger(rawHour) && rawHour >= 0 && rawHour <= 23 ? rawHour : 10;
+  const timeMsk = `${String(notifyHour).padStart(2, '0')}:00`;
+
+  const addEvent = (date, kind, data) => {
+    if (!date || date < today || date > horizonEnd) return;
+    events.push({ date, kind, time_msk: timeMsk, ...data });
+  };
+
+  for (const card of cards) {
+    // 1. Напоминания о погашении.
+    if (card.active) {
+      const offsets = paymentReminderOffsets(card);
+      const dueItems = [];
+      if (
+        (card.type === 'installment_schedule' || card.type === 'tranche_grace') &&
+        Array.isArray(card.next_items) &&
+        card.next_items.length
+      ) {
+        for (const item of card.next_items) {
+          dueItems.push({ date: item.date, amount: round2(item.amount) });
+        }
+      } else if (card.type === 'fixed_cycle') {
+        let due = effectiveDueDate(card, today);
+        let guard = 0;
+        while (due && due <= horizonEnd && guard < 36) {
+          dueItems.push({ date: due, amount: round2(card.debt) });
+          const next = nextFixedDueAfter(due, card.due_day || 1, due);
+          if (!next || next <= due) break;
+          due = next;
+          guard++;
+        }
+      } else if (card.type === 'end_of_month_offset') {
+        let due = effectiveDueDate(card, today);
+        let guard = 0;
+        while (due && due <= horizonEnd && guard < 36) {
+          dueItems.push({ date: due, amount: round2(card.debt) });
+          const next = nextEndOfMonthDueAfter(due, card.offset_days ?? 1, due);
+          if (!next || next <= due) break;
+          due = next;
+          guard++;
+        }
+      } else {
+        const due = effectiveDueDate(card, today);
+        if (due) dueItems.push({ date: due, amount: round2(card.debt) });
+      }
+
+      for (const item of dueItems) {
+        const baseData = {
+          card_id: card.id,
+          card_name: card.name,
+          owner: card.owner,
+          owner_label: card.owner_label,
+          amount: item.amount,
+          due_date: item.date,
+        };
+        if (item.date < today) {
+          // Просроченные обычные карты получают напоминание каждый день.
+          if (card.type !== 'kubyshka') {
+            addEvent(today, 'payment', {
+              ...baseData,
+              tag: `pay:${card.id}:${today}`,
+              title: `Просрочено на ${-daysBetween(today, item.date)} дн.: оплатить сегодня`,
+            });
+          }
+          continue;
+        }
+        for (const offset of offsets) {
+          const notifyDate = addDays(item.date, -offset);
+          let title;
+          if (card.type === 'kubyshka') {
+            title =
+              offset === 0
+                ? 'Кубышка: день возврата'
+                : 'Кубышка: напоминание за 1 день';
+          } else if (offset === 0) {
+            title = 'День платежа';
+          } else {
+            title = `Напоминание за ${offset} дн. до платежа`;
+          }
+          addEvent(notifyDate, 'payment', {
+            ...baseData,
+            tag: `pay:${card.id}:${notifyDate}`,
+            title,
+          });
+        }
+      }
+    }
+
+    // 2. Напоминания об обновлении лимитов / день выписки.
+    if (card.type === 'fixed_cycle' && Array.isArray(card.limit_reminders)) {
+      for (const reminder of card.limit_reminders) {
+        const day = Number(reminder.day);
+        if (!Number.isInteger(day) || day < 1 || day > 31) continue;
+        const isStatement = day === Number(card.statement_day);
+        for (const date of monthlyDates(today, day, horizonEnd)) {
+          addEvent(date, 'limit', {
+            card_id: card.id,
+            card_name: card.name,
+            owner: card.owner,
+            owner_label: card.owner_label,
+            tag: `limit:${card.id}:${date}:${day}`,
+            title: isStatement
+              ? 'День выписки: обновился лимит переводов'
+              : `Напоминание о доп. лимите (${day}-е число)`,
+            amount: reminder.amount != null ? round2(reminder.amount) : null,
+            day,
+          });
+        }
+      }
+    }
+
+    // 3. Минимальный платёж по траншевому грейсу.
+    if (
+      card.type === 'tranche_grace' &&
+      card.active &&
+      card.min_payment_reminder_day
+    ) {
+      for (const date of monthlyDates(today, card.min_payment_reminder_day, horizonEnd)) {
+        addEvent(date, 'min_payment', {
+          card_id: card.id,
+          card_name: card.name,
+          owner: card.owner,
+          owner_label: card.owner_label,
+          tag: `minpay:${card.id}:${date}`,
+          title: `Минимальный платёж (${card.min_payment_percent != null ? card.min_payment_percent : 5}%): ${card.min_payment_amount != null ? formatMoney(card.min_payment_amount) : ''}`,
+          amount: card.min_payment_amount != null ? card.min_payment_amount : null,
+        });
+      }
+    }
+  }
+
+  // 4. Ежемесячный отчёт по доходности за 2 дня до конца месяца.
+  if (settings.report_enabled !== false) {
+    for (let i = 0; i < 24; i++) {
+      const ym = addMonthsParts(pToday.y, pToday.m, i);
+      const dim = daysInMonth(ym.y, ym.m);
+      const reportDay = ym.m === 2 ? dim : dim - 2;
+      const date = dateOnly(ym.y, ym.m, reportDay);
+      if (date > horizonEnd) break;
+      addEvent(date, 'report', {
+        card_id: null,
+        card_name: null,
+        owner: null,
+        owner_label: null,
+        tag: `report:${date}`,
+        title: 'Ежемесячный отчёт по доходности',
+        amount: null,
+      });
+    }
+  }
+
+  events.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    const ko = (TIMELINE_KIND_ORDER[a.kind] ?? 9) - (TIMELINE_KIND_ORDER[b.kind] ?? 9);
+    if (ko !== 0) return ko;
+    return (Number(a.card_id) || 0) - (Number(b.card_id) || 0);
+  });
+  return events.slice(0, 500);
+}
+
+/* ---------------- Состояние для Mini App ---------------- */
+
+export async function buildState() {
+  const today = mskDateString();
+  const synced = await syncFixedCycleStatements(today);
+  const { settings, savings_history: savingsHistory } = await ensureSeeded();
+  const cards = synced && Array.isArray(synced.cards) ? synced.cards : await ensureSeeded().then((s) => s.cards);
+  const history = await getRecentHistory(60);
+  const enriched = sortCardsForUi(cards.map((c) => enrichCard(c, today)));
+  const totals = computeTotals(cards);
+  const savings = computeSavings(totals.total, settings, today);
+  const notificationTimelines = {
+    d30: buildNotificationTimeline(enriched, today, 30, settings),
+    d90: buildNotificationTimeline(enriched, today, 90, settings),
+    d180: buildNotificationTimeline(enriched, today, 180, settings),
+  };
+  const notificationTimeline = notificationTimelines.d90;
+  const paymentCalendar = buildPaymentCalendar(enriched, today, 4);
+  const cashGapForecast = buildCashGapForecast(enriched, today, savings, 7);
+  const notificationLog = await getNotificationLog(80);
+  const sortedSavingsHistory = (Array.isArray(savingsHistory) ? savingsHistory : [])
+    .filter((h) => h && typeof h.month === 'string')
+    .slice()
+    .sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : 0));
+  return {
+    today,
+    cards: enriched,
+    settings,
+    history: history.slice(0, 60),
+    savings_history: sortedSavingsHistory,
+    notification_timeline: notificationTimeline,
+    notification_timelines: notificationTimelines,
+    payment_calendar: paymentCalendar,
+    cash_gap_forecast: cashGapForecast,
+    notification_log: notificationLog,
+    totals,
+    savings,
+    owners: OWNER_LABELS,
+    card_types: CARD_TYPE_LABELS,
+    mini_app_url: MINI_APP_URL,
+    owner_id: OWNER_ID,
+  };
+}
+
+/**
+ * Записывает/обновляет снимок доходности за текущий месяц (YYYY-MM).
+ * В отчётный день (за 2 дня до конца месяца; в феврале — последний день)
+ * месяц фиксируется: его ставка и суммы больше не меняются при смене ставки.
+ */
+export async function recordSavingsMonth(state) {
+  const today = String(state.today || mskDateString());
+  const month = today.slice(0, 7);
+  const final = isMonthlyReportDay(today);
+  const s = state.savings;
+  const nowIso = new Date().toISOString();
+  return mutateSavingsHistory((history) => {
+    const existing = history.find((h) => h && h.month === month);
+    if (existing && existing.final === true) {
+      return { result: existing };
+    }
+    const entry = {
+      month,
+      amount: round2(s.amount),
+      rate: s.rate,
+      days_in_month: s.days_in_month,
+      day_of_month: s.day_of_month,
+      daily: round2(s.daily),
+      monthly: round2(s.monthly),
+      accumulated: round2(s.accumulated),
+      final,
+      finalized_at: final ? nowIso : null,
+      updated_at: nowIso,
+    };
+    const next = [entry, ...history.filter((h) => h && h.month !== month)]
+      .sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : 0))
+      .slice(0, 120);
+    return { next, result: entry };
+  });
+}
+
+/* ---------------- Создание / редактирование ---------------- */
+
+export async function saveCard(rawInput) {
+  const input = asRecord(rawInput);
+  const today = mskDateString();
+  const inputId =
+    input.id !== undefined && input.id !== null && input.id !== '' ? Number(input.id) : null;
+
+  return mutateCards(async (cards) => {
+    const existing = inputId ? cards.find((c) => Number(c.id) === inputId) : null;
+    if (inputId && !existing) throw bad('Карта не найдена', 'NOT_FOUND');
+
+    const type = String(input.type ?? existing?.type ?? '').trim();
+    if (!CARD_TYPES.includes(type)) throw bad('Неизвестный тип карты', 'INVALID_TYPE');
+
+    let name = existing?.name ?? '';
+    if (hasOwn(input, 'name')) name = String(input.name ?? '').trim();
+    if (!name) throw bad('Укажите название карты', 'INVALID_NAME');
+    if (name.length > 120) throw bad('Название слишком длинное', 'INVALID_NAME');
+
+    const owner = hasOwn(input, 'owner')
+      ? normalizeOwner(input.owner)
+      : existing?.owner ?? 'me';
+
+    let debt = existing ? round2(existing.debt) : 0;
+    if (hasOwn(input, 'debt')) {
+      const parsed = parseAmount(input.debt);
+      if (parsed === null) throw bad('Некорректная сумма долга', 'INVALID_AMOUNT');
+      debt = parsed;
+    }
+
+    let creditLimit = round2(existing?.credit_limit);
+    if (!Number.isFinite(creditLimit) || creditLimit < 0) creditLimit = 0;
+    if (hasOwn(input, 'credit_limit')) {
+      const rawLimit = input.credit_limit;
+      if (rawLimit === null || rawLimit === undefined || rawLimit === '') {
+        creditLimit = 0;
+      } else {
+        const parsedLimit = parseAmount(rawLimit);
+        if (parsedLimit === null) throw bad('Некорректный кредитный лимит', 'INVALID_LIMIT');
+        creditLimit = parsedLimit;
+      }
+    }
+
+    const nextId = existing
+      ? Number(existing.id)
+      : cards.reduce((max, c) => Math.max(max, Number(c.id) || 0), 0) + 1;
+
+    const base = {
+      id: nextId,
+      owner,
+      name,
+      type,
+      debt,
+      credit_limit: creditLimit,
+      note: hasOwn(input, 'note')
+        ? String(input.note ?? '').trim().slice(0, 300)
+        : existing?.note ?? '',
+      created_at: existing?.created_at ?? new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    const reminderDays = hasOwn(input, 'reminder_days')
+      ? normalizeReminderDays(input.reminder_days)
+      : normalizeReminderDays(existing?.reminder_days);
+    if (reminderDays) base.reminder_days = reminderDays;
+
+    if (type === 'fixed_cycle') {
+      const statementDay = hasOwn(input, 'statement_day')
+        ? parseIntInRange(input.statement_day, 1, 31)
+        : parseIntInRange(existing?.statement_day ?? 1, 1, 31);
+      const dueDay = hasOwn(input, 'due_day')
+        ? parseIntInRange(input.due_day, 1, 31)
+        : parseIntInRange(existing?.due_day ?? 1, 1, 31);
+      if (!statementDay || !dueDay) throw bad('День выписки и день платежа: 1–31', 'INVALID_DAY');
+
+      let nextDue = null;
+      if (hasOwn(input, 'next_due_date')) {
+        if (isValidDateOnly(input.next_due_date)) nextDue = input.next_due_date;
+      } else if (isValidDateOnly(existing?.next_due_date)) {
+        nextDue = existing.next_due_date;
+      }
+      if (!nextDue) nextDue = computeFixedNextDue(statementDay, dueDay, today);
+
+      let reminders;
+      if (hasOwn(input, 'limit_reminders')) {
+        reminders = normalizeReminders(input.limit_reminders);
+      } else if (
+        hasOwn(input, 'statement_reminder') ||
+        hasOwn(input, 'limit_amount') ||
+        hasOwn(input, 'extra_reminder_day') ||
+        hasOwn(input, 'extra_reminder_amount')
+      ) {
+        const list = [];
+        const enabled = hasOwn(input, 'statement_reminder')
+          ? Boolean(input.statement_reminder)
+          : true;
+        if (enabled) {
+          list.push({ day: statementDay, amount: parseOptionalAmount(input.limit_amount) });
+        }
+        const extraDay = parseIntInRange(input.extra_reminder_day, 1, 31);
+        if (extraDay) {
+          list.push({
+            day: extraDay,
+            amount: parseOptionalAmount(input.extra_reminder_amount),
+          });
+        }
+        reminders = normalizeReminders(list);
+      } else {
+        reminders = normalizeReminders(existing?.limit_reminders);
+      }
+      // В день выписки уведомление приходит всегда — добавляем его, если его нет в списке.
+      if (!reminders.some((r) => Number(r.day) === statementDay)) {
+        reminders.push({ day: statementDay, amount: null });
+      }
+      reminders.sort((a, b) => a.day - b.day);
+
+      let stAmt =
+        existing && Number.isFinite(Number(existing.statement_amount))
+          ? round2(existing.statement_amount)
+          : null;
+      let curAmt =
+        existing && Number.isFinite(Number(existing.current_amount))
+          ? round2(existing.current_amount)
+          : null;
+      if (hasOwn(input, 'statement_amount') || hasOwn(input, 'current_amount')) {
+        if (hasOwn(input, 'statement_amount')) {
+          const parsedSt = parseAmount(input.statement_amount);
+          if (parsedSt === null) throw bad('Некорректная сумма выписки', 'INVALID_AMOUNT');
+          stAmt = parsedSt;
+        } else if (stAmt === null) {
+          stAmt = base.debt;
+        }
+        if (hasOwn(input, 'current_amount')) {
+          const parsedCur = parseAmount(input.current_amount);
+          if (parsedCur === null) throw bad('Некорректный текущий долг', 'INVALID_AMOUNT');
+          curAmt = parsedCur;
+        } else if (curAmt === null) {
+          curAmt = 0;
+        }
+        base.debt = round2(stAmt + curAmt);
+      } else if (hasOwn(input, 'debt')) {
+        stAmt = base.debt;
+        curAmt = 0;
+      } else if (stAmt === null || curAmt === null) {
+        stAmt = base.debt;
+        curAmt = 0;
+      } else if (Math.abs(round2(stAmt + curAmt) - base.debt) > 0.005) {
+        stAmt = base.debt;
+        curAmt = 0;
+      }
+      const lastStm =
+        hasOwn(input, 'last_statement_date') && isValidDateOnly(input.last_statement_date)
+          ? input.last_statement_date
+          : isValidDateOnly(existing?.last_statement_date)
+            ? existing.last_statement_date
+            : previousFixedStatementDate(statementDay, today);
+
+      Object.assign(base, {
+        statement_day: statementDay,
+        due_day: dueDay,
+        next_due_date: nextDue,
+        limit_reminders: reminders,
+        statement_amount: round2(stAmt),
+        current_amount: round2(curAmt),
+        last_statement_date: lastStm,
+      });
+    } else if (type === 'end_of_month_offset') {
+      const offset = hasOwn(input, 'offset_days')
+        ? parseIntInRange(input.offset_days, 0, 30)
+        : parseIntInRange(existing?.offset_days ?? 1, 0, 30);
+      if (offset === null) throw bad('Запас в днях: 0–30', 'INVALID_OFFSET');
+
+      let due = null;
+      if (hasOwn(input, 'due_date') && isValidDateOnly(input.due_date)) {
+        due = input.due_date;
+      } else if (
+        existing &&
+        isValidDateOnly(existing.due_date) &&
+        Number(existing.offset_days ?? 1) === offset &&
+        !hasOwn(input, 'recompute_due')
+      ) {
+        due = existing.due_date;
+      } else {
+        due = computeNextEndOfMonthDue(today, offset);
+      }
+
+      Object.assign(base, {
+        offset_days: offset,
+        due_date: due,
+      });
+    } else if (type === 'floating_grace') {
+      const oldGrace = parseIntInRange(existing?.grace_days ?? 100, 1, 3650);
+      const graceDays = hasOwn(input, 'grace_days')
+        ? parseIntInRange(input.grace_days, 1, 3650)
+        : oldGrace;
+      if (!graceDays) throw bad('Грейс-период: 1–3650 дней', 'INVALID_GRACE');
+
+      let due = existing?.due_date ?? null;
+      const dueChanged =
+        hasOwn(input, 'due_date') && String(input.due_date ?? '') !== String(existing?.due_date ?? '');
+      if (hasOwn(input, 'due_date')) {
+        due = isValidDateOnly(input.due_date) ? input.due_date : null;
+      }
+      let spendDate = existing?.last_spend_date ?? null;
+      let spendChanged = false;
+      if (hasOwn(input, 'spend_date')) {
+        if (isValidDateOnly(input.spend_date)) {
+          spendDate = input.spend_date;
+          spendChanged = true;
+          due = addDays(spendDate, graceDays);
+        } else if (input.spend_date === '' || input.spend_date === null) {
+          spendDate = null;
+        }
+      }
+      // Если поменяли только срок грейса — пересчитываем дедлайн от сохранённой даты снятия.
+      if (
+        !spendChanged &&
+        !dueChanged &&
+        graceDays !== oldGrace &&
+        isValidDateOnly(spendDate)
+      ) {
+        due = addDays(spendDate, graceDays);
+      }
+      Object.assign(base, {
+        grace_days: graceDays,
+        due_date: due,
+        last_spend_date: spendDate,
+      });
+    } else if (type === 'tranche_grace') {
+      const tranches = hasOwn(input, 'tranches')
+        ? normalizeDatedItems(input.tranches)
+        : sortDated(existing?.tranches);
+      if (!hasOwn(input, 'debt') && hasOwn(input, 'tranches')) {
+        base.debt = round2(tranches.reduce((sum, t) => sum + t.amount, 0));
+      }
+      const reminderDay = hasOwn(input, 'min_payment_reminder_day')
+        ? parseIntInRange(input.min_payment_reminder_day, 1, 31)
+        : parseIntInRange(existing?.min_payment_reminder_day ?? 27, 1, 31);
+      if (!reminderDay) throw bad('День напоминания о минимальном платеже: 1–31', 'INVALID_DAY');
+      const rawPct = String(
+        hasOwn(input, 'min_payment_percent')
+          ? input.min_payment_percent
+          : existing?.min_payment_percent ?? 5,
+      )
+        .replace(',', '.')
+        .trim();
+      const minPct = rawPct === '' ? 5 : Number(rawPct);
+      if (!Number.isFinite(minPct) || minPct < 0 || minPct > 100) {
+        throw bad('Процент минимального платежа: 0–100', 'INVALID_PERCENT');
+      }
+      let minFixed = 0;
+      if (hasOwn(input, 'min_payment_min')) {
+        const rawMin = String(input.min_payment_min ?? '').trim();
+        if (rawMin !== '') {
+          const parsedMin = parseAmount(rawMin);
+          if (parsedMin === null) throw bad('Некорректная минимальная сумма', 'INVALID_AMOUNT');
+          minFixed = parsedMin;
+        }
+      } else if (existing?.min_payment_min != null) {
+        minFixed = round2(existing.min_payment_min);
+        if (!Number.isFinite(minFixed) || minFixed < 0) minFixed = 0;
+      }
+      Object.assign(base, {
+        tranches,
+        min_payment_reminder_day: reminderDay,
+        min_payment_percent: Math.round(minPct * 10000) / 10000,
+        min_payment_min: round2(minFixed),
+      });
+    } else if (type === 'kubyshka') {
+      const defaultDays = hasOwn(input, 'default_days')
+        ? parseIntInRange(input.default_days, 1, 365)
+        : parseIntInRange(existing?.default_days ?? 6, 1, 365);
+      if (!defaultDays) throw bad('Срок Кубышки: 1–365 дней', 'INVALID_DAYS');
+
+      let due = hasOwn(input, 'due_date')
+        ? isValidDateOnly(input.due_date)
+          ? input.due_date
+          : null
+        : existing?.due_date ?? null;
+
+      const start = input.action === 'start_kubyshka' || input.start_kubyshka === true;
+      if (start) {
+        due = isValidDateOnly(input.due_date) ? input.due_date : addDays(today, defaultDays);
+      }
+      // По умолчанию: дата взятия (сегодня) + срок Кубышки (6 дней), если долг есть, а даты нет.
+      if (!isValidDateOnly(due) && base.debt > 0.005) {
+        due = addDays(today, defaultDays);
+      }
+      Object.assign(base, {
+        default_days: defaultDays,
+        due_date: due,
+      });
+    } else if (type === 'installment_schedule') {
+      const schedule = hasOwn(input, 'schedule')
+        ? normalizeDatedItems(input.schedule)
+        : sortDated(existing?.schedule);
+      if (!hasOwn(input, 'debt') && hasOwn(input, 'schedule')) {
+        base.debt = round2(schedule.reduce((sum, s) => sum + s.amount, 0));
+      }
+      let offAmt =
+        existing && Number.isFinite(Number(existing.off_schedule_amount))
+          ? round2(existing.off_schedule_amount)
+          : 0;
+      if (hasOwn(input, 'off_schedule_amount')) {
+        const rawOff = String(input.off_schedule_amount ?? '').trim();
+        if (rawOff === '') {
+          offAmt = 0;
+        } else {
+          const parsedOff = parseAmount(rawOff);
+          if (parsedOff === null) throw bad('Некорректная сумма вне графика', 'INVALID_AMOUNT');
+          offAmt = parsedOff;
+        }
+        if (offAmt > 0) {
+          const scheduleTotal = round2(schedule.reduce((sum, s) => sum + s.amount, 0));
+          base.debt = round2(scheduleTotal + offAmt);
+        }
+      }
+      const offNote = hasOwn(input, 'off_schedule_note')
+        ? String(input.off_schedule_note ?? '').trim().slice(0, 200)
+        : existing?.off_schedule_note ?? '';
+      Object.assign(base, {
+        schedule,
+        off_schedule_amount: round2(offAmt),
+        off_schedule_note: offNote,
+      });
+    }
+
+    // Плавающий грейс при нулевом долге ждёт новой траты.
+    // Кубышка, запущенная в один тап, может быть активна и с долгом 0 (сумму можно уточнить позже).
+    const startedKubyshka =
+      type === 'kubyshka' && (input.action === 'start_kubyshka' || input.start_kubyshka === true);
+    if (base.debt <= 0.005 && type === 'floating_grace') {
+      base.debt = 0;
+      base.due_date = null;
+    }
+    if (base.debt <= 0.005 && type === 'kubyshka') {
+      base.debt = 0;
+      if (!isValidDateOnly(base.due_date)) base.due_date = null;
+    }
+    base.debt = round2(base.debt);
+
+    let updatedCards;
+    if (existing) {
+      updatedCards = cards.map((c) => (Number(c.id) === inputId ? base : c));
+    } else {
+      updatedCards = [...cards, base];
+    }
+    return { nextCards: updatedCards, result: { card: enrichCard(base, today) } };
+  });
+}
+
+export async function deleteCard(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  return mutateCards((cards) => {
+    if (!cards.some((c) => Number(c.id) === id)) throw bad('Карта не найдена', 'NOT_FOUND');
+    return {
+      nextCards: cards.filter((c) => Number(c.id) !== id),
+      result: { deleted: true, id },
+    };
+  });
+}
+
+/* ---------------- Погашение ---------------- */
+
+function subtractFromDated(items, amount, targetDate) {
+  let remain = round2(amount);
+  const sorted = sortDated(items);
+  let ordered = sorted;
+  if (targetDate && sorted.some((item) => item.date === targetDate)) {
+    ordered = [
+      ...sorted.filter((item) => item.date === targetDate),
+      ...sorted.filter((item) => item.date !== targetDate),
+    ];
+  }
+  const result = [];
+  for (const item of ordered) {
+    const amt = round2(item.amount);
+    if (remain <= 0.0001) {
+      result.push({ ...item });
+      continue;
+    }
+    if (remain >= amt - 0.0001) {
+      remain = round2(remain - amt);
+    } else {
+      const left = round2(amt - remain);
+      remain = 0;
+      if (left > 0.005) result.push({ ...item, amount: left });
+    }
+  }
+  return sortDated(result);
+}
+
+export async function payCard(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  const today = mskDateString();
+  const nextDate = isValidDateOnly(input.next_date) ? input.next_date : null;
+  const targetDate = isValidDateOnly(input.target_date) ? input.target_date : null;
+
+  const payData = await mutateCards((cards) => {
+    const index = cards.findIndex((c) => Number(c.id) === id);
+    if (index < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+    const card = cards[index];
+    const debtBefore = round2(card.debt);
+    if (debtBefore <= 0.005) throw bad('Долг уже погашен', 'NOT_ACTIVE');
+
+    let mode = input.mode === 'partial' ? 'partial' : 'full';
+    let paid;
+    if (mode === 'partial') {
+      const parsed = parseAmount(input.amount);
+      if (parsed === null || parsed <= 0) {
+        throw bad('Укажите сумму частичного погашения', 'INVALID_AMOUNT');
+      }
+      paid = round2(Math.min(parsed, debtBefore));
+      if (paid >= debtBefore - 0.005) {
+        mode = 'full';
+        paid = debtBefore;
+      }
+    } else {
+      paid = debtBefore;
+    }
+
+    const before = cloneValue(card);
+    const dueBefore = effectiveDueDate(card, today);
+    const debtAfter = round2(Math.max(0, debtBefore - paid));
+    const nextCard = { ...card, debt: debtAfter, updated_at: new Date().toISOString() };
+
+    switch (card.type) {
+      case 'floating_grace':
+        if (debtAfter <= 0.005) {
+          nextCard.debt = 0;
+          nextCard.due_date = null;
+        } else if (nextDate) {
+          nextCard.due_date = nextDate;
+        }
+        break;
+      case 'kubyshka':
+        if (debtAfter <= 0.005) {
+          nextCard.debt = 0;
+          nextCard.due_date = null;
+        } else if (nextDate) {
+          nextCard.due_date = nextDate;
+        }
+        break;
+      case 'fixed_cycle': {
+        const st0 = Number.isFinite(Number(card.statement_amount))
+          ? round2(card.statement_amount)
+          : debtBefore;
+        const cur0 = Number.isFinite(Number(card.current_amount))
+          ? round2(card.current_amount)
+          : 0;
+        let stLeft = st0;
+        let curLeft = cur0;
+        let remainPay = paid;
+        const fromStatement = Math.min(stLeft, remainPay);
+        stLeft = round2(stLeft - fromStatement);
+        remainPay = round2(remainPay - fromStatement);
+        const fromCurrent = Math.min(curLeft, remainPay);
+        curLeft = round2(curLeft - fromCurrent);
+        nextCard.statement_amount = stLeft;
+        nextCard.current_amount = curLeft;
+        nextCard.debt = round2(stLeft + curLeft);
+        const baseDue = isValidDateOnly(card.next_due_date) ? card.next_due_date : dueBefore;
+        nextCard.next_due_date =
+          nextDate || nextFixedDueAfter(baseDue, card.due_day || 1, today);
+        break;
+      }
+      case 'end_of_month_offset': {
+        const baseDue = isValidDateOnly(card.due_date) ? card.due_date : dueBefore || today;
+        nextCard.due_date =
+          nextDate || nextEndOfMonthDueAfter(baseDue, card.offset_days ?? 1, today);
+        break;
+      }
+      case 'tranche_grace':
+        if (mode === 'full' || debtAfter <= 0.005) {
+          nextCard.debt = 0;
+          nextCard.tranches = [];
+        } else {
+          nextCard.tranches = subtractFromDated(card.tranches, paid, targetDate);
+        }
+        break;
+      case 'installment_schedule':
+        if (mode === 'full' || debtAfter <= 0.005) {
+          nextCard.debt = 0;
+          nextCard.schedule = [];
+        } else {
+          nextCard.schedule = subtractFromDated(card.schedule, paid, targetDate);
+        }
+        break;
+      default:
+        break;
+    }
+
+    const dueAfter = effectiveDueDate(nextCard, today);
+    const updatedCards = cards.map((c, i) => (i === index ? nextCard : c));
+    return {
+      nextCards: updatedCards,
+      result: {
+        card: enrichCard(nextCard, today),
+        paid,
+        mode,
+        due_before: dueBefore,
+        due_after: dueAfter,
+        card_snapshot: nextCard,
+        before,
+      },
+    };
+  });
+
+  const entry = await appendHistory({
+    card_id: payData.card_snapshot.id,
+    card_name: payData.card_snapshot.name,
+    owner: payData.card_snapshot.owner,
+    type: payData.card_snapshot.type,
+    amount: payData.paid,
+    mode: payData.mode,
+    msk_date: today,
+    due_before: payData.due_before,
+    due_after: payData.due_after,
+    target_date: targetDate,
+    before: payData.before,
+  });
+
+  return {
+    card: payData.card,
+    history_entry: entry,
+    paid: payData.paid,
+    due_after: payData.due_after,
+  };
+}
+
+/** Быстрое действие «+ трата / увеличить долг» с карточки. */
+export async function addSpending(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  const amount = parseAmount(input.amount);
+  if (amount === null || amount <= 0) {
+    throw bad('Укажите сумму траты', 'INVALID_AMOUNT');
+  }
+  const today = mskDateString();
+  const spendDate = isValidDateOnly(input.spend_date) ? input.spend_date : today;
+  const amt = round2(amount);
+
+  return mutateCards((cards) => {
+    const idx = cards.findIndex((c) => Number(c.id) === id);
+    if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+    const card = cards[idx];
+    const next = { ...card, updated_at: new Date().toISOString() };
+    const debtNow = round2(card.debt);
+
+    switch (card.type) {
+      case 'fixed_cycle': {
+        const st = Number.isFinite(Number(card.statement_amount))
+          ? round2(card.statement_amount)
+          : debtNow;
+        const cur = Number.isFinite(Number(card.current_amount))
+          ? round2(card.current_amount)
+          : 0;
+        next.statement_amount = st;
+        next.current_amount = round2(cur + amt);
+        next.debt = round2(st + next.current_amount);
+        if (!isValidDateOnly(next.last_statement_date)) {
+          next.last_statement_date = previousFixedStatementDate(
+            Number(card.statement_day) || 1,
+            today,
+          );
+        }
+        break;
+      }
+      case 'floating_grace': {
+        const wasInactive = debtNow <= 0.005 || !isValidDateOnly(card.due_date);
+        next.debt = round2(debtNow + amt);
+        if (wasInactive || input.recalc_due === true || hasOwn(input, 'spend_date')) {
+          next.last_spend_date = spendDate;
+          next.due_date = addDays(spendDate, Number(card.grace_days) || 100);
+        }
+        break;
+      }
+      case 'kubyshka': {
+        next.debt = round2(debtNow + amt);
+        if (!isValidDateOnly(next.due_date)) {
+          next.due_date = addDays(spendDate, Number(card.default_days) || 6);
+        }
+        break;
+      }
+      case 'tranche_grace': {
+        const trancheDate = isValidDateOnly(input.tranche_date)
+          ? input.tranche_date
+          : nextTrancheDefaultDate(today);
+        const list = sortDated(card.tranches);
+        list.push({ date: trancheDate, amount: amt });
+        next.tranches = sortDated(list);
+        next.debt = round2(debtNow + amt);
+        break;
+      }
+      case 'installment_schedule': {
+        next.debt = round2(debtNow + amt);
+        break;
+      }
+      default: {
+        next.debt = round2(debtNow + amt);
+        break;
+      }
+    }
+
+    return {
+      nextCards: cards.map((c, i) => (i === idx ? next : c)),
+      result: { card: enrichCard(next, today), amount: amt, spend_date: spendDate },
+    };
+  });
+}
+
+/** Быстрое редактирование долга и/или даты без полной формы. */
+export async function quickEditCard(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  if (!hasOwn(input, 'debt') && !hasOwn(input, 'due_date')) {
+    throw bad('Нет полей для обновления', 'NO_FIELDS');
+  }
+  const today = mskDateString();
+  return mutateCards((cards) => {
+    const idx = cards.findIndex((c) => Number(c.id) === id);
+    if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+    const card = cards[idx];
+    const next = { ...card, updated_at: new Date().toISOString() };
+
+    if (hasOwn(input, 'debt')) {
+      const parsed = parseAmount(input.debt);
+      if (parsed === null) throw bad('Некорректная сумма долга', 'INVALID_AMOUNT');
+      const debt = round2(parsed);
+      if (card.type === 'fixed_cycle') {
+        const st = Number.isFinite(Number(card.statement_amount))
+          ? round2(card.statement_amount)
+          : round2(card.debt);
+        if (debt <= st) {
+          next.statement_amount = debt;
+          next.current_amount = 0;
+        } else {
+          next.statement_amount = st;
+          next.current_amount = round2(debt - st);
+        }
+        next.debt = debt;
+        if (!isValidDateOnly(next.last_statement_date)) {
+          next.last_statement_date = previousFixedStatementDate(
+            Number(card.statement_day) || 1,
+            today,
+          );
+        }
+      } else {
+        next.debt = debt;
+        if (next.debt <= 0.005 && card.type === 'floating_grace') {
+          next.debt = 0;
+          next.due_date = null;
+        }
+        if (next.debt <= 0.005 && card.type === 'kubyshka') {
+          next.debt = 0;
+        }
+      }
+    }
+
+    if (hasOwn(input, 'due_date')) {
+      const rawDate = String(input.due_date ?? '').trim();
+      const date = isValidDateOnly(rawDate) ? rawDate : null;
+      if (card.type === 'fixed_cycle') {
+        if (date) next.next_due_date = date;
+      } else if (card.type === 'end_of_month_offset') {
+        if (date) next.due_date = date;
+      } else if (card.type === 'floating_grace') {
+        next.due_date = next.debt > 0.005 ? date : null;
+      } else if (card.type === 'kubyshka') {
+        next.due_date = date;
+      } else if (card.type === 'tranche_grace') {
+        const list = sortDated(next.tranches);
+        if (date && list.length) {
+          list[0].date = date;
+          next.tranches = sortDated(list);
+        }
+      } else if (card.type === 'installment_schedule') {
+        const list = sortDated(next.schedule);
+        if (date && list.length) {
+          list[0].date = date;
+          next.schedule = sortDated(list);
+        }
+      }
+    }
+
+    return {
+      nextCards: cards.map((c, i) => (i === idx ? next : c)),
+      result: { card: enrichCard(next, today) },
+    };
+  });
+}
+
+/** Сплит: распределить разницу по будущим платежам или выделить «вне графика». */
+export async function reconcileSplit(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  const action = String(input.action || '').trim();
+  if (action !== 'distribute' && action !== 'separate') {
+    throw bad('Неизвестное действие для Сплита', 'INVALID_ACTION');
+  }
+  const today = mskDateString();
+
+  return mutateCards((cards) => {
+    const idx = cards.findIndex((c) => Number(c.id) === id);
+    if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+    const card = cards[idx];
+    if (card.type !== 'installment_schedule') {
+      throw bad('Действие доступно только для графика списаний', 'INVALID_TYPE');
+    }
+    const schedule = sortDated(card.schedule);
+    const scheduleTotal = round2(schedule.reduce((sum, s) => sum + s.amount, 0));
+    const debt = round2(card.debt);
+    const next = { ...card, updated_at: new Date().toISOString() };
+
+    if (action === 'distribute') {
+      if (!schedule.length) throw bad('Нет графика для распределения', 'NO_SCHEDULE');
+      if (scheduleTotal <= 0) throw bad('Сумма графика должна быть больше нуля', 'NO_SCHEDULE');
+      if (debt <= 0) throw bad('Долг уже равен нулю', 'NOT_ACTIVE');
+      const factor = debt / scheduleTotal;
+      const scaled = schedule.map((item) => ({
+        date: item.date,
+        amount: round2(item.amount * factor),
+      }));
+      const sumScaled = round2(scaled.reduce((sum, s) => sum + s.amount, 0));
+      const remainder = round2(debt - sumScaled);
+      if (scaled.length) {
+        scaled[scaled.length - 1].amount = round2(scaled[scaled.length - 1].amount + remainder);
+      }
+      if (scaled.some((s) => s.amount <= 0)) {
+        throw bad('Не удалось распределить сумму по графику', 'DISTRIBUTE_FAILED');
+      }
+      next.schedule = sortDated(scaled);
+      next.off_schedule_amount = 0;
+      next.off_schedule_note = '';
+    } else {
+      const rawAmount = input.amount;
+      let amount;
+      if (rawAmount === undefined || rawAmount === null || rawAmount === '') {
+        amount = round2(debt - scheduleTotal);
+      } else {
+        amount = parseAmount(rawAmount);
+        if (amount === null) throw bad('Некорректная сумма вне графика', 'INVALID_AMOUNT');
+      }
+      if (amount < 0) amount = 0;
+      next.off_schedule_amount = round2(amount);
+      const note = hasOwn(input, 'note') ? String(input.note ?? '').trim().slice(0, 200) : '';
+      next.off_schedule_note = note || card.off_schedule_note || 'Проценты/комиссия вне графика';
+      next.debt = round2(scheduleTotal + next.off_schedule_amount);
+    }
+
+    return {
+      nextCards: cards.map((c, i) => (i === idx ? next : c)),
+      result: { card: enrichCard(next, today) },
+    };
+  });
+}
+
+export async function undoPayment(rawInput) {
+  const input = asRecord(rawInput);
+  const wantId = input.history_id ? String(input.history_id) : null;
+  const history = await getAllHistory();
+  const entry = wantId ? history.find((h) => h && h.id === wantId) : history[0];
+  if (!entry) throw bad('Платёж не найден в истории', 'NOT_FOUND');
+  if (!entry.before || typeof entry.before !== 'object') {
+    throw bad('Для этого платежа нет снимка для отмены', 'NO_SNAPSHOT');
+  }
+  const restoredSource = entry.before;
+  const result = await mutateCards((cards) => {
+    const idx = cards.findIndex((c) => Number(c.id) === Number(entry.card_id));
+    if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+    const restored = { ...restoredSource, updated_at: new Date().toISOString() };
+    return {
+      nextCards: cards.map((c, i) => (i === idx ? restored : c)),
+      result: { card: enrichCard(restored, mskDateString()), entry_id: entry.id },
+    };
+  });
+  await removeHistoryEntry(entry.id);
+  return { undone: true, card: result.card, entry_id: result.entry_id };
+}
+
+/* ---------------- Настройки / бэкап ---------------- */
+
+export async function updateSettings(rawInput) {
+  const input = asRecord(rawInput);
+  const saved = await mutateSettings((current) => {
+    const next = { ...current };
+    if (hasOwn(input, 'rate')) {
+      const rate = Number(String(input.rate ?? '').replace(',', '.'));
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+        throw bad('Ставка должна быть числом от 0 до 100', 'INVALID_RATE');
+      }
+      next.rate = Math.round(rate * 10000) / 10000;
+    }
+    if (hasOwn(input, 'savings_override')) {
+      const raw = input.savings_override;
+      if (raw === null || raw === undefined || raw === '') {
+        next.savings_override = null;
+      } else {
+        const value = parseAmount(raw);
+        if (value === null) throw bad('Некорректная сумма на счёте', 'INVALID_AMOUNT');
+        next.savings_override = value;
+      }
+    }
+    if (hasOwn(input, 'notification_hour_msk')) {
+      const hour = Number(input.notification_hour_msk);
+      if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+        throw bad('Час уведомлений: целое число 0–23', 'INVALID_HOUR');
+      }
+      next.notification_hour_msk = hour;
+    }
+    if (hasOwn(input, 'report_enabled')) {
+      next.report_enabled = Boolean(input.report_enabled);
+    }
+    return { next, result: next };
+  });
+
+  const { cards } = await ensureSeeded();
+  const today = mskDateString();
+  const totals = computeTotals(cards);
+  const savings = computeSavings(totals.total, saved, today);
+  const savingsHistoryEntry = await recordSavingsMonth({ today, savings });
+  return { settings: saved, savings_history_entry: savingsHistoryEntry };
+}
+
+export async function buildBackup() {
+  const { cards, settings, savings_history: savingsHistory } = await ensureSeeded();
+  const history = await getAllHistory();
+  return {
+    app: 'cardminder',
+    version: 1,
+    exported_at: new Date().toISOString(),
+    cards,
+    settings,
+    history,
+    savings_history: savingsHistory,
+  };
+}
+
+/** Отправляет JSON-бэкап документом в чат бота (владельцу или в указанный чат). */
+export async function sendBackupToChat(chatId = OWNER_ID) {
+  const backup = await buildBackup();
+  const json = JSON.stringify(backup, null, 2);
+  const filename = `cardminder-backup-${mskDateString()}.json`;
+  const savedAt = new Date().toISOString();
+  let msg;
+  try {
+    msg = await api.sendDocument({
+      chat_id: chatId,
+      document: new InputFile(utf8Encode(json), filename, { type: 'application/json' }),
+      caption: `💾 Бэкап CardMinder: карт — ${backup.cards.length}, история — ${backup.history.length}, месяцев доходности — ${backup.savings_history.length}`,
+    });
+  } catch (err) {
+    await mutateSettings((current) => ({
+      next: {
+        ...current,
+        last_backup_error: String(err?.description || err?.message || err),
+      },
+      result: null,
+    }));
+    throw err;
+  }
+  await mutateSettings((current) => ({
+    next: {
+      ...current,
+      last_backup_at: savedAt,
+      last_backup_error: null,
+    },
+    result: null,
+  }));
+  return {
+    sent: true,
+    filename,
+    last_backup_at: savedAt,
+    cards: backup.cards.length,
+    history: backup.history.length,
+    savings_history: backup.savings_history.length,
+    message_id: msg && msg.message_id != null ? msg.message_id : null,
+  };
+}
+
+/** Сводка для /status и вкладки «Бэкап». */
+export async function getStatusSummary() {
+  const state = await buildState();
+  const s = state.settings || {};
+  const lastRun = s.last_daily_run || null;
+  return {
+    today: state.today,
+    cards_total: state.cards.length,
+    cards_active: state.cards.filter((c) => c.active).length,
+    total_debt: state.totals.total,
+    last_daily_run: lastRun,
+    last_backup_at: s.last_backup_at || null,
+    last_backup_error: s.last_backup_error || null,
+    notification_log_size: (state.notification_log || []).length,
+  };
+}
+
+export async function restoreBackup(rawInput) {
+  let payload = rawInput;
+  if (typeof payload === 'string') {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      throw bad('Файл не является корректным JSON', 'INVALID_BACKUP');
+    }
+  }
+  const rec = asRecord(payload);
+  if (hasOwn(rec, 'backup') && !Array.isArray(rec.cards)) payload = rec.backup;
+  if (typeof payload === 'string') {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      throw bad('Файл не является корректным JSON', 'INVALID_BACKUP');
+    }
+  }
+  const data = asRecord(payload);
+  if (!Array.isArray(data.cards)) {
+    throw bad('В бэкапе нет массива cards', 'INVALID_BACKUP');
+  }
+
+  const seen = new Set();
+  const cards = data.cards.map((raw, idx) => {
+    const c = asRecord(raw);
+    const id = Number(c.id);
+    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) {
+      throw bad(`cards[${idx}].id некорректен`, 'INVALID_BACKUP');
+    }
+    if (seen.has(id)) throw bad(`Повторяющийся id карты ${id}`, 'INVALID_BACKUP');
+    seen.add(id);
+    const owner = normalizeOwner(c.owner);
+    const type = String(c.type ?? '');
+    if (!CARD_TYPES.includes(type)) {
+      throw bad(`cards[${idx}].type неизвестен`, 'INVALID_BACKUP');
+    }
+    const name = String(c.name ?? '').trim();
+    if (!name) throw bad(`cards[${idx}].name пуст`, 'INVALID_BACKUP');
+    const debt = round2(c.debt);
+    if (!Number.isFinite(debt) || debt < 0) {
+      throw bad(`cards[${idx}].debt некорректен`, 'INVALID_BACKUP');
+    }
+    const out = { ...c, id, owner, type, name, debt };
+    if (c.credit_limit !== undefined) {
+      const cl = round2(c.credit_limit);
+      out.credit_limit = Number.isFinite(cl) && cl >= 0 ? cl : 0;
+    }
+    if (c.reminder_days !== undefined) {
+      const rd = normalizeReminderDays(c.reminder_days);
+      if (rd) out.reminder_days = rd;
+      else delete out.reminder_days;
+    }
+    return out;
+  });
+
+  const settingsIn = asRecord(data.settings);
+  const rateNum = Number(settingsIn.rate);
+  const overrideRaw = settingsIn.savings_override;
+  const overrideNum =
+    overrideRaw === null || overrideRaw === undefined || overrideRaw === ''
+      ? null
+      : parseAmount(overrideRaw);
+  const settings = {
+    rate: Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 100 ? rateNum : 16.5,
+    savings_override: overrideNum,
+  };
+
+  const history = Array.isArray(data.history) ? data.history.slice(0, 1000) : [];
+  const savingsHistory = Array.isArray(data.savings_history)
+    ? data.savings_history
+        .filter(
+          (h) =>
+            h &&
+            typeof h.month === 'string' &&
+            /^\d{4}-\d{2}$/.test(h.month) &&
+            Number.isFinite(Number(h.amount)),
+        )
+        .slice(0, 120)
+    : [];
+
+  const snapshot = {
+    cards: (await ensureSeeded()).cards,
+    settings: await getSettings(),
+    savingsHistory: await getSavingsHistory(),
+    history: await getAllHistory(),
+  };
+
+  try {
+    await saveCards(cards);
+    await saveSettings(settings);
+    await replaceHistory(history);
+    await saveSavingsHistory(savingsHistory);
+  } catch (err) {
+    console.error('restoreBackup failed, rolling back', err);
+    try {
+      await saveCards(snapshot.cards);
+      await saveSettings(snapshot.settings);
+      await replaceHistory(snapshot.history);
+      await saveSavingsHistory(snapshot.savingsHistory);
+    } catch (rollbackErr) {
+      console.error('restoreBackup rollback failed', rollbackErr);
+    }
+    throw bad('Не удалось импортировать бэкап — данные возвращены как были', 'RESTORE_FAILED');
+  }
+
+  return {
+    restored: true,
+    cards: cards.length,
+    history: history.length,
+    savings_history: savingsHistory.length,
+    settings,
+  };
+}
+
+export async function sendTestNotification() {
+  const state = await buildState();
+  const nearest = state.cards.filter((c) => c.active && c.due_date_effective).slice(0, 3);
+  const lines = [
+    '🔔 <b>Тестовое уведомление CardMinder</b>',
+    '',
+    `Общий долг: <b>${formatMoney(state.totals.total)}</b>`,
+  ];
+  if (nearest.length) {
+    lines.push('', '<b>Ближайшие платежи:</b>');
+    for (const c of nearest) {
+      lines.push(
+        `• ${escapeHtml(c.name)} — ${formatMoney(c.amount_due)} до ${formatDateRu(c.due_date_effective)}`,
+      );
+    }
+  }
+  await api.sendMessage({
+    chat_id: OWNER_ID,
+    text: lines.join('\n'),
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '📱 Открыть Mini App', web_app: { url: MINI_APP_URL } }],
+      ],
+    },
+  });
+  return { sent: true };
+}

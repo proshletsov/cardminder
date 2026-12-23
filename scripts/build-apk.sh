@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Сборка единого Android APK CardMinder (локальный режим + свой сервер).
+# Чистый WebView + Java без Gradle; в APK нет зашитых URL/токена/реальных данных.
+# Требования: JDK 17/21, Android SDK cmdline-tools + platforms;android-35 + build-tools;35.0.0.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
+if [ -z "${JAVA_HOME:-}" ] && command -v javac >/dev/null 2>&1; then
+  JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+fi
+export JAVA_HOME
+
+TOOL="$ANDROID_HOME/build-tools/35.0.0"
+PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
+
+[ -x "$TOOL/aapt2" ] || { echo "Нет aapt2: $TOOL/aapt2" >&2; exit 1; }
+[ -f "$PLATFORM" ] || { echo "Нет android.jar: $PLATFORM" >&2; exit 1; }
+
+BUILD="$ROOT/android/build"
+rm -rf "$BUILD"
+mkdir -p "$BUILD/assets/www" "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$ROOT/dist"
+
+cp "$ROOT/webapp/index.html" "$ROOT/webapp/style.css" "$ROOT/webapp/app.js" "$ROOT/webapp/standalone-config.js" "$BUILD/assets/www/"
+
+echo "== offline backend bundle =="
+node "$ROOT/scripts/build-offline-bundle.mjs" --out "$BUILD/assets/www/backend.bundle.js"
+
+# Подключаем офлайн-бэкенд только в собранном APK (в проектном webapp его нет).
+node - "$BUILD/assets/www/index.html" <<'NODE'
+const fs = require('fs');
+const file = process.argv[2];
+let html = fs.readFileSync(file, 'utf8');
+if (!html.includes('backend.bundle.js')) {
+  html = html.replace(
+    /(\s*)<script src="app\.js"><\/script>/,
+    '$1<script src="backend.bundle.js"></script>$1<script src="app.js"></script>',
+  );
+  fs.writeFileSync(file, html);
+}
+NODE
+
+echo "== aapt2 compile/link =="
+"$TOOL/aapt2" compile --dir "$ROOT/android/res" -o "$BUILD/res.zip"
+"$TOOL/aapt2" link \
+  -o "$BUILD/base.apk" \
+  -I "$PLATFORM" \
+  --manifest "$ROOT/android/AndroidManifest.xml" \
+  -R "$BUILD/res.zip" \
+  -A "$BUILD/assets" \
+  --java "$BUILD/gen" \
+  --min-sdk-version 29 \
+  --target-sdk-version 34 \
+  --auto-add-overlay
+
+echo "== javac =="
+find "$ROOT/android/java" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
+javac -encoding UTF-8 -source 1.8 -target 1.8 \
+  -classpath "$PLATFORM" \
+  -d "$BUILD/classes" \
+  @"$BUILD/sources.txt"
+
+echo "== d8 =="
+find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
+"$TOOL/d8" --release --lib "$PLATFORM" --min-api 29 --output "$BUILD/dex" $(cat "$BUILD/classes.txt")
+
+cp "$BUILD/base.apk" "$BUILD/unaligned.apk"
+(cd "$BUILD/dex" && zip -q -j "$BUILD/unaligned.apk" classes.dex)
+"$TOOL/zipalign" -f -p 4 "$BUILD/unaligned.apk" "$BUILD/aligned.apk"
+
+echo "== signing =="
+KS_DIR="/root/.config/cardminder"
+KEYSTORE="$KS_DIR/android.keystore"
+PASSFILE="$KS_DIR/android-keystore.pass"
+mkdir -p "$KS_DIR"
+chmod 700 "$KS_DIR"
+if [ ! -f "$KEYSTORE" ]; then
+  umask 077
+  PASS="$(openssl rand -hex 16)"
+  printf '%s' "$PASS" > "$PASSFILE"
+  chmod 600 "$PASSFILE"
+  keytool -genkeypair \
+    -keystore "$KEYSTORE" \
+    -storepass "$PASS" \
+    -keypass "$PASS" \
+    -alias cardminder \
+    -keyalg RSA \
+    -keysize 2048 \
+    -validity 10000 \
+    -dname "CN=CardMinder, O=Personal, C=RU" >/dev/null 2>&1
+  chmod 600 "$KEYSTORE"
+fi
+PASS="$(cat "$PASSFILE")"
+
+"$TOOL/apksigner" sign \
+  --ks "$KEYSTORE" \
+  --ks-key-alias cardminder \
+  --ks-pass "pass:$PASS" \
+  --key-pass "pass:$PASS" \
+  --out "$ROOT/dist/CardMinder.apk" \
+  "$BUILD/aligned.apk"
+"$TOOL/apksigner" verify --verbose "$ROOT/dist/CardMinder.apk"
+ls -lh "$ROOT/dist/CardMinder.apk"

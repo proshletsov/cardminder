@@ -1,0 +1,129 @@
+// Проверка сборки PWA CardMinder: относительные пути, подпапка Pages,
+// версия кэша SW на каждую сборку, precache, иконки, offline-бандл.
+// Запуск: node scripts/test-pwa.mjs
+
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP_ROOT = '/tmp/opencode';
+fs.mkdirSync(TMP_ROOT, { recursive: true });
+const outA = fs.mkdtempSync(path.join(TMP_ROOT, 'cardminder-pwa-a-'));
+const outB = fs.mkdtempSync(path.join(TMP_ROOT, 'cardminder-pwa-b-'));
+
+let checks = 0;
+function ok(cond, message) {
+  assert.ok(cond, message);
+  checks++;
+}
+function eq(actual, expected, message) {
+  assert.equal(actual, expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  checks++;
+}
+function runBuild(outDir, version) {
+  const res = spawnSync(
+    process.execPath,
+    ['scripts/build-pwa.mjs', '--out', outDir, '--version', version],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  if (res.status !== 0) {
+    console.error(res.stdout, res.stderr);
+    throw new Error(`build-pwa failed for ${version}`);
+  }
+  return res.stdout;
+}
+function read(dir, rel) {
+  return fs.readFileSync(path.join(dir, rel), 'utf8');
+}
+
+try {
+  runBuild(outA, 'test-build-a');
+  runBuild(outB, 'test-build-b');
+
+  /* 1. Обязательные файлы и иконки */
+  for (const rel of [
+    'index.html',
+    'style.css',
+    'app.js',
+    'standalone-config.js',
+    'backend.bundle.js',
+    'pwa-register.js',
+    'manifest.webmanifest',
+    'sw.js',
+    'version.json',
+    '.nojekyll',
+    'icons/apple-touch-icon.png',
+    'icons/icon-192.png',
+    'icons/icon-512.png',
+    'icons/icon-maskable-512.png',
+  ]) {
+    ok(fs.existsSync(path.join(outA, rel)), `нет dist-pwa/${rel}`);
+  }
+
+  /* 2. index.html: только относительные пути, PWA-теги, offline-бэкенд */
+  const html = read(outA, 'index.html');
+  ok(html.includes('href="./manifest.webmanifest"'), 'нет относительного manifest');
+  ok(html.includes('href="./icons/apple-touch-icon.png"'), 'нет apple-touch-icon');
+  ok(html.includes('href="./icons/icon-192.png"'), 'нет favicon 192');
+  ok(html.includes('name="apple-mobile-web-app-capable"'), 'нет apple-mobile-web-app-capable');
+  ok(html.includes('name="apple-mobile-web-app-status-bar-style"'), 'нет iOS status bar meta');
+  ok(html.includes('src="./backend.bundle.js"'), 'не подключён offline-бэкенд');
+  ok(html.includes('src="./pwa-register.js"'), 'не подключена регистрация SW');
+  ok(html.includes('src="./app.js"') && html.includes('href="./style.css"'), 'скрипт/стиль не относительные');
+  ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
+  ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
+
+  /* 3. manifest: относительные пути под /<repo>/ */
+  const manifest = JSON.parse(read(outA, 'manifest.webmanifest'));
+  eq(manifest.start_url, './', 'start_url');
+  eq(manifest.scope, './', 'scope');
+  eq(manifest.display, 'standalone', 'display');
+  for (const icon of manifest.icons) {
+    ok(icon.src.startsWith('./icons/'), `иконка не относительная: ${icon.src}`);
+    ok(fs.existsSync(path.join(outA, icon.src.slice(2))), `нет файла иконки ${icon.src}`);
+  }
+
+  /* 4. SW: версия кэша меняется от сборки к сборке, precache полный */
+  const swA = read(outA, 'sw.js');
+  const swB = read(outB, 'sw.js');
+  ok(swA.includes("const CACHE_VERSION = 'test-build-a'"), 'SW A без версии');
+  ok(swB.includes("const CACHE_VERSION = 'test-build-b'"), 'SW B без версии');
+  ok(swA !== swB, 'SW одинаков для разных версий сборки');
+  ok(!swA.includes('__CACHE_VERSION__') && !swA.includes('__PRECACHE__'), 'в sw.js остались плейсхолдеры');
+  const m = /const PRECACHE_URLS = (\[[\s\S]*?\]);/.exec(swA);
+  ok(Boolean(m), 'в sw.js не найден PRECACHE_URLS');
+  const precache = JSON.parse(m[1]);
+  ok(precache.every((u) => u.startsWith('./')), 'в precache есть не относительный URL');
+  for (const url of precache) {
+    if (url === './') continue;
+    ok(fs.existsSync(path.join(outA, url.slice(2))), `precache ссылается на отсутствующий ${url}`);
+  }
+  ok(precache.includes('./index.html') && precache.includes('./app.js') && precache.includes('./backend.bundle.js'), 'неполный precache');
+  const swCheck = spawnSync(process.execPath, ['--check', path.join(outA, 'sw.js')], { encoding: 'utf8' });
+  eq(swCheck.status, 0, 'sw.js синтаксическая ошибка');
+
+  /* 5. version.json и .nojekyll */
+  const verA = JSON.parse(read(outA, 'version.json'));
+  const verB = JSON.parse(read(outB, 'version.json'));
+  eq(verA.version, 'test-build-a', 'version.json A');
+  eq(verB.version, 'test-build-b', 'version.json B');
+  ok(verA.built_at && !Number.isNaN(Date.parse(verA.built_at)), 'version.json без built_at');
+  eq(read(outA, '.nojekyll'), '', '.nojekyll не пустой');
+
+  /* 6. Offline-бандл: ядро на месте, секретов и реальных данных нет */
+  const bundle = read(outA, 'backend.bundle.js');
+  ok(bundle.includes('CardMinderBackend'), 'backend.bundle.js не регистрирует CardMinderBackend');
+  ok(bundle.includes('buildNotificationSchedule'), 'в бандле нет buildNotificationSchedule');
+  ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
+  ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
+  ok(!/https?:\/\//.test(bundle), 'в бандле есть внешние URL');
+  ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundle), 'в бандле есть токен');
+
+  console.log(`ALL PWA BUILD TESTS PASSED (${checks} assertions)`);
+} finally {
+  fs.rmSync(outA, { recursive: true, force: true });
+  fs.rmSync(outB, { recursive: true, force: true });
+}

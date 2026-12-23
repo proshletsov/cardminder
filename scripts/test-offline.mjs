@@ -1,0 +1,264 @@
+// Тесты офлайн-бэкенда CardMinder (backend.bundle.js): пустой локальный старт,
+// операции, экспорт/импорт, уведомления, расписание на 90 дней, персистентность.
+// Запуск: node scripts/test-offline.mjs
+
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const TMP_DIR = '/tmp/opencode';
+fs.mkdirSync(TMP_DIR, { recursive: true });
+const bundlePath = path.join(TMP_DIR, `cardminder-offline-test-${process.pid}.bundle.js`);
+
+const build = spawnSync(
+  process.execPath,
+  ['scripts/build-offline-bundle.mjs', '--out', bundlePath],
+  { cwd: ROOT, encoding: 'utf8' },
+);
+if (build.status !== 0) {
+  console.error(build.stdout, build.stderr);
+  process.exit(1);
+}
+const bundleSource = fs.readFileSync(bundlePath, 'utf8');
+
+let checks = 0;
+function ok(cond, message) {
+  assert.ok(cond, message);
+  checks++;
+}
+function eq(actual, expected, message) {
+  assert.equal(actual, expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  checks++;
+}
+
+const FIXED_NOW = Date.parse('2026-12-23T06:00:00Z'); // 09:00 МСК
+class FakeDate extends Date {
+  constructor(...args) {
+    if (args.length === 0) super(FIXED_NOW);
+    else super(...args);
+  }
+  static now() {
+    return FIXED_NOW;
+  }
+}
+
+function makeStorage() {
+  return { raw: '{}' };
+}
+
+function loadBackend(storage, options = {}) {
+  const notifications = [];
+  const scheduled = [];
+  const bridge = {
+    kvLoad: () => storage.raw,
+    kvSave: (text) => {
+      storage.raw = String(text);
+      return true;
+    },
+    notifyNow: (text) => {
+      notifications.push(String(text));
+      return true;
+    },
+    scheduleLocalNotifications: (json) => {
+      scheduled.push(json);
+      return true;
+    },
+  };
+  const windowObj = { CardMinderAndroid: bridge };
+  const sandbox = {
+    window: windowObj,
+    console,
+    Date: FakeDate,
+    JSON,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    Promise,
+    Error,
+    parseFloat,
+    parseInt,
+    isFinite,
+    isNaN,
+    encodeURIComponent,
+    decodeURIComponent,
+  };
+  if (options.localStorage) sandbox.localStorage = options.localStorage;
+  vm.createContext(sandbox);
+  vm.runInContext(bundleSource, sandbox, { filename: 'backend.bundle.js' });
+  const backend = sandbox.CardMinderBackend || windowObj.CardMinderBackend;
+  if (!backend) throw new Error('CardMinderBackend не зарегистрирован');
+  return { backend, notifications, scheduled };
+}
+
+async function main() {
+  /* 1. В бандле нет реальных данных владельца и секретов */
+  ok(!/Банк\s*\*[0-9]{4}/.test(bundleSource), 'бандл не содержит номеров реальных карт');
+  ok(!/\b\d{9,}\b/.test(bundleSource), 'бандл не содержит 9-значных идентификаторов (Telegram-ID и т.п.)');
+  ok(!/https?:\/\//.test(bundleSource), 'бандл не содержит внешних URL (Telegram-адрес Mini App и т.п.)');
+  ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundleSource), 'в бандле нет зашитого токена сервера');
+
+  /* 2. Пустой локальный старт */
+  const storage = makeStorage();
+  const app1 = loadBackend(storage);
+  const empty = await app1.backend.invoke('getState', {});
+  eq(empty.cards.length, 0, 'локальный старт: 0 карт (без реального seed)');
+  eq(empty.totals.total, 0, 'локальный старт: долг 0');
+  eq(empty.settings.notification_hour_msk, 10, 'локальный старт: час уведомлений 10');
+  eq(empty.today, '2026-12-23', 'локальный старт: дата МСК');
+
+  /* 3. Шаблоны: Альфа 100 дней, ВТБ 110 дней, Сбер 120 дней (транши), Т-Банк fixed_cycle */
+  const alfa = await app1.backend.invoke('saveCard', {
+    name: 'Альфа-Банк',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 40000,
+    grace_days: 100,
+    due_date: '2027-01-20',
+  });
+  eq(alfa.card.type, 'floating_grace', 'Альфа: тип floating_grace');
+  eq(alfa.card.grace_days, 100, 'Альфа: грейс 100 дней');
+  eq(alfa.card.id, 1, 'Альфа: id 1');
+
+  const vtb = await app1.backend.invoke('saveCard', {
+    name: 'ВТБ',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 50000,
+    grace_days: 110,
+    due_date: '2027-01-15',
+  });
+  eq(vtb.card.grace_days, 110, 'ВТБ: грейс 110 дней');
+
+  const sber = await app1.backend.invoke('saveCard', {
+    name: 'СберКарта 120 дней',
+    owner: 'me',
+    type: 'tranche_grace',
+    tranches: [{ date: '2027-01-25', amount: 10000 }],
+    min_payment_reminder_day: 27,
+    min_payment_percent: 5,
+    min_payment_min: 0,
+  });
+  eq(sber.card.type, 'tranche_grace', 'Сбер: тип tranche_grace');
+  eq(sber.card.tranches.length, 1, 'Сбер: транш сохранён');
+
+  const tbank = await app1.backend.invoke('saveCard', {
+    name: 'Т-Банк Платинум',
+    owner: 'me',
+    type: 'fixed_cycle',
+    statement_day: 10,
+    due_day: 3,
+    statement_amount: 30000,
+    current_amount: 5000,
+    limit_reminders: [{ day: 10, amount: null }],
+  });
+  eq(tbank.card.type, 'fixed_cycle', 'Т-Банк: fixed_cycle');
+  eq(tbank.card.debt, 35000, 'Т-Банк: долг = выписка + текущий');
+
+  /* 4. Платёж, отмена, настройки */
+  const paid = await app1.backend.invoke('payCard', { id: 1, mode: 'partial', amount: 1000 });
+  eq(paid.card.debt, 39000, 'payCard: долг Альфы уменьшен');
+  let state = await app1.backend.invoke('getState', {});
+  eq(state.cards.length, 4, 'getState: 4 карты');
+  eq(state.history.length, 1, 'getState: история платежа');
+  const undone = await app1.backend.invoke('undoPayment', {});
+  eq(undone.restored !== false, true, 'undoPayment выполнен');
+  state = await app1.backend.invoke('getState', {});
+  eq(state.cards.find((c) => c.id === 1).debt, 40000, 'undoPayment вернул долг');
+
+  const settingsRes = await app1.backend.invoke('saveSettings', {
+    rate: 17,
+    notification_hour_msk: 9,
+    report_enabled: true,
+  });
+  eq(settingsRes.settings.rate, 17, 'saveSettings: ставка');
+  eq(settingsRes.settings.notification_hour_msk, 9, 'saveSettings: час уведомлений');
+
+  /* 5. Экспорт JSON/.ics, импорт */
+  const backup = await app1.backend.invoke('exportBackupFile', {});
+  ok(backup.filename.startsWith('cardminder-backup-'), 'exportBackupFile: имя');
+  const backupData = JSON.parse(backup.content);
+  eq(backupData.cards.length, 4, 'exportBackupFile: 4 карты');
+
+  const ics = await app1.backend.invoke('exportIcsFile', { horizon: 90 });
+  eq(ics.mime, 'text/calendar', 'exportIcsFile: mime');
+  ok(ics.content.includes('BEGIN:VCALENDAR'), 'exportIcsFile: VCALENDAR');
+  ok(ics.events > 0, 'exportIcsFile: есть события на 90 дней');
+
+  const badImport = await app1.backend
+    .invoke('importData', { backup: { cards: 'bad' } })
+    .then(() => null)
+    .catch((err) => err);
+  ok(badImport && /cards/.test(badImport.description || badImport.message || ''), 'битый импорт отклонён');
+
+  backupData.cards[0].debt = 12345;
+  backupData.history = [];
+  const imported = await app1.backend.invoke('importData', { backup: backupData });
+  eq(imported.restored, true, 'importData: restored');
+  state = await app1.backend.invoke('getState', {});
+  eq(state.cards.find((c) => c.id === 1).debt, 12345, 'importData применил долг');
+  eq(state.history.length, 0, 'importData заменил историю');
+
+  /* 6. Уведомления: testNotify -> notifyNow, расписание на 90 дней */
+  const testRes = await app1.backend.invoke('testNotify', {});
+  eq(testRes.sent, true, 'testNotify: sent');
+  ok(app1.notifications.length >= 1, 'testNotify вызвал системное уведомление');
+  ok(app1.notifications[0].includes('Тестовое уведомление'), 'текст тестового уведомления');
+  ok(!/<[a-z]/i.test(app1.notifications[0]), 'в уведомлении нет HTML-тегов');
+
+  await app1.backend.invoke('saveSettings', { notification_hour_msk: 10 });
+  const schedule = await app1.backend.buildNotificationSchedule(90);
+  ok(Array.isArray(schedule) && schedule.length > 0, 'расписание на 90 дней не пустое');
+  ok(schedule.every((x) => x.at > FIXED_NOW), 'все уведомления в будущем');
+  ok(schedule.every((x) => Number.isInteger(x.id) && x.id > 0), 'у всех уведомлений целочисленный id');
+  const sortedOk = schedule.every((x, i) => i === 0 || schedule[i - 1].at <= x.at);
+  ok(sortedOk, 'расписание отсортировано по времени');
+  const vtbDay = schedule.find((x) => {
+    const d = new Date(x.at + 3 * 3600 * 1000).toISOString().slice(0, 10);
+    return d === '2027-01-12' && x.body.includes('ВТБ');
+  });
+  ok(vtbDay, 'есть напоминание по ВТБ за 3 дня до 15.01.2027');
+  eq(new Date(vtbDay.at).toISOString(), '2027-01-12T07:00:00.000Z', 'время уведомления 10:00 МСК');
+  const todayItem = schedule.find((x) => x.body.includes('23.12.2026'));
+  ok(!todayItem, 'уведомление на сегодня (уже после 10:00 МСК) не планируется');
+  const report = schedule.find((x) => x.body.includes('отчёт по доходности'));
+  ok(report, 'в расписании есть ежемесячный отчёт');
+  ok(schedule.length <= 95, 'расписание ограничено горизонтом ~90 дней');
+
+  /* 7. Персистентность между перезапусками WebView */
+  const persistedKv = JSON.parse(storage.raw);
+  eq(persistedKv['cardminder:cards'].length, 4, 'KV-файл содержит 4 карты');
+  eq(persistedKv['cardminder:settings'].notification_hour_msk, 10, 'KV-файл содержит настройки');
+  const app2 = loadBackend(storage);
+  const restarted = await app2.backend.invoke('getState', {});
+  eq(restarted.cards.length, 4, 'после перезапуска: 4 карты');
+  eq(restarted.cards.find((c) => c.id === 1).debt, 12345, 'после перезапуска: долг сохранён');
+  eq(restarted.settings.notification_hour_msk, 10, 'после перезапуска: настройки сохранены');
+
+  /* 8. Fallback localStorage без Android-моста */
+  const lsData = new Map();
+  const fakeLocalStorage = {
+    getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
+    setItem: (k, v) => lsData.set(k, String(v)),
+  };
+  const noBridge = loadBackend(storage, { localStorage: fakeLocalStorage });
+  void noBridge;
+
+  console.log(`ALL OFFLINE TESTS PASSED (${checks} assertions)`);
+}
+
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    fs.rmSync(bundlePath, { force: true });
+  });

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>CardMinder — беспроцентные периоды</title>
+    <script src="standalone-config.js"></script>
+    <script>
+      // В Android APK (мост CardMinderAndroid) и standalone-режиме внешний скрипт
+      // Telegram не нужен: синхронная загрузка с telegram.org блокирует отрисовку
+      // при недоступной сети (чёрный экран). В Telegram/веб-версии подключаем как раньше.
+      if (
+        !window.CardMinderAndroid &&
+        !(window.CARDMINDER_STANDALONE && window.CARDMINDER_STANDALONE.baseUrl)
+      ) {
+        document.write(
+          '<script src="https://telegram.org/js/telegram-web-app.js"><\/script>',
+        );
+      }
+    </script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="app-header">
+        <div class="brand">
+          <span class="brand-logo">💳</span>
+          <div>
+            <div class="brand-title">CardMinder</div>
+            <div class="brand-subtitle">Беспроцентные периоды</div>
+          </div>
+        </div>
+        <button
+          id="refresh-btn"
+          class="icon-btn"
+          type="button"
+          data-action="refresh"
+          title="Обновить"
+          aria-label="Обновить"
+        >
+          ⟳
+        </button>
+      </header>
+
+      <main id="view" class="view" aria-live="polite">
+        <div class="loader"><div class="spinner"></div><div>Загрузка…</div></div>
+      </main>
+
+      <nav class="tabbar" id="tabbar" aria-label="Разделы">
+        <button class="tab-btn active" type="button" data-tab="payments">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2.5" y="5" width="19" height="14" rx="3" />
+              <path d="M2.5 10h19" />
+            </svg>
+          </span>
+          <span>Платежи</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="debt">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 19V5M4 19h16" />
+              <path d="M8 15l3-4 3 2 4-6" />
+            </svg>
+          </span>
+          <span>Долг</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="timeline">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+              <path d="M10 21h4" />
+            </svg>
+          </span>
+          <span>Уведомления</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="backup">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12" />
+              <path d="M8 7l4-4 4 4" />
+              <path d="M4 15v3a3 3 0 003 3h10a3 3 0 003-3v-3" />
+            </svg>
+          </span>
+          <span>Бэкап</span>
+        </button>
+      </nav>
+    </div>
+
+    <div id="modal-root"></div>
+    <div id="pull-indicator" class="pull-indicator" aria-hidden="true">Потяните для обновления</div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <input id="import-input" type="file" accept=".json,application/json" hidden />
+
+    <script src="app.js"></script>
+  </body>
+</html>

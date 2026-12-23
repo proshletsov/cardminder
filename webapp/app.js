@@ -1,0 +1,3452 @@
+/* CardMinder Mini App — чистый JS без сборщика.
+ * Telegram.WebApp + Serverless.call, тёмный мобильный интерфейс. */
+
+(function () {
+  'use strict';
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const ANDROID_BRIDGE = window.CardMinderAndroid || null;
+  const STANDALONE_CFG =
+    window.CARDMINDER_STANDALONE &&
+    typeof window.CARDMINDER_STANDALONE === 'object' &&
+    window.CARDMINDER_STANDALONE.baseUrl
+      ? window.CARDMINDER_STANDALONE
+      : null;
+  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE);
+  let APP_MODE = null; // 'local' | 'server' | 'telegram'; null — экран выбора режима
+  let APP_SERVER = { baseUrl: '', token: '' };
+
+  function readNativeConfig() {
+    if (!ANDROID_BRIDGE || typeof ANDROID_BRIDGE.getConfig !== 'function') return null;
+    try {
+      const parsed = JSON.parse(String(ANDROID_BRIDGE.getConfig() || '{}'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function initAppConfig() {
+    if (ANDROID_BRIDGE) {
+      const cfg = readNativeConfig() || {};
+      APP_SERVER = {
+        baseUrl: String(cfg.baseUrl || '').trim(),
+        token: String(cfg.token || '').trim(),
+      };
+      APP_MODE = cfg.mode === 'local' || cfg.mode === 'server' ? cfg.mode : null;
+      // Старый APK хранил base_url/token без app_mode — для нового APK это ручной ввод.
+      if (!APP_MODE) APP_SERVER = { baseUrl: APP_SERVER.baseUrl, token: '' };
+      return;
+    }
+    if (STANDALONE_CFG) {
+      APP_MODE = 'server';
+      APP_SERVER = {
+        baseUrl: String(STANDALONE_CFG.baseUrl || '').replace(/\/+$/, ''),
+        token: String(STANDALONE_CFG.token || ''),
+      };
+      return;
+    }
+    APP_MODE = 'telegram';
+  }
+  initAppConfig();
+
+  const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  const OWNERS = [
+    { key: 'all', label: 'Все' },
+    { key: 'me', label: 'Я' },
+    { key: 'wife', label: 'Жена' },
+    { key: 'father', label: 'Отец' },
+  ];
+
+  const MONTHS_NOM = [
+    'Январь',
+    'Февраль',
+    'Март',
+    'Апрель',
+    'Май',
+    'Июнь',
+    'Июль',
+    'Август',
+    'Сентябрь',
+    'Октябрь',
+    'Ноябрь',
+    'Декабрь',
+  ];
+
+  const TYPE_OPTIONS = [
+    { value: 'fixed_cycle', label: 'Фиксированный цикл (выписка/платёж)' },
+    { value: 'end_of_month_offset', label: 'Конец месяца − запас дней' },
+    { value: 'floating_grace', label: 'Плавающий грейс (дата + дни)' },
+    { value: 'tranche_grace', label: 'Траншевый грейс (Сбер 120 дней)' },
+    { value: 'kubyshka', label: 'Кубышка (Т-Банк, +6 дней)' },
+    { value: 'installment_schedule', label: 'График списаний (Яндекс Сплит)' },
+  ];
+
+  // Шаблоны карт (обезличенные: без номеров карт, сумм долгов и владельцев).
+  const CARD_TEMPLATES = [
+    {
+      key: 'alfa100',
+      label: 'Альфа-Банк · 100 дней',
+      hint: 'Плавающий грейс 100 дней',
+      card: { type: 'floating_grace', name: 'Альфа-Банк', grace_days: 100 },
+    },
+    {
+      key: 'vtb110',
+      label: 'ВТБ · 110 дней',
+      hint: 'Плавающий грейс 110 дней',
+      card: { type: 'floating_grace', name: 'ВТБ', grace_days: 110 },
+    },
+    {
+      key: 'wb',
+      label: 'WB Кэш · конец месяца − 1 день',
+      hint: 'Дедлайн за 1 день до конца месяца',
+      card: { type: 'end_of_month_offset', name: 'WB Кэш', offset_days: 1 },
+    },
+    {
+      key: 'sber120',
+      label: 'Сбер · 120 дней',
+      hint: 'Траншевый грейс, транши обычно 25-го, мин. платёж 5%',
+      card: {
+        type: 'tranche_grace',
+        name: 'СберКарта 120 дней',
+        min_payment_reminder_day: 27,
+        min_payment_percent: 5,
+        min_payment_min: 0,
+        tranches: [],
+      },
+    },
+    {
+      key: 'sberfix',
+      label: 'Сбер · Фикс',
+      hint: 'Дедлайн за 1 день до конца месяца',
+      card: { type: 'end_of_month_offset', name: 'СберКарта Фикс', offset_days: 1 },
+    },
+    {
+      key: 'tbank10',
+      label: 'Т-Банк Платинум · выписка 10, платёж 3',
+      hint: 'Фиксированный цикл + напоминание о лимите',
+      card: {
+        type: 'fixed_cycle',
+        name: 'Т-Банк Платинум',
+        statement_day: 10,
+        due_day: 3,
+        limit_reminders: [{ day: 10, amount: null }],
+        current_amount: 0,
+      },
+    },
+    {
+      key: 'tbank25',
+      label: 'Т-Банк Кредитка · выписка 25, платёж 18',
+      hint: 'Фиксированный цикл + напоминание о лимите',
+      card: {
+        type: 'fixed_cycle',
+        name: 'Т-Банк Кредитка',
+        statement_day: 25,
+        due_day: 18,
+        limit_reminders: [{ day: 25, amount: null }],
+        current_amount: 0,
+      },
+    },
+    {
+      key: 'kubyshka',
+      label: 'Т-Банк Кубышка · 6 дней',
+      hint: 'Возврат через 6 дней или своя дата',
+      card: { type: 'kubyshka', name: 'Т-Банк Кубышка', default_days: 6 },
+    },
+    {
+      key: 'split',
+      label: 'Яндекс Сплит · график',
+      hint: 'График списаний (1-е и 16-е) и кредитный лимит',
+      card: {
+        type: 'installment_schedule',
+        name: 'Яндекс Сплит',
+        credit_limit: 250000,
+        off_schedule_amount: 0,
+        schedule: [],
+      },
+    },
+  ];
+
+  function findCardTemplate(key) {
+    for (let i = 0; i < CARD_TEMPLATES.length; i++) {
+      if (CARD_TEMPLATES[i].key === key) return CARD_TEMPLATES[i];
+    }
+    return null;
+  }
+
+  function loadOwnerFilter() {
+    try {
+      const saved = localStorage.getItem('cardminder_owner_filter');
+      if (saved === 'all' || saved === 'me' || saved === 'wife' || saved === 'father') return saved;
+    } catch (err) {
+      /* noop */
+    }
+    return 'all';
+  }
+
+  const state = {
+    tab: 'payments',
+    loading: true,
+    error: null,
+    data: null,
+    ownerFilter: loadOwnerFilter(),
+    busy: false,
+    editId: null,
+    editOpts: null,
+    pendingImport: null,
+    pendingImportName: '',
+    deepLinkHandled: false,
+    timelineHorizon: 90,
+    searchQuery: '',
+    urgentOnly: false,
+    offline: false,
+    cachedAt: null,
+    onboardingChecked: false,
+    setup: false,
+  };
+
+  let toastTimer = null;
+
+  const viewEl = document.getElementById('view');
+  const modalRoot = document.getElementById('modal-root');
+  const pullEl = document.getElementById('pull-indicator');
+  const toastEl = document.getElementById('toast');
+  const importInput = document.getElementById('import-input');
+  const tabbarEl = document.getElementById('tabbar');
+
+  /* ---------------- Telegram theme ---------------- */
+
+  function parseHexColor(value) {
+    const s = String(value || '').trim();
+    const m = /^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(s);
+    if (!m) return null;
+    let hex = m[1];
+    if (hex.length === 3) hex = hex.split('').map(function (c) { return c + c; }).join('');
+    return {
+      r: parseInt(hex.slice(0, 2), 16),
+      g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16),
+    };
+  }
+
+  function rgbToHex(rgb) {
+    const to = function (n) {
+      return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    };
+    return '#' + to(rgb.r) + to(rgb.g) + to(rgb.b);
+  }
+
+  function mixHex(a, b, t) {
+    const ca = parseHexColor(a) || { r: 0, g: 0, b: 0 };
+    const cb = parseHexColor(b) || { r: 255, g: 255, b: 255 };
+    return rgbToHex({
+      r: ca.r + (cb.r - ca.r) * t,
+      g: ca.g + (cb.g - ca.g) * t,
+      b: ca.b + (cb.b - ca.b) * t,
+    });
+  }
+
+  function darkenHex(color, amount) {
+    return mixHex(color, '#000000', amount);
+  }
+
+  function lightenHex(color, amount) {
+    return mixHex(color, '#ffffff', amount);
+  }
+
+  function hexToRgba(color, alpha) {
+    const c = parseHexColor(color) || { r: 0, g: 0, b: 0 };
+    return 'rgba(' + c.r + ', ' + c.g + ', ' + c.b + ', ' + alpha + ')';
+  }
+
+  function luminance(color) {
+    const c = parseHexColor(color);
+    if (!c) return 0;
+    return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+  }
+
+  function applyTelegramTheme() {
+    const root = document.documentElement;
+    const tp = (tg && tg.themeParams) || {};
+    const scheme = tg && tg.colorScheme ? tg.colorScheme : '';
+    const providedBg = tp.bg_color || tp.secondary_bg_color || '';
+    const isDark = scheme
+      ? scheme === 'dark'
+      : providedBg
+        ? luminance(providedBg) < 0.5
+        : true;
+    root.dataset.theme = isDark ? 'dark' : 'light';
+
+    let palette;
+    if (!isDark) {
+      const bg = tp.secondary_bg_color || '#f0f3f8';
+      const card = tp.bg_color || '#ffffff';
+      const text = tp.text_color || '#111827';
+      const muted = tp.hint_color || '#5f6b7a';
+      const accent = tp.button_color || '#2f6fe0';
+      const bgElev = mixHex(bg, card, 0.55);
+      const card2 = mixHex(card, text, 0.05);
+      const tile = mixHex(card, text, 0.08);
+      palette = {
+        '--bg': bg,
+        '--bg-elev': bgElev,
+        '--card': card,
+        '--card-2': card2,
+        '--tile': tile,
+        '--border': hexToRgba(text, 0.1),
+        '--border-strong': hexToRgba(text, 0.17),
+        '--text': text,
+        '--muted': muted,
+        '--hint': mixHex(muted, bg, 0.3),
+        '--accent': accent,
+        '--accent-2': darkenHex(accent, 0.12),
+        '--accent-soft': hexToRgba(accent, 0.13),
+        '--accent-border': hexToRgba(accent, 0.4),
+        '--accent-text': darkenHex(accent, 0.15),
+        '--accent-text-strong': darkenHex(accent, 0.3),
+        '--hero-bg': 'linear-gradient(145deg, ' + card + ', ' + bgElev + ')',
+        '--tabbar-bg': hexToRgba(bg, 0.94),
+        '--owner-filter-fade': hexToRgba(bg, 0),
+        '--shadow': '0 10px 26px rgba(15, 23, 42, 0.12)',
+        '--backdrop': 'rgba(15, 23, 42, 0.42)',
+      };
+    } else {
+      const bg = tp.bg_color || '#0f1115';
+      const card = tp.secondary_bg_color || '#1a1f27';
+      const text = tp.text_color || '#f4f5f7';
+      const muted = tp.hint_color || '#9aa3b2';
+      const accent = tp.button_color || '#3d8bfd';
+      const bgElev = mixHex(bg, card, 0.5);
+      const card2 = mixHex(card, text, 0.05);
+      const tile = mixHex(card, text, 0.1);
+      palette = {
+        '--bg': bg,
+        '--bg-elev': bgElev,
+        '--card': card,
+        '--card-2': card2,
+        '--tile': tile,
+        '--border': hexToRgba(text, 0.1),
+        '--border-strong': hexToRgba(text, 0.18),
+        '--text': text,
+        '--muted': muted,
+        '--hint': mixHex(muted, bg, 0.25),
+        '--accent': accent,
+        '--accent-2': darkenHex(accent, 0.12),
+        '--accent-soft': hexToRgba(accent, 0.18),
+        '--accent-border': hexToRgba(accent, 0.45),
+        '--accent-text': lightenHex(accent, 0.35),
+        '--accent-text-strong': lightenHex(accent, 0.55),
+        '--hero-bg': 'linear-gradient(145deg, ' + mixHex(card, accent, 0.08) + ', ' + bg + ')',
+        '--tabbar-bg': hexToRgba(bg, 0.94),
+        '--owner-filter-fade': hexToRgba(bg, 0),
+        '--shadow': '0 12px 30px rgba(0, 0, 0, 0.4)',
+        '--backdrop': 'rgba(0, 0, 0, 0.62)',
+      };
+    }
+    Object.keys(palette).forEach(function (key) {
+      root.style.setProperty(key, palette[key]);
+    });
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+    const bg = palette['--bg'];
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+    try {
+      if (tg) {
+        tg.setHeaderColor && tg.setHeaderColor(bg);
+        tg.setBackgroundColor && tg.setBackgroundColor(bg);
+        tg.setBottomBarColor && tg.setBottomBarColor(bg);
+      }
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  /* ---------------- Автономная тема (без Telegram) ---------------- */
+
+  function applyStandaloneTheme(prefersLight) {
+    const root = document.documentElement;
+    const theme = prefersLight ? 'light' : 'dark';
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+    const bg = prefersLight ? '#f0f3f8' : '#0f1115';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+    try {
+      if (window.CardMinderAndroid && window.CardMinderAndroid.setSystemBars) {
+        window.CardMinderAndroid.setSystemBars(bg, prefersLight);
+      }
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  function initStandaloneTheme() {
+    let mq = null;
+    try {
+      mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    } catch (err) {
+      mq = null;
+    }
+    applyStandaloneTheme(Boolean(mq && mq.matches));
+    if (mq) {
+      const onChange = function (ev) {
+        applyStandaloneTheme(Boolean(ev && ev.matches));
+      };
+      if (mq.addEventListener) mq.addEventListener('change', onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+  }
+
+  /* ---------------- Telegram ---------------- */
+
+  function initTelegram() {
+    if (!tg) {
+      if (STANDALONE) initStandaloneTheme();
+      else document.documentElement.dataset.theme = 'dark';
+      return;
+    }
+    try {
+      tg.ready();
+      tg.expand();
+      applyTelegramTheme();
+      if (tg.onEvent) tg.onEvent('themeChanged', applyTelegramTheme);
+      tg.disableVerticalSwipes && tg.disableVerticalSwipes();
+      if (tg.BackButton) {
+        tg.BackButton.onClick(function () {
+          if (modalRoot.innerHTML.trim()) closeModal();
+          else if (state.tab !== 'payments') switchTab('payments');
+        });
+      }
+    } catch (err) {
+      console.warn('Telegram init warning', err);
+    }
+    updateBackButton();
+  }
+
+  function updateBackButton() {
+    if (!tg || !tg.BackButton) return;
+    try {
+      const hasModal = Boolean(modalRoot.innerHTML.trim());
+      if (hasModal || state.tab !== 'payments') tg.BackButton.show();
+      else tg.BackButton.hide();
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  function haptic(kind) {
+    const hf = tg && tg.HapticFeedback;
+    if (!hf) return;
+    try {
+      if (kind === 'success' || kind === 'error' || kind === 'warning') {
+        hf.notificationOccurred(kind);
+      } else if (kind === 'selection') {
+        hf.selectionChanged();
+      } else {
+        hf.impactOccurred('light');
+      }
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  /* ---------------- API ---------------- */
+
+  function makeEndpointError(message, type, parameters) {
+    const error = new Error(message);
+    if (type) error.type = type;
+    if (parameters) error.parameters = parameters;
+    return error;
+  }
+
+  function callEndpoint(name, payload) {
+    if (APP_MODE === 'local') {
+      if (!window.CardMinderBackend || typeof window.CardMinderBackend.invoke !== 'function') {
+        return Promise.reject(new Error('Локальный бэкенд не загружен'));
+      }
+      return Promise.resolve()
+        .then(function () {
+          return window.CardMinderBackend.invoke(name, payload || {});
+        })
+        .catch(function (err) {
+          const message =
+            err && (err.description || err.message)
+              ? err.description || err.message
+              : 'Ошибка локального запроса';
+          throw makeEndpointError(message, err && err.type, err && err.parameters);
+        });
+    }
+    if (APP_MODE === 'server') {
+      const baseUrl = String(APP_SERVER.baseUrl || '').replace(/\/+$/, '');
+      if (!baseUrl) return Promise.reject(new Error('Не указан адрес сервера'));
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-CardMinder-Client': 'android',
+      };
+      if (APP_SERVER.token) headers.Authorization = 'Bearer ' + APP_SERVER.token;
+      return fetch(baseUrl + '/api/' + name, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(payload || {}),
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch (err) {
+            data = null;
+          }
+          if (!res.ok) {
+            const message =
+              (data && (data.description || data.message)) ||
+              'Ошибка запроса (' + res.status + ')';
+            throw makeEndpointError(
+              message,
+              data && data.type,
+              data && data.parameters,
+            );
+          }
+          return data || {};
+        });
+      });
+    }
+    if (!tg || !tg.Serverless || typeof tg.Serverless.call !== 'function') {
+      return Promise.reject(new Error('Откройте Mini App из Telegram'));
+    }
+    return new Promise(function (resolve, reject) {
+      tg.Serverless.call(name, payload || {}, function (err, result) {
+        if (err) {
+          const message = err.message || err.description || 'Ошибка запроса';
+          reject(makeEndpointError(message, err.type, err.parameters));
+          return;
+        }
+        resolve(result);
+      });
+    });
+  }
+
+  function deliverFile(filename, mime, content) {
+    if (window.CardMinderAndroid && typeof window.CardMinderAndroid.saveFile === 'function') {
+      try {
+        const nativeMessage = window.CardMinderAndroid.saveFile(
+          filename,
+          mime || 'application/octet-stream',
+          content || '',
+        );
+        const msg = String(nativeMessage || '');
+        if (/^(Ошибка|Не удалось)/.test(msg)) {
+          return { saved: false, native: true, message: msg };
+        }
+        return {
+          saved: true,
+          native: true,
+          message: msg || 'Файл сохранён в Загрузки',
+        };
+      } catch (err) {
+        console.warn('native saveFile failed', err);
+      }
+    }
+    try {
+      const blob = new Blob([content || ''], { type: mime || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1500);
+      return { saved: true, native: false, message: 'Файл сохранён: ' + filename };
+    } catch (err) {
+      return { saved: false, message: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  /* ---------------- Форматирование ---------------- */
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function round2(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round((n + Number.EPSILON) * 100) / 100;
+  }
+
+  function fmtNumber(value) {
+    const rounded = round2(value);
+    const sign = rounded < 0 ? '−' : '';
+    const abs = Math.abs(rounded);
+    const isInt = Math.abs(abs - Math.round(abs)) < 0.005;
+    const fixed = isInt ? String(Math.round(abs)) : abs.toFixed(2);
+    const parts = fixed.split('.');
+    const grouped = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return sign + grouped + (parts[1] ? ',' + parts[1] : '');
+  }
+
+  function fmtMoney(value) {
+    return fmtNumber(value) + ' ₽';
+  }
+
+  function parseDecimal(value) {
+    const s = String(value == null ? '' : value)
+      .replace(/\s+/g, '')
+      .replace(',', '.');
+    if (!s) return NaN;
+    return Number(s);
+  }
+
+  function mskDateString(ms) {
+    const d = new Date((ms == null ? Date.now() : ms) + MSK_OFFSET_MS);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function todayStr() {
+    return (state.data && state.data.today) || mskDateString();
+  }
+
+  function formatDateRu(dateStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return '—';
+    const p = String(dateStr).split('-');
+    return p[2] + '.' + p[1] + '.' + p[0];
+  }
+
+  function formatMonthRu(yyyyMm) {
+    const m = /^(\d{4})-(\d{2})$/.exec(String(yyyyMm || ''));
+    if (!m) return String(yyyyMm || '—');
+    const idx = Number(m[2]) - 1;
+    return (MONTHS_NOM[idx] || m[2]) + ' ' + m[1];
+  }
+
+  function formatDateTimeMsk(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '';
+    const d = new Date(t + MSK_OFFSET_MS);
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = d.getUTCFullYear();
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const min = String(d.getUTCMinutes()).padStart(2, '0');
+    return dd + '.' + mm + '.' + yyyy + ' ' + hh + ':' + min;
+  }
+
+  function addDaysClient(dateStr, days) {
+    const t = Date.parse(dateStr + 'T00:00:00Z');
+    if (!Number.isFinite(t)) return dateStr;
+    return new Date(t + days * DAY_MS).toISOString().slice(0, 10);
+  }
+
+  function daysBetweenClient(fromDate, toDate) {
+    const a = Date.parse(fromDate + 'T00:00:00Z');
+    const b = Date.parse(toDate + 'T00:00:00Z');
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return Math.round((b - a) / DAY_MS);
+  }
+
+  function toast(text, kind) {
+    if (!toastEl) return;
+    toastEl.textContent = text;
+    toastEl.className = 'toast show' + (kind === 'error' ? ' error' : '');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.className = 'toast';
+    }, 2600);
+  }
+
+  /* ---------------- Загрузка ---------------- */
+
+  function stateCacheKey() {
+    if (APP_MODE === 'local') return 'cardminder_state_cache_local_v2';
+    if (APP_MODE === 'server') {
+      const serverKey = String(APP_SERVER.baseUrl || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      return 'cardminder_state_cache_server_v2_' + serverKey;
+    }
+    return 'cardminder_state_cache';
+  }
+
+  function loadStateCache() {
+    try {
+      const raw = localStorage.getItem(stateCacheKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.data && typeof parsed.data === 'object') return parsed;
+    } catch (err) {
+      /* noop */
+    }
+    return null;
+  }
+
+  function saveStateCache(data) {
+    try {
+      localStorage.setItem(
+        stateCacheKey(),
+        JSON.stringify({ at: Date.now(), data: data }),
+      );
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  function syncLocalNotifications() {
+    if (APP_MODE !== 'local' || !ANDROID_BRIDGE) return;
+    if (typeof ANDROID_BRIDGE.scheduleLocalNotifications !== 'function') return;
+    if (!window.CardMinderBackend || typeof window.CardMinderBackend.buildNotificationSchedule !== 'function') {
+      return;
+    }
+    try {
+      Promise.resolve(window.CardMinderBackend.buildNotificationSchedule(90))
+        .then(function (items) {
+          try {
+            ANDROID_BRIDGE.scheduleLocalNotifications(JSON.stringify(items || []));
+          } catch (err) {
+            console.warn('scheduleLocalNotifications failed', err);
+          }
+        })
+        .catch(function (err) {
+          console.warn('buildNotificationSchedule failed', err);
+        });
+    } catch (err) {
+      console.warn('syncLocalNotifications failed', err);
+    }
+  }
+
+  async function refresh() {
+    state.loading = true;
+    state.error = null;
+    render();
+    try {
+      const data = await callEndpoint('getState', {});
+      state.data = data;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      saveStateCache(data);
+      if (APP_MODE === 'local') syncLocalNotifications();
+    } catch (err) {
+      state.error = err && err.message ? err.message : String(err);
+      const cached = loadStateCache();
+      if (cached) {
+        state.data = cached.data;
+        state.cachedAt = cached.at || null;
+        state.offline = true;
+      } else if (state.data) {
+        state.offline = true;
+        toast('⚠️ ' + state.error, 'error');
+      }
+    } finally {
+      state.loading = false;
+      render();
+      maybeOpenDeepLink();
+      maybeShowOnboarding();
+    }
+  }
+
+  /* ---------------- Выбор режима: локально / сервер ---------------- */
+
+  function setAppModeUi() {
+    const showSetup = Boolean(ANDROID_BRIDGE && !APP_MODE);
+    const tabbar = document.getElementById('tabbar');
+    if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
+    const refreshBtn = document.getElementById('refresh-btn');
+    if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
+  }
+
+  function renderSetupHtml(errorText) {
+    const savedUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
+    return (
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">💳</div><div class="setup-title">CardMinder</div><div class="setup-subtitle">Выберите, где хранить данные</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-option-title">📱 Локально на телефоне</div>' +
+      '<div class="field-hint">Данные хранятся только на этом устройстве, интернет не нужен. Список карт начнётся с нуля — можно добавить карту из шаблона (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или пустую. Уведомления и .ics работают локально.</div>' +
+      '<button type="button" class="btn btn-primary" data-action="setup-local">Выбрать локальный режим</button>' +
+      '</div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-option-title">🌐 Подключиться к серверу</div>' +
+      '<div class="field-hint">Сервер CardMinder в домашней сети или на своём хосте. Нужны адрес и токен.</div>' +
+      '<div class="field"><label for="setup-url">Адрес сервера</label><input id="setup-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
+      esc(savedUrl) +
+      '"></div>' +
+      '<div class="field"><label for="setup-token">Токен</label><input id="setup-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
+      '<div class="setup-error" id="setup-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="setup-server-connect">Проверить и подключить</button>' +
+      '</div>' +
+      '<div class="field-hint">Режим можно сменить позже во вкладке «Бэкап» → «Режим и сервер».</div>' +
+      '</div>'
+    );
+  }
+
+  function showSetupScreen(errorText) {
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    if (viewEl) viewEl.innerHTML = renderSetupHtml(errorText);
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function activateMode() {
+    state.setup = false;
+    state.loading = true;
+    state.error = null;
+    state.data = null;
+    state.offline = false;
+    state.cachedAt = null;
+    state.deepLinkHandled = false;
+    state.pendingImport = null;
+    setAppModeUi();
+    closeModal();
+    refresh();
+  }
+
+  function chooseLocalMode() {
+    if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
+      try {
+        ANDROID_BRIDGE.saveConfig('local', '', '');
+      } catch (err) {
+        /* noop */
+      }
+    }
+    APP_MODE = 'local';
+    activateMode();
+  }
+
+  function connectServerTo(urlInput, tokenInput, errorEl, btn) {
+    const url = String(urlInput || '').trim().replace(/\/+$/, '');
+    const token = String(tokenInput || '').trim();
+    if (errorEl) errorEl.textContent = '';
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+      if (errorEl) errorEl.textContent = 'Адрес должен начинаться с http:// или https://';
+      return Promise.resolve(false);
+    }
+    if (!token) {
+      if (errorEl) errorEl.textContent = 'Введите токен сервера';
+      return Promise.resolve(false);
+    }
+    if (btn) btn.disabled = true;
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
+    return fetch(url + '/api/health', { method: 'GET' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('Сервер недоступен (HTTP ' + res.status + ')');
+        return res.json();
+      })
+      .then(function (health) {
+        if (!health || health.app !== 'cardminder') throw new Error('Это не сервер CardMinder');
+        return fetch(url + '/api/getState', { method: 'POST', headers: headers, body: '{}' });
+      })
+      .then(function (res) {
+        if (res.status === 401 || res.status === 403) throw new Error('Неверный токен сервера');
+        if (!res.ok) throw new Error('Ошибка сервера (HTTP ' + res.status + ')');
+        return res.json();
+      })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.cards)) throw new Error('Сервер вернул неожиданный ответ');
+        if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
+          try {
+            ANDROID_BRIDGE.saveConfig('server', url, token);
+          } catch (err) {
+            /* noop */
+          }
+        }
+        APP_MODE = 'server';
+        APP_SERVER = { baseUrl: url, token: token };
+        return true;
+      })
+      .catch(function (err) {
+        const msg = err && err.message ? err.message : String(err);
+        const friendly = /Failed to fetch|NetworkError|Load failed/i.test(msg)
+          ? 'Не удалось подключиться к серверу — проверьте адрес и сеть'
+          : msg;
+        if (errorEl) errorEl.textContent = friendly;
+        return false;
+      })
+      .then(function (ok) {
+        if (btn) btn.disabled = false;
+        return ok;
+      });
+  }
+
+  function openModeSettingsModal() {
+    const isLocal = APP_MODE === 'local';
+    const currentUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚙️ Режим и сервер</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Сейчас: <b>' +
+      (isLocal ? '📱 Локально на этом телефоне' : '🌐 Сервер ' + esc(currentUrl)) +
+      '</b></div><div class="field-hint">Данные локального и серверного режимов хранятся отдельно и не синхронизируются автоматически. Для переноса используйте JSON-бэкап.</div></div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">📱 Локально</div>' +
+      '<div class="field-hint">Данные только на этом устройстве; интернет не нужен.</div>' +
+      '<button type="button" class="btn ' +
+      (isLocal ? 'btn-primary' : 'btn-ghost') +
+      '" data-modal-action="mode-local">' +
+      (isLocal ? 'Текущий локальный режим' : 'Перейти в локальный режим') +
+      '</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">🌐 Свой сервер</div>' +
+      '<div class="field"><label for="mode-url">Адрес сервера</label><input id="mode-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
+      esc(currentUrl) +
+      '"></div>' +
+      '<div class="field"><label for="mode-token">Токен</label><input id="mode-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
+      '<div class="setup-error" id="mode-error"></div>' +
+      '<button type="button" class="btn ' +
+      (!isLocal ? 'btn-primary' : 'btn-ghost') +
+      '" data-modal-action="mode-server-connect">Проверить и подключить сервер</button>' +
+      '</div>';
+    openModal(html);
+  }
+
+  function maybeOpenDeepLink() {
+    if (state.deepLinkHandled || !state.data) return;
+    state.deepLinkHandled = true;
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      let cardId = Number(params.get('card'));
+      let mode = params.get('pay') === 'partial' ? 'partial' : 'full';
+      if (!Number.isFinite(cardId) || cardId <= 0) {
+        const start = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+        const m = /^pay_(\d+)(_partial)?$/.exec(String(start || ''));
+        if (m) {
+          cardId = Number(m[1]);
+          if (m[2]) mode = 'partial';
+        }
+      }
+      if (Number.isFinite(cardId) && cardId > 0 && getCard(cardId)) {
+        openPayModal(cardId, { mode: mode });
+      }
+    } catch (err) {
+      console.warn('deep link warning', err);
+    }
+  }
+
+  function switchTab(tab) {
+    if (state.tab === tab) return;
+    state.tab = tab;
+    haptic('selection');
+    closeModal();
+    render();
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  /* ---------------- Рендер ---------------- */
+
+  function render() {
+    if (!viewEl || state.setup) return;
+    Array.prototype.forEach.call(tabbarEl.querySelectorAll('[data-tab]'), function (btn) {
+      btn.classList.toggle('active', btn.dataset.tab === state.tab);
+    });
+    updateBackButton();
+
+    if (state.loading && !state.data) {
+      viewEl.innerHTML =
+        '<div class="loader"><div class="spinner"></div><div>Загрузка…</div></div>';
+      return;
+    }
+    if (state.error && !state.data) {
+      viewEl.innerHTML =
+        '<div class="error-box">Не удалось загрузить данные: ' +
+        esc(state.error) +
+        '<br><br><button type="button" class="btn btn-primary" data-action="refresh">Повторить</button></div>';
+      return;
+    }
+    if (!state.data) return;
+
+    let html;
+    if (state.tab === 'payments') html = renderPaymentsHtml();
+    else if (state.tab === 'debt') html = renderDebtHtml();
+    else if (state.tab === 'timeline') html = renderTimelineHtml();
+    else html = renderBackupHtml();
+
+    if (state.offline) {
+      const when = state.cachedAt
+        ? ' от ' + formatDateTimeMsk(new Date(state.cachedAt).toISOString())
+        : '';
+      html =
+        '<div class="offline-banner">📴 Офлайн-режим: показаны последние сохранённые данные' +
+        esc(when) +
+        '. Изменения не сохранятся, пока нет связи.</div>' +
+        html;
+    }
+    viewEl.innerHTML = html;
+
+    if (state.tab === 'debt') updateSavingsPreview();
+  }
+
+  function sumForFilter(filter) {
+    const cards = state.data.cards || [];
+    return cards.reduce(function (sum, c) {
+      if (filter !== 'all' && c.owner !== filter) return sum;
+      const debt = Number(c.debt) || 0;
+      return sum + (debt > 0 ? debt : 0);
+    }, 0);
+  }
+
+  function renderPaymentsHtml() {
+    const d = state.data;
+    const cards = d.cards || [];
+    const query = state.searchQuery.trim().toLowerCase();
+    let filtered =
+      state.ownerFilter === 'all'
+        ? cards.slice()
+        : cards.filter(function (c) {
+            return c.owner === state.ownerFilter;
+          });
+    if (state.urgentOnly) {
+      filtered = filtered.filter(function (c) {
+        return c.active && c.days_left != null && c.days_left <= 2;
+      });
+    }
+    if (query) {
+      filtered = filtered.filter(function (c) {
+        const hay = [c.name, c.type_label, c.owner_label, c.note || '', c.type]
+          .join(' ')
+          .toLowerCase();
+        return hay.indexOf(query) >= 0;
+      });
+    }
+    const filterSum = round2(
+      filtered.reduce(function (sum, c) {
+        const debt = Number(c.debt) || 0;
+        return sum + (debt > 0 ? debt : 0);
+      }, 0),
+    );
+    const activeCount = filtered.filter(function (c) {
+      return c.active;
+    }).length;
+
+    const chips = OWNERS.map(function (o) {
+      const sum = sumForFilter(o.key);
+      const active = state.ownerFilter === o.key ? ' active' : '';
+      return (
+        '<button type="button" class="owner-chip' +
+        active +
+        '" data-action="set-owner" data-owner="' +
+        o.key +
+        '"><span>' +
+        esc(o.label) +
+        '</span><span class="chip-sum">' +
+        fmtMoney(sum) +
+        '</span></button>'
+      );
+    }).join('');
+
+    const activeCards = filtered.filter(function (c) {
+      return c.active;
+    });
+    const inactiveCards = filtered.filter(function (c) {
+      return !c.active;
+    });
+    let cardsHtml = '';
+    if (!filtered.length) {
+      cardsHtml =
+        '<div class="section-card"><div class="section-subtitle" style="margin:0">Карт пока нет. Нажмите «+ Добавить карту» — можно выбрать шаблон (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или создать пустую карту.</div></div>';
+    } else {
+      if (activeCards.length) {
+        cardsHtml += activeCards.map(renderCardHtml).join('');
+      } else {
+        cardsHtml +=
+          '<div class="section-card"><div class="section-subtitle" style="margin:0">Активных карт по фильтру нет.</div></div>';
+      }
+      if (inactiveCards.length) {
+        cardsHtml +=
+          '<details class="inactive-section"><summary>Неактивные / без долга (' +
+          inactiveCards.length +
+          ')</summary><div class="inactive-list">' +
+          inactiveCards.map(renderCardHtml).join('') +
+          '</div></details>';
+      }
+    }
+
+    return (
+      '<div class="payments-tools">' +
+      '<input id="card-search" class="search-input" type="search" autocomplete="off" placeholder="Поиск карты, банка, владельца…" value="' +
+      esc(state.searchQuery) +
+      '">' +
+      '<button type="button" class="urgent-toggle' +
+      (state.urgentOnly ? ' active' : '') +
+      '" data-action="toggle-urgent">🔥 ≤2 дн.</button>' +
+      '</div>' +
+      '<div class="owner-filter">' +
+      chips +
+      '</div>' +
+      '<div class="filter-summary"><span>Сумма по фильтру · ' +
+      activeCount +
+      ' активн.</span><b>' +
+      fmtMoney(filterSum) +
+      '</b></div>' +
+      '<div class="cards-grid">' +
+      cardsHtml +
+      '<button type="button" class="btn btn-add" data-action="add-card">+ Добавить карту</button>' +
+      '</div>'
+    );
+  }
+
+  function renderItemsDetails(card) {
+    if (!Array.isArray(card.next_items) || !card.next_items.length) return '';
+    const label = card.type === 'tranche_grace' ? 'Транши' : 'График списаний';
+    const rows = card.next_items
+      .map(function (item) {
+        return (
+          '<li><span>' +
+          formatDateRu(item.date) +
+          '</span><b>' +
+          fmtMoney(item.amount) +
+          '</b></li>'
+        );
+      })
+      .join('');
+    return (
+      '<details><summary>' +
+      label +
+      ' · ' +
+      card.next_items.length +
+      '</summary><ul class="items-list">' +
+      rows +
+      '</ul></details>'
+    );
+  }
+
+  function renderCardHtml(c) {
+    const dueText = c.due_date_effective
+      ? formatDateRu(c.due_date_effective)
+      : 'Нет даты';
+    const actualLine = c.actual_due_date
+      ? '<div class="actual-due">Факт. срок банка: ' +
+        esc(c.actual_due_date_label || formatDateRu(c.actual_due_date)) +
+        '</div>'
+      : '';
+    const debtSub =
+      c.amount_due !== c.debt
+        ? '<small>остаток ' + fmtMoney(c.debt) + '</small>'
+        : '';
+    const noteLine = c.note
+      ? '<div class="card-note">' + esc(c.note) + '</div>'
+      : '';
+    const scheduleDiffLine =
+      c.type === 'installment_schedule' &&
+      c.schedule_total != null &&
+      Math.abs(Number(c.off_schedule) || 0) >= 0.01
+        ? '<div class="card-note">По графику: ' +
+          fmtMoney(c.schedule_total) +
+          ' · вне графика' +
+          (c.off_schedule_explained && c.off_schedule_note
+            ? ' (' + esc(c.off_schedule_note) + ')'
+            : '') +
+          ': ' +
+          fmtMoney(c.off_schedule) +
+          '</div>'
+        : '';
+    const splitActions =
+      c.type === 'installment_schedule' &&
+      Math.abs(Number(c.off_schedule) || 0) >= 0.01
+        ? '<div class="card-inline-actions">' +
+          '<button type="button" class="inline-edit" data-action="split-distribute" data-id="' +
+          c.id +
+          '">🔀 Распределить по графику</button>' +
+          (c.off_schedule_explained
+            ? ''
+            : '<button type="button" class="inline-edit" data-action="split-separate" data-id="' +
+              c.id +
+              '">💼 Вне графика</button>') +
+          '</div>'
+        : '';
+    const fixedSplitLine =
+      c.type === 'fixed_cycle' && c.statement_amount != null
+        ? '<div class="card-note">Выписка: ' +
+          fmtMoney(c.statement_amount) +
+          ' · текущий долг вне выписки: ' +
+          fmtMoney(c.current_amount || 0) +
+          '</div>'
+        : '';
+    const minPayLine =
+      c.type === 'tranche_grace' && c.min_payment_amount != null
+        ? '<div class="card-note">Мин. платёж ~ ' +
+          fmtMoney(c.min_payment_amount) +
+          ' (' +
+          esc(c.min_payment_percent) +
+          '% от долга)</div>'
+        : '';
+    const limitLine =
+      Number(c.credit_limit) > 0
+        ? '<div class="card-note">Лимит: ' +
+          fmtMoney(c.credit_limit) +
+          (c.credit_utilization != null
+            ? ' · использовано ' + esc(c.credit_utilization) + '%'
+            : '') +
+          '</div>'
+        : '';
+    const isKub = c.type === 'kubyshka';
+    let kubHint = '';
+    if (isKub && !c.active) {
+      kubHint =
+        '<div class="card-note">Нажмите «Взять на ' +
+        (Number(c.default_days) || 6) +
+        ' дн.» или «Изменить / Взять» и выберите дату возврата.</div>';
+    }
+
+    const buttons = [];
+    if (c.active) {
+      buttons.push(
+        '<button type="button" class="btn btn-success" data-action="pay" data-id="' +
+          c.id +
+          '">✅ Погашено</button>',
+      );
+    } else if (isKub) {
+      buttons.push(
+        '<button type="button" class="btn btn-primary" data-action="kubyshka-quick" data-id="' +
+          c.id +
+          '">⚡ Взять на ' +
+          (Number(c.default_days) || 6) +
+          ' дн.</button>',
+      );
+    }
+    buttons.push(
+      '<button type="button" class="btn btn-ghost" data-action="edit-card" data-id="' +
+        c.id +
+        '">✏️ Изменить / Взять</button>',
+    );
+
+    let typeLine = esc(c.type_label);
+    if (c.type === 'floating_grace') {
+      typeLine +=
+        ' · <span class="grace-pill">' +
+        (Number(c.grace_days) || 0) +
+        ' дн.</span>' +
+        '<button type="button" class="inline-edit" data-action="edit-grace" data-id="' +
+        c.id +
+        '">✎ изменить</button>';
+    }
+
+    return (
+      '<article class="card urgency-' +
+      esc(c.urgency) +
+      '">' +
+      '<div class="card-top">' +
+      '<div>' +
+      '<div class="card-name">' +
+      esc(c.name) +
+      '<span class="card-owner">' +
+      esc(c.owner_label) +
+      '</span></div>' +
+      '<div class="card-type">' +
+      typeLine +
+      '</div>' +
+      '</div>' +
+      '<div class="card-amount">' +
+      fmtMoney(c.amount_due) +
+      debtSub +
+      '</div>' +
+      '</div>' +
+      '<div class="card-meta">' +
+      '<div class="card-meta-row"><span>📅 <span class="due-date">' +
+      esc(dueText) +
+      '</span></span><span class="status-badge status-' +
+      esc(c.urgency) +
+      '">' +
+      esc(c.status_text) +
+      '</span></div>' +
+      actualLine +
+      '</div>' +
+      noteLine +
+      limitLine +
+      fixedSplitLine +
+      minPayLine +
+      scheduleDiffLine +
+      splitActions +
+      '<div class="card-inline-actions">' +
+      '<button type="button" class="inline-edit" data-action="add-spend" data-id="' +
+      c.id +
+      '">➕ Трата / увеличить долг</button>' +
+      '<button type="button" class="inline-edit" data-action="quick-edit" data-id="' +
+      c.id +
+      '">⚡ Долг / дата</button>' +
+      '</div>' +
+      kubHint +
+      renderItemsDetails(c) +
+      '<div class="card-actions' +
+      (buttons.length === 1 ? ' single' : '') +
+      '">' +
+      buttons.join('') +
+      '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderDebtHtml() {
+    const d = state.data;
+    const totals = d.totals;
+    const s = d.savings;
+    const ownersLabels = d.owners || { me: 'Я', wife: 'Жена', father: 'Отец' };
+    const breakdown = ['me', 'wife', 'father']
+      .map(function (key) {
+        return (
+          '<div class="breakdown-item"><span class="breakdown-owner">' +
+          esc(ownersLabels[key] || key) +
+          '</span><span class="breakdown-sum">' +
+          fmtMoney(totals.by_owner[key] || 0) +
+          '</span><span class="breakdown-count">' +
+          (totals.active_counts[key] || 0) +
+          ' карт</span></div>'
+        );
+      })
+      .join('');
+
+    const history = Array.isArray(d.history) ? d.history : [];
+    const historyHtml = history.length
+      ? '<div class="history-list">' +
+        history
+          .slice(0, 12)
+          .map(function (h) {
+            const modeLabel =
+              h.mode === 'partial' ? 'частично' : 'полностью';
+            const undoBtn = h.before
+              ? '<button type="button" class="h-undo" data-action="undo-payment" data-history-id="' +
+                esc(h.id) +
+                '">↩ Отменить</button>'
+              : '';
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(h.card_name) +
+              '</div><div class="h-meta">' +
+              esc(formatDateTimeMsk(h.created_at || '')) +
+              ' · ' +
+              modeLabel +
+              '</div></div><div class="h-right"><div class="h-amount">' +
+              fmtMoney(h.amount) +
+              '</div>' +
+              undoBtn +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<div class="field-hint">Платежей пока нет — история появится после первого погашения.</div>';
+
+    const calendar = Array.isArray(d.payment_calendar) ? d.payment_calendar : [];
+    const calendarHtml = calendar.length
+      ? '<div class="calendar-grid">' +
+        calendar
+          .map(function (m) {
+            const itemsHtml = m.items.length
+              ? m.items
+                  .slice(0, 8)
+                  .map(function (it) {
+                    return (
+                      '<div class="calendar-item"><span>' +
+                      formatDateRu(it.date) +
+                      ' · ' +
+                      esc(it.card_name) +
+                      '</span><b>' +
+                      fmtMoney(it.amount) +
+                      '</b></div>'
+                    );
+                  })
+                  .join('') +
+                (m.items.length > 8
+                  ? '<div class="field-hint">и ещё ' + (m.items.length - 8) + '…</div>'
+                  : '')
+              : '<div class="field-hint">Платежей нет</div>';
+            return (
+              '<div class="calendar-month"><div class="calendar-head"><span class="calendar-title">' +
+              esc(formatMonthRu(m.month)) +
+              '</span><b>' +
+              fmtMoney(m.total) +
+              '</b></div>' +
+              itemsHtml +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '';
+
+    const savingsHistory = Array.isArray(d.savings_history) ? d.savings_history : [];
+    const savingsHistoryHtml = savingsHistory.length
+      ? '<div class="history-list">' +
+        savingsHistory
+          .slice(0, 24)
+          .map(function (h) {
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(formatMonthRu(h.month)) +
+              '</div><div class="h-meta">Сумма ' +
+              fmtMoney(h.amount) +
+              ' · ' +
+              esc(h.rate) +
+              '%' +
+              (h.final ? ' · ставка зафиксирована' : ' · текущий месяц') +
+              ' · прогноз ' +
+              fmtMoney(h.monthly) +
+              (h.updated_at
+                ? ' · обновлено ' + esc(formatDateTimeMsk(h.updated_at))
+                : '') +
+              '</div></div><div class="h-amount">' +
+              fmtMoney(h.accumulated) +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<div class="field-hint">История появится после сохранения ставки или ежедневной cron-проверки.</div>';
+
+    const year = String(d.today || '').slice(0, 4);
+    const chartEntries = savingsHistory.slice(0, 12).slice().reverse();
+    const maxAccum = Math.max(
+      1,
+      ...chartEntries.map(function (h) {
+        return Number(h.accumulated) || 0;
+      }),
+    );
+    const ytdTotal = savingsHistory
+      .filter(function (h) {
+        return String(h.month || '').slice(0, 4) === year;
+      })
+      .reduce(function (sum, h) {
+        return sum + (Number(h.accumulated) || 0);
+      }, 0);
+    const savingsChartHtml = chartEntries.length
+      ? '<div class="chart-card"><div class="savings-row"><span>Итого за ' +
+        esc(year) +
+        ' год</span><b>' +
+        fmtMoney(ytdTotal) +
+        '</b></div><div class="savings-chart">' +
+        chartEntries
+          .map(function (h) {
+            const val = Number(h.accumulated) || 0;
+            const pct = Math.max(6, Math.round((val / maxAccum) * 100));
+            return (
+              '<div class="chart-col" title="' +
+              esc(formatMonthRu(h.month)) +
+              ': ' +
+              fmtMoney(val) +
+              '"><div class="chart-bar" style="height:' +
+              pct +
+              '%"></div><div class="chart-label">' +
+              esc(String(h.month || '').slice(5, 7)) +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div></div>'
+      : '';
+
+    const gap = d.cash_gap_forecast;
+    const gapHtml = gap
+      ? '<div class="section-card">' +
+        '<div class="section-title">Прогноз кассового разрыва (7 дней)</div>' +
+        '<div class="section-subtitle">С ' +
+        formatDateRu(gap.from) +
+        ' по ' +
+        formatDateRu(gap.to) +
+        '</div>' +
+        '<div class="savings-results">' +
+        '<div class="savings-row"><span>Нужно оплатить</span><b>' +
+        fmtMoney(gap.need) +
+        '</b></div>' +
+        '<div class="savings-row"><span>Доход по накопительному счёту за ' +
+        esc(gap.days) +
+        ' дн.</span><b>' +
+        fmtMoney(gap.income) +
+        '</b></div>' +
+        '<div class="savings-row main"><span>' +
+        (gap.covered ? 'Запас' : 'Разрыв') +
+        '</span><b' +
+        (gap.covered ? '' : ' class="gap-negative"') +
+        '>' +
+        fmtMoney(Math.abs(gap.gap)) +
+        '</b></div>' +
+        '</div>' +
+        (gap.items && gap.items.length
+          ? '<div class="calendar-month">' +
+            gap.items
+              .map(function (it) {
+                return (
+                  '<div class="calendar-item"><span>' +
+                  formatDateRu(it.date) +
+                  ' · ' +
+                  esc(it.card_name) +
+                  '</span><b>' +
+                  fmtMoney(it.amount) +
+                  '</b></div>'
+                );
+              })
+              .join('') +
+            '</div>'
+          : '<div class="field-hint">На ближайшие 7 дней платежей нет.</div>') +
+        '</div>'
+      : '';
+
+    return (
+      '<div class="hero-card">' +
+      '<div class="hero-label">Общий долг по кредиткам</div>' +
+      '<div class="hero-value">' +
+      fmtMoney(totals.total) +
+      '</div>' +
+      '<div class="hero-sub">Активных карт: ' +
+      (totals.active_counts.me +
+        totals.active_counts.wife +
+        totals.active_counts.father) +
+      ' · ' +
+      formatDateRu(d.today) +
+      '</div>' +
+      '</div>' +
+      '<div class="breakdown-grid">' +
+      breakdown +
+      '</div>' +
+      gapHtml +
+      (calendarHtml
+        ? '<div class="section-card"><div class="section-title">Календарь платежей</div>' +
+          '<div class="section-subtitle">Ближайшие 4 месяца по графикам, траншам и дедлайнам.</div>' +
+          calendarHtml +
+          '</div>'
+        : '') +
+      '<div class="section-card">' +
+      '<div class="section-title">Накопительный счёт (Профит карусели)</div>' +
+      '<div class="section-subtitle">Ставка сохраняется в базе. Сумма по умолчанию = общий долг.</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label for="savings-rate">Ставка, % годовых</label>' +
+      '<input id="savings-rate" type="number" step="0.01" inputmode="decimal" value="' +
+      esc(s.rate) +
+      '"></div>' +
+      '<div class="field"><label for="savings-override">Сумма на счёте, ₽</label>' +
+      '<input id="savings-override" type="number" step="0.01" inputmode="decimal" placeholder="' +
+      esc(round2(totals.total)) +
+      '" value="' +
+      (s.savings_override == null ? '' : esc(s.savings_override)) +
+      '"></div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="save-savings">💾 Сохранить ставку</button>' +
+      '<div class="savings-results">' +
+      '<div class="savings-row"><span>Сумма для расчёта</span><b id="sv-amount">' +
+      fmtMoney(s.amount) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Доход в день</span><b id="sv-daily">' +
+      fmtMoney(s.daily) +
+      '</b></div>' +
+      '<div class="savings-row main"><span>Доход за месяц (' +
+      esc(s.days_in_month) +
+      ' дн.)</span><b id="sv-monthly">' +
+      fmtMoney(s.monthly) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Накоплено к сегодня (' +
+      esc(s.day_of_month) +
+      '-е число)</span><b id="sv-accumulated">' +
+      fmtMoney(s.accumulated) +
+      '</b></div>' +
+      '<div class="savings-formula">Формула: Сумма × (Ставка / 100) × (Дней_в_месяце / 365). ' +
+      'Дней в текущем месяце: ' +
+      esc(s.days_in_month) +
+      '.</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">История по месяцам (Профит карусели)</div>' +
+      '<div class="section-subtitle">Ставка месяца фиксируется за 2 дня до его конца; изменение ставки не пересчитывает прошлые месяцы.</div>' +
+      savingsChartHtml +
+      savingsHistoryHtml +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">История платежей</div>' +
+      historyHtml +
+      '</div>'
+    );
+  }
+
+  function updateSavingsPreview() {
+    const d = state.data;
+    if (!d) return;
+    const rateEl = document.getElementById('savings-rate');
+    const overrideEl = document.getElementById('savings-override');
+    if (!rateEl || !overrideEl) return;
+    const rate = parseDecimal(rateEl.value);
+    const safeRate = Number.isFinite(rate) && rate >= 0 ? rate : 0;
+    const overrideRaw = overrideEl.value.trim();
+    let amount = round2(d.totals.total);
+    if (overrideRaw !== '') {
+      const parsed = parseDecimal(overrideRaw);
+      if (Number.isFinite(parsed) && parsed >= 0) amount = round2(parsed);
+    }
+    const dim = Number(d.savings.days_in_month) || 30;
+    const dom = Number(d.savings.day_of_month) || 1;
+    const daily = round2((amount * (safeRate / 100)) / 365);
+    const monthly = round2(amount * (safeRate / 100) * (dim / 365));
+    const accumulated = round2(amount * (safeRate / 100) * (dom / 365));
+    const set = function (id, text) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    set('sv-amount', fmtMoney(amount));
+    set('sv-daily', fmtMoney(daily));
+    set('sv-monthly', fmtMoney(monthly));
+    set('sv-accumulated', fmtMoney(accumulated));
+  }
+
+  function timelineRelativeLabel(dateStr) {
+    const diff = daysBetweenClient(todayStr(), dateStr);
+    if (diff === null) return '';
+    if (diff === 0) return 'Сегодня';
+    if (diff === 1) return 'Завтра';
+    if (diff > 1) return 'Через ' + diff + ' дн.';
+    return 'Просрочено';
+  }
+
+  function renderTimelineHtml() {
+    const d = state.data;
+    const horizon = [30, 90, 180].includes(Number(state.timelineHorizon))
+      ? Number(state.timelineHorizon)
+      : 90;
+    const timelines = d.notification_timelines || {};
+    const timelineKey = 'd' + horizon;
+    const events = Array.isArray(timelines[timelineKey])
+      ? timelines[timelineKey]
+      : horizon === 90 && Array.isArray(d.notification_timeline)
+        ? d.notification_timeline
+        : [];
+    const hourRaw = Number(d.settings && d.settings.notification_hour_msk);
+    const notifyHour =
+      Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23
+        ? String(hourRaw).padStart(2, '0')
+        : '10';
+    const horizonButtons = [30, 90, 180]
+      .map(function (days) {
+        return (
+          '<button type="button" class="horizon-btn' +
+          (horizon === days ? ' active' : '') +
+          '" data-action="set-horizon" data-days="' +
+          days +
+          '">' +
+          days +
+          ' дн.</button>'
+        );
+      })
+      .join('');
+    const horizonSwitch =
+      '<div class="horizon-switch">' +
+      horizonButtons +
+      '<button type="button" class="horizon-btn" data-action="export-ics">📅 .ics</button>' +
+      '</div>';
+    const log = Array.isArray(d.notification_log) ? d.notification_log : [];
+    const kindLabels = {
+      payment: 'Платёж',
+      limit: 'Лимит',
+      min_payment: 'Мин. платёж',
+      report: 'Отчёт',
+    };
+    const logByKey = {};
+    log.forEach(function (entry) {
+      if (entry && entry.date && entry.tag) {
+        const key = entry.date + '|' + entry.tag;
+        if (!logByKey[key]) logByKey[key] = entry;
+      }
+    });
+    const icons = {
+      payment: '💰',
+      limit: '💳',
+      min_payment: '🧮',
+      report: '📊',
+    };
+    const logHtml = log.length
+      ? '<div class="section-card"><div class="section-title">Журнал отправок</div>' +
+        '<div class="section-subtitle">Фактические отправки: дата, тип, карта, статус и message_id.</div>' +
+        '<div class="history-list">' +
+        log
+          .slice(0, 30)
+          .map(function (entry) {
+            const isSent = entry.status === 'sent';
+            const metaParts = [
+              formatDateTimeMsk(entry.created_at || ''),
+              isSent ? 'отправлено' : 'ошибка',
+            ];
+            if (entry.message_id != null) metaParts.push('msg ' + entry.message_id);
+            if (entry.error) metaParts.push(entry.error);
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(kindLabels[entry.kind] || entry.kind || 'Уведомление') +
+              (entry.card_name ? ' · ' + esc(entry.card_name) : '') +
+              '</div><div class="h-meta">' +
+              esc(metaParts.join(' · ')) +
+              '</div></div><span class="log-status ' +
+              (isSent ? 'sent' : 'error') +
+              '">' +
+              (isSent ? '✓' : '⚠') +
+              '</span></div>'
+            );
+          })
+          .join('') +
+        '</div></div>'
+      : '';
+    if (!events.length) {
+      return (
+        horizonSwitch +
+        '<div class="section-card">' +
+        '<div class="section-title">Уведомления</div>' +
+        '<div class="field-hint">На ближайшие ' +
+        horizon +
+        ' дней уведомлений нет.</div>' +
+        '</div>' +
+        logHtml
+      );
+    }
+    const groups = [];
+    let current = null;
+    events.forEach(function (ev) {
+      if (!current || current.date !== ev.date) {
+        current = { date: ev.date, items: [] };
+        groups.push(current);
+      }
+      current.items.push(ev);
+    });
+    const paymentsCount = events.filter(function (e) {
+      return e.kind === 'payment';
+    }).length;
+    const groupsHtml = groups
+      .map(function (g) {
+        const rel = timelineRelativeLabel(g.date);
+        const isToday = rel === 'Сегодня';
+        const itemsHtml = g.items
+          .map(function (ev) {
+            const icon = icons[ev.kind] || '🔔';
+            const parts = [];
+            if (ev.card_name) {
+              parts.push(esc(ev.card_name));
+              if (ev.owner_label) parts.push(esc(ev.owner_label));
+            }
+            if (ev.amount != null) parts.push(fmtMoney(ev.amount));
+            const sub = parts.join(' · ');
+            const logEntry = ev.tag ? logByKey[ev.date + '|' + ev.tag] : null;
+            const sentBadge = logEntry
+              ? '<div class="timeline-sent ' +
+                (logEntry.status === 'sent' ? 'sent' : 'error') +
+                '">' +
+                (logEntry.status === 'sent' ? '✓ отправлено' : '⚠ ошибка') +
+                (logEntry.message_id != null ? ' · msg ' + esc(logEntry.message_id) : '') +
+                '</div>'
+              : '';
+            return (
+              '<div class="timeline-item kind-' +
+              esc(ev.kind) +
+              '"><div class="timeline-ico">' +
+              icon +
+              '</div><div class="timeline-body"><div class="timeline-title">' +
+              esc(ev.title) +
+              '</div>' +
+              (sub ? '<div class="timeline-sub">' + sub + '</div>' : '') +
+              sentBadge +
+              '</div><div class="timeline-time">' +
+              esc(ev.time_msk || '10:00') +
+              ' МСК</div></div>'
+            );
+          })
+          .join('');
+        return (
+          '<div class="timeline-group"><div class="timeline-day"><span class="timeline-date">' +
+          formatDateRu(g.date) +
+          '</span><span class="timeline-rel' +
+          (isToday ? ' today' : '') +
+          '">' +
+          esc(rel) +
+          '</span></div><div class="timeline-items">' +
+          itemsHtml +
+          '</div></div>'
+        );
+      })
+      .join('');
+    return (
+      horizonSwitch +
+      '<div class="timeline-summary"><span><b>' +
+      events.length +
+      '</b> уведомлений на ' +
+      horizon +
+      ' дн.</span><span>платежи: ' +
+      paymentsCount +
+      '</span></div>' +
+      '<button type="button" class="btn btn-ghost" data-action="export-ics">📅 ' +
+      (STANDALONE ? 'Сохранить .ics для календаря' : 'Экспорт в .ics для календаря iPhone') +
+      ' (' +
+      horizon +
+      ' дн.)</button>' +
+      '<div class="field-hint">Время отправки — ' +
+      notifyHour +
+      ':00 МСК (настраивается в «Бэкап»). Платежи: за 3/2/1 день и в день платежа; Яндекс Сплит — за 2/1 день и в день платежа; Кубышка — за 1 день и в день возврата. Лимиты Т-Банка, минимальный платёж, отчёт за 2 дня до конца месяца.</div>' +
+      groupsHtml +
+      logHtml
+    );
+  }
+
+  function renderBackupHtml() {
+    const d = state.data;
+    const cardsCount = (d.cards || []).length;
+    const activeCount = (d.cards || []).filter(function (c) {
+      return c.active;
+    }).length;
+    const historyCount = (d.history || []).length;
+    const s = d.settings || {};
+    const lastBackupText = s.last_backup_at
+      ? formatDateTimeMsk(s.last_backup_at) + ' МСК'
+      : 'ещё не делался';
+    const hourRaw = Number(s.notification_hour_msk);
+    const notifyHour =
+      Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : 10;
+    const reportEnabled = s.report_enabled !== false;
+    const hourOptions = [9, 10, 12]
+      .map(function (h) {
+        return (
+          '<option value="' +
+          h +
+          '"' +
+          (notifyHour === h ? ' selected' : '') +
+          '>' +
+          String(h).padStart(2, '0') +
+          ':00 МСК</option>'
+        );
+      })
+      .join('');
+    const lastRun = s.last_daily_run;
+    let lastRunText = 'ещё не запускался';
+    if (lastRun && lastRun.at) {
+      lastRunText =
+        formatDateTimeMsk(lastRun.at) +
+        ' МСК — ' +
+        (lastRun.ok ? 'OK' : 'ОШИБКА') +
+        (lastRun.ok
+          ? ', сообщений: ' + (lastRun.sent != null ? lastRun.sent : 0)
+          : lastRun.error
+            ? ': ' + lastRun.error
+            : '');
+    }
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">Данные CardMinder</div>' +
+      '<div class="backup-counts">' +
+      '<div class="mini-stat"><b>' +
+      cardsCount +
+      '</b><span>всего карт</span></div>' +
+      '<div class="mini-stat"><b>' +
+      activeCount +
+      '</b><span>активных</span></div>' +
+      '<div class="mini-stat"><b>' +
+      historyCount +
+      '</b><span>в истории</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">Экспорт / импорт JSON</div>' +
+      '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории JSON-файлом' +
+      (STANDALONE ? ' в «Загрузки».' : ' документом прямо в чат с ботом (как команда /export).') +
+      ' Автобэкап — каждый понедельник в 11:00 МСК. Импорт полностью заменит текущие данные.</div>' +
+      '<div class="field-hint">Последний бэкап: ' +
+      esc(lastBackupText) +
+      (s.last_backup_error ? ' · ошибка: ' + esc(s.last_backup_error) : '') +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="download-backup">' +
+      (STANDALONE ? '💾 Скачать JSON-бэкап' : '📤 Отправить бэкап в чат') +
+      '</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Импорт из JSON</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">Уведомления</div>' +
+      '<div class="field-hint">Ежедневная проверка идёт в выбранное время МСК: напоминания за 3/2/1 день и в день платежа (Яндекс Сплит — за 2/1 день и в день платежа), для Кубышки — за 1 день и в день возврата, лимиты Т-Банка, минимальный платёж и отчёт по доходности за 2 дня до конца месяца.</div>' +
+      '<div class="field"><label for="notify-hour">Время уведомлений (МСК)</label><select id="notify-hour">' +
+      hourOptions +
+      '</select></div>' +
+      '<div class="checkbox-row"><input type="checkbox" id="notify-report"' +
+      (reportEnabled ? ' checked' : '') +
+      '><label for="notify-report">Ежемесячный отчёт по доходности</label></div>' +
+      '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить настройки уведомлений</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="send-test">🔔 Отправить тестовое уведомление</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">Режим и сервер</div>' +
+      '<div class="field-hint">' +
+      (STANDALONE
+        ? APP_MODE === 'local'
+          ? '📱 Локально на этом телефоне — данные хранятся только здесь, сервер не используется.'
+          : '🌐 Сервер: <b>' + esc(String(APP_SERVER.baseUrl || '')) + '</b>'
+        : 'Telegram Mini App') +
+      '</div>' +
+      (STANDALONE && ANDROID_BRIDGE
+        ? '<button type="button" class="btn btn-ghost" data-action="open-mode-settings">⚙️ Изменить режим / сервер</button>'
+        : '') +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">' +
+      (STANDALONE ? 'О приложении' : 'О боте') +
+      '</div>' +
+      '<div class="field-hint">' +
+      (STANDALONE
+        ? APP_MODE === 'local'
+          ? '📱 Локальный режим — данные только на этом устройстве'
+          : 'Сервер: ' + esc(String(APP_SERVER.baseUrl || ''))
+        : 'Бот: @cardminderbot<br>Владелец: ' + esc(d.owner_id)) +
+      '<br>Часовой пояс: Europe/Moscow (UTC+3)<br>Последний запуск cron: ' +
+      esc(lastRunText) +
+      '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
+      '</div>'
+    );
+  }
+
+  /* ---------------- Модалки ---------------- */
+
+  function openModal(innerHtml) {
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal">' +
+      innerHtml +
+      '</div></div>';
+    updateBackButton();
+  }
+
+  function closeModal() {
+    modalRoot.innerHTML = '';
+    state.editId = null;
+    state.editOpts = null;
+    updateBackButton();
+  }
+
+  function getCard(id) {
+    if (!state.data) return null;
+    return (
+      (state.data.cards || []).find(function (c) {
+        return Number(c.id) === Number(id);
+      }) || null
+    );
+  }
+
+  function limitRowHtml(day, amount) {
+    return (
+      '<div class="dated-row">' +
+      '<input type="number" min="1" max="31" name="limit_day" placeholder="День" value="' +
+      (day == null || day === '' ? '' : esc(day)) +
+      '">' +
+      '<input type="number" step="0.01" inputmode="decimal" name="limit_amount" placeholder="Сумма лимита" value="' +
+      (amount == null || amount === '' ? '' : esc(amount)) +
+      '">' +
+      '<button type="button" class="icon-btn danger" data-modal-action="remove-row" aria-label="Удалить">✕</button>' +
+      '</div>'
+    );
+  }
+
+  function datedRowHtml(kind, date, amount) {
+    return (
+      '<div class="dated-row">' +
+      '<input type="date" name="' +
+      kind +
+      '_date" value="' +
+      esc(date || '') +
+      '">' +
+      '<input type="number" step="0.01" inputmode="decimal" name="' +
+      kind +
+      '_amount" placeholder="Сумма" value="' +
+      (amount == null || amount === '' ? '' : esc(amount)) +
+      '">' +
+      '<button type="button" class="icon-btn danger" data-modal-action="remove-row" aria-label="Удалить">✕</button>' +
+      '</div>'
+    );
+  }
+
+  function openQuickEditModal(id) {
+    const card = getCard(id);
+    if (!card) return;
+    const dateValue =
+      card.type === 'fixed_cycle'
+        ? card.next_due_date || card.due_date_effective || ''
+        : card.due_date_effective || card.due_date || '';
+    const dateLabel =
+      card.type === 'fixed_cycle'
+        ? 'Ближайший дедлайн'
+        : card.type === 'kubyshka'
+          ? 'Дата возврата'
+          : card.type === 'tranche_grace'
+            ? 'Дата ближайшего транша'
+            : card.type === 'installment_schedule'
+              ? 'Дата ближайшего списания'
+              : 'Дедлайн';
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚡ Быстрое редактирование</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Сейчас: долг <b>' +
+      fmtMoney(card.debt) +
+      '</b>, дедлайн <b>' +
+      (card.due_date_effective ? formatDateRu(card.due_date_effective) : '—') +
+      '</b></div></div>' +
+      '<form id="quick-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="field"><label>Долг, ₽</label><input name="debt" type="number" step="0.01" inputmode="decimal" min="0" value="' +
+      esc(card.debt) +
+      '"></div>' +
+      '<div class="field"><label>' +
+      esc(dateLabel) +
+      '</label><input name="due_date" type="date" value="' +
+      esc(dateValue) +
+      '"></div>' +
+      '<div class="field-hint">Можно изменить только долг или только дату. Для смены типа, траншей/графика и грейса — «✏️ Изменить / Взять».</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">💾 Сохранить</button></div>' +
+      '</form>';
+    openModal(html);
+  }
+
+  function openSpendModal(id) {
+    const card = getCard(id);
+    if (!card || !state.data) return;
+    let extra = '';
+    if (card.type === 'floating_grace') {
+      extra =
+        '<div class="field"><label>Дата траты</label><input name="spend_date" type="date" value="' +
+        esc(todayStr()) +
+        '"><div class="field-hint">Если карта ждёт новую трату или указана дата — дедлайн = дата траты + ' +
+        (Number(card.grace_days) || 100) +
+        ' дн.</div></div>';
+    } else if (card.type === 'tranche_grace') {
+      extra =
+        '<div class="field"><label>Дата транша (опционально)</label><input name="tranche_date" type="date"><div class="field-hint">Если не указать — транш попадёт на ближайшее 25-е число.</div></div>';
+    } else if (card.type === 'fixed_cycle') {
+      extra =
+        '<div class="field-hint">Трата увеличит текущий долг вне выписки; в день выписки (раз в месяц) он автоматически перейдёт в новую выписку к оплате.</div>';
+    }
+    const html =
+      '<div class="modal-header"><div class="modal-title">+ Трата / увеличить долг</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Текущий долг: <b>' +
+      fmtMoney(card.debt) +
+      '</b></div></div>' +
+      '<form id="spend-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="field"><label>Сумма траты, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" required placeholder="например 5000"></div>' +
+      extra +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">➕ Добавить</button></div>' +
+      '</form>';
+    openModal(html);
+  }
+
+  function openPayModal(id, opts) {
+    const card = getCard(id);
+    if (!card) return;
+    const initialMode = opts && opts.mode === 'partial' ? 'partial' : 'full';
+    let targetHtml = '';
+    if (
+      (card.type === 'tranche_grace' || card.type === 'installment_schedule') &&
+      Array.isArray(card.next_items) &&
+      card.next_items.length
+    ) {
+      const options = card.next_items
+        .map(function (it) {
+          return (
+            '<option value="' +
+            esc(it.date) +
+            '">' +
+            formatDateRu(it.date) +
+            ' — ' +
+            fmtMoney(it.amount) +
+            '</option>'
+          );
+        })
+        .join('');
+      targetHtml =
+        '<div class="field"><label>Куда направить частичный платёж</label>' +
+        '<select name="target_date"><option value="">Автоматически (ближайший)</option>' +
+        options +
+        '</select><div class="field-hint">При частичном погашении выбранный транш/списание закроется первым.</div></div>';
+    }
+    const html =
+      '<div class="modal-header"><div class="modal-title">Погашение</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Долг: <b>' +
+      fmtMoney(card.debt) +
+      '</b></div><div>Дедлайн: <b>' +
+      (card.due_date_effective ? formatDateRu(card.due_date_effective) : '—') +
+      '</b></div></div>' +
+      '<form id="pay-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="choice-list">' +
+      '<label class="choice"><input type="radio" name="mode" value="full"' +
+      (initialMode === 'full' ? ' checked' : '') +
+      '><span>✅ Погасить полностью — ' +
+      fmtMoney(card.debt) +
+      '</span></label>' +
+      '<label class="choice"><input type="radio" name="mode" value="partial"' +
+      (initialMode === 'partial' ? ' checked' : '') +
+      '><span>Частично (с автопереносом даты)</span></label>' +
+      '</div>' +
+      '<div id="partial-fields" class="' +
+      (initialMode === 'partial' ? '' : 'hidden') +
+      '">' +
+      '<div class="field"><label>Сумма платежа, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" placeholder="например 5000"></div>' +
+      '<div class="field-hint" style="margin-top:6px">Для фиксированного цикла и «конца месяца − запас» дата автоматически перенесётся на следующий период.</div>' +
+      '</div>' +
+      targetHtml +
+      '<div class="field"><label>Перенести дедлайн на (опционально)</label><input name="next_date" type="date"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-success">✅ Подтвердить</button></div>' +
+      '</form>';
+    openModal(html);
+    if (initialMode === 'partial') {
+      const amountInput = modalRoot.querySelector('input[name="amount"]');
+      if (amountInput) amountInput.focus();
+    }
+  }
+
+  function renderTypeFields(type, card, opts) {
+    const c = card || {};
+    if (type === 'fixed_cycle') {
+      const reminders = Array.isArray(c.limit_reminders) ? c.limit_reminders : [];
+      const stDay = Number(c.statement_day) || 10;
+      const limitRows = reminders.length
+        ? reminders
+            .map(function (r) {
+              return limitRowHtml(r.day, r.amount);
+            })
+            .join('')
+        : limitRowHtml('', '');
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>День выписки</label><input name="statement_day" type="number" min="1" max="31" value="' +
+        stDay +
+        '"></div>' +
+        '<div class="field"><label>День платежа</label><input name="due_day" type="number" min="1" max="31" value="' +
+        (Number(c.due_day) || 3) +
+        '"></div></div>' +
+        '<div class="field"><label>Ближайший дедлайн</label><input name="next_due_date" type="date" value="' +
+        esc(c.next_due_date || '') +
+        '"></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Сумма выписки, ₽</label><input name="statement_amount" type="number" step="0.01" inputmode="decimal" value="' +
+        esc(c.statement_amount != null ? c.statement_amount : c.debt != null ? c.debt : '') +
+        '"></div>' +
+        '<div class="field"><label>Текущий долг вне выписки, ₽</label><input name="current_amount" type="number" step="0.01" inputmode="decimal" value="' +
+        esc(c.current_amount != null ? c.current_amount : 0) +
+        '"></div></div>' +
+        '<div class="field-hint">Общий долг = выписка + текущий долг вне выписки. В день выписки текущий долг автоматически переходит в новую выписку.</div>' +
+        '<div class="section-heading">Напоминания об обновлении лимита переводов</div>' +
+        '<div class="field-hint">В день выписки уведомление приходит всегда (строка с этим днём добавляется автоматически). Дополнительные строки — день месяца и сумма лимита для доп. снятий; сумму можно не указывать.</div>' +
+        '<div class="dated-rows" data-kind="limit">' +
+        limitRows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="limit">+ Добавить напоминание о лимите</button>'
+      );
+    }
+    if (type === 'end_of_month_offset') {
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>Запас дней до конца месяца</label><input name="offset_days" type="number" min="0" max="30" value="' +
+        (c.offset_days == null ? 1 : Number(c.offset_days)) +
+        '"></div>' +
+        '<div class="field"><label>Текущий дедлайн</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Дедлайн = последний день месяца − запас (28/29/30/31). Фактический срок банка — последний день месяца. При смене запаса дедлайн пересчитается, если не менять дату вручную.</div>'
+      );
+    }
+    if (type === 'floating_grace') {
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>Грейс, дней</label><input name="grace_days" type="number" min="1" max="3650" value="' +
+        (Number(c.grace_days) || 100) +
+        '"></div>' +
+        '<div class="field"><label>Дедлайн</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field"><label>Новая дата снятия (опционально)</label><input name="spend_date" type="date" value=""><div class="field-hint">Если указать — дедлайн автоматически = дата снятия + грейс. При полном погашении карта переходит в «Ожидает новой траты».</div></div>' +
+        (Number(c.debt) <= 0.005
+          ? '<div class="field-hint">Сейчас карта ожидает новой траты: укажите сумму долга и дату снятия.</div>'
+          : '')
+      );
+    }
+    if (type === 'tranche_grace') {
+      const tranches = Array.isArray(c.tranches) ? c.tranches : [];
+      const rows = tranches.length
+        ? tranches.map(function (t) {
+            return datedRowHtml('tranches', t.date, t.amount);
+          }).join('')
+        : datedRowHtml('tranches', '', '');
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>День напоминания о мин. платеже</label><input name="min_payment_reminder_day" type="number" min="1" max="31" value="' +
+        (Number(c.min_payment_reminder_day) || 27) +
+        '"></div>' +
+        '<div class="field"><label>Мин. платёж, % от долга</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" value="' +
+        esc(c.min_payment_percent != null ? c.min_payment_percent : 5) +
+        '"></div></div>' +
+        '<div class="field"><label>Минимальная сумма платежа, ₽ (опц.)</label><input name="min_payment_min" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
+        (Number(c.min_payment_min) > 0 ? esc(c.min_payment_min) : '') +
+        '"></div>' +
+        '<div class="section-heading">Активные транши (дата — сумма)</div>' +
+        '<div class="dated-rows" data-kind="tranches">' +
+        rows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="tranches">+ Добавить транш</button>' +
+        '<div class="field-hint">Дедлайны траншей обычно 25-го числа каждого месяца. После 26-го числа бот напомнит проверить минимальный платёж.</div>'
+      );
+    }
+    if (type === 'kubyshka') {
+      const defaultDays = Number(c.default_days) || 6;
+      return (
+        '<div class="quick-buttons">' +
+        '<button type="button" class="btn btn-primary" data-modal-action="kubyshka-6">⚡ Взять на ' +
+        defaultDays +
+        ' дн.</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="focus-due">📅 Выбрать дату</button>' +
+        '</div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Срок по умолчанию, дней</label><input name="default_days" type="number" min="1" max="365" value="' +
+        defaultDays +
+        '"></div>' +
+        '<div class="field"><label>Дата возврата</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Пустая дата — Кубышка не активна. Кнопка «Взять на N дн.» ставит дату от сегодня; можно выбрать любую дату вручную.</div>'
+      );
+    }
+    if (type === 'installment_schedule') {
+      const schedule = Array.isArray(c.schedule) ? c.schedule : [];
+      const rows = schedule.length
+        ? schedule.map(function (s) {
+            return datedRowHtml('schedule', s.date, s.amount);
+          }).join('')
+        : datedRowHtml('schedule', '', '');
+      return (
+        '<div class="section-heading">График списаний (дата — сумма)</div>' +
+        '<div class="dated-rows" data-kind="schedule">' +
+        rows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="schedule">+ Добавить списание</button>' +
+        '<div class="quick-buttons">' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="sync-schedule-debt">🔄 Долг по графику</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="distribute-schedule-local">🔀 Распределить разницу</button>' +
+        '</div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Вне графика (проценты/комиссия), ₽</label><input name="off_schedule_amount" type="number" step="0.01" inputmode="decimal" placeholder="если выделено отдельно" value="' +
+        (Number(c.off_schedule_amount) > 0 ? esc(c.off_schedule_amount) : '') +
+        '"></div>' +
+        '<div class="field"><label>Комментарий вне графика</label><input name="off_schedule_note" type="text" maxlength="200" placeholder="проценты/комиссия" value="' +
+        esc(c.off_schedule_note || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Например, 1-е и 16-е числа месяца. Ближайшее списание определяет дедлайн и сумму к оплате. Разницу между долгом и графиком можно распределить по будущим платежам или выделить отдельной строкой «вне графика».</div>'
+      );
+    }
+    return '';
+  }
+
+  function newCardDefaults(owner) {
+    const filterOwner = state.ownerFilter;
+    const chosenOwner =
+      owner ||
+      (filterOwner === 'me' || filterOwner === 'wife' || filterOwner === 'father'
+        ? filterOwner
+        : 'me');
+    return {
+      owner: chosenOwner,
+      name: '',
+      type: 'floating_grace',
+      debt: '',
+      credit_limit: '',
+      reminder_days: '',
+      note: '',
+      due_date: '',
+      grace_days: 100,
+      statement_day: 10,
+      due_day: 3,
+      next_due_date: '',
+      offset_days: 1,
+      limit_reminders: [],
+      tranches: [],
+      min_payment_reminder_day: 27,
+      default_days: 6,
+      schedule: [],
+    };
+  }
+
+  function updateTypeFields() {
+    const typeEl = modalRoot.querySelector('#card-type');
+    const container = modalRoot.querySelector('#type-fields');
+    if (!typeEl || !container) return;
+    const original = state.editId ? getCard(state.editId) : null;
+    container.innerHTML = renderTypeFields(typeEl.value, original, state.editOpts || {});
+  }
+
+  function openTemplatePickerModal() {
+    const items = CARD_TEMPLATES.map(function (tpl) {
+      return (
+        '<button type="button" class="template-item" data-modal-action="pick-template" data-key="' +
+        tpl.key +
+        '"><b>' +
+        esc(tpl.label) +
+        '</b><span>' +
+        esc(tpl.hint) +
+        '</span></button>'
+      );
+    }).join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">➕ Добавить карту</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Выберите шаблон карты или начните с пустой карты. Все поля (название, долг, даты) можно изменить перед сохранением.</div>' +
+      '<div class="template-list">' +
+      items +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="pick-template" data-key="blank">Пустая карта</button></div>';
+    openModal(html);
+  }
+
+  function openEditModal(id, opts) {
+    const existing = id ? getCard(id) : null;
+    if (id && !existing) return;
+    const card = existing || newCardDefaults(opts && opts.owner);
+    if (!existing && opts && opts.template) {
+      Object.assign(card, JSON.parse(JSON.stringify(opts.template)));
+    }
+    state.editId = id || null;
+    state.editOpts = opts || {};
+
+    const ownerOptions = ['me', 'wife', 'father']
+      .map(function (key) {
+        const label = (state.data.owners && state.data.owners[key]) || key;
+        return (
+          '<option value="' +
+          key +
+          '"' +
+          (card.owner === key ? ' selected' : '') +
+          '>' +
+          esc(label) +
+          '</option>'
+        );
+      })
+      .join('');
+
+    const typeOptions = TYPE_OPTIONS.map(function (o) {
+      return (
+        '<option value="' +
+        o.value +
+        '"' +
+        (card.type === o.value ? ' selected' : '') +
+        '>' +
+        esc(o.label) +
+        '</option>'
+      );
+    }).join('');
+
+    const title = id ? 'Редактировать карту' : 'Новая карта';
+    const submitLabel = id ? '💾 Сохранить' : '➕ Добавить';
+    const deleteBtn = id
+      ? '<button type="button" class="btn btn-danger" data-modal-action="delete-card" data-id="' +
+        id +
+        '">🗑 Удалить карту</button>'
+      : '';
+
+    const html =
+      '<div class="modal-header"><div class="modal-title">' +
+      title +
+      '</div><button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<form id="card-form" class="modal-form" data-id="' +
+      (id || '') +
+      '">' +
+      '<div class="field"><label>Название</label><input name="name" type="text" maxlength="120" required placeholder="например Альфа-Банк *0000" value="' +
+      esc(card.name || '') +
+      '"></div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Владелец</label><select name="owner">' +
+      ownerOptions +
+      '</select></div>' +
+      '<div class="field"><label>Долг, ₽</label><input name="debt" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
+      (card.debt === '' || card.debt == null ? '' : esc(card.debt)) +
+      '"></div>' +
+      '</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Кредитный лимит, ₽ (опц.)</label><input name="credit_limit" type="number" step="0.01" inputmode="decimal" placeholder="например 250000" value="' +
+      (Number(card.credit_limit) > 0 ? esc(card.credit_limit) : '') +
+      '"></div>' +
+      '<div class="field"><label>Дни напоминаний</label><input name="reminder_days" type="text" placeholder="3,2,1,0" value="' +
+      esc(
+        Array.isArray(card.reminder_days) && card.reminder_days.length
+          ? card.reminder_days.join(',')
+          : '',
+      ) +
+      '"></div>' +
+      '</div>' +
+      '<div class="field-hint">Дни напоминаний через запятую (например 3,2,1,0 или 1,0). Пусто — по умолчанию: обычные 3,2,1,0, Сплит 2,1,0, Кубышка 1,0.</div>' +
+      '<div class="field"><label>Тип правила</label><select id="card-type" name="type">' +
+      typeOptions +
+      '</select></div>' +
+      '<div id="type-fields">' +
+      renderTypeFields(card.type, card, state.editOpts) +
+      '</div>' +
+      '<div class="field"><label>Заметка (опционально)</label><input name="note" type="text" maxlength="300" value="' +
+      esc(card.note || '') +
+      '"></div>' +
+      deleteBtn +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">' +
+      submitLabel +
+      '</button></div>' +
+      '</form>';
+    openModal(html);
+    if (opts && opts.quickKubyshka) {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      if (dueInput && !dueInput.value) {
+        dueInput.value = addDaysClient(todayStr(), Number(card.default_days) || 6);
+      }
+    }
+    if (opts && opts.focusField) {
+      const field = modalRoot.querySelector('[name="' + opts.focusField + '"]');
+      if (field) {
+        field.focus();
+        try {
+          field.select && field.select();
+          field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } catch (err) {
+          /* noop */
+        }
+      }
+    }
+  }
+
+  function collectLimitRows(form) {
+    const rows = form.querySelectorAll('.dated-rows[data-kind="limit"] .dated-row');
+    const result = [];
+    Array.prototype.forEach.call(rows, function (row) {
+      const dayEl = row.querySelector('input[name="limit_day"]');
+      const amountEl = row.querySelector('input[name="limit_amount"]');
+      const day = Number(dayEl ? dayEl.value : '');
+      if (!Number.isInteger(day) || day < 1 || day > 31) return;
+      const rawAmount = amountEl ? amountEl.value.trim() : '';
+      let amount = null;
+      if (rawAmount !== '') {
+        const parsed = parseDecimal(rawAmount);
+        if (Number.isFinite(parsed) && parsed > 0) amount = round2(parsed);
+      }
+      result.push({ day: day, amount: amount });
+    });
+    return result;
+  }
+
+  function collectDatedRows(form, kind) {
+    const rows = form.querySelectorAll('.dated-rows[data-kind="' + kind + '"] .dated-row');
+    const result = [];
+    Array.prototype.forEach.call(rows, function (row) {
+      const dateEl = row.querySelector('input[name="' + kind + '_date"]');
+      const amountEl = row.querySelector('input[name="' + kind + '_amount"]');
+      const date = dateEl ? dateEl.value.trim() : '';
+      const amount = amountEl ? parseDecimal(amountEl.value) : NaN;
+      if (date && Number.isFinite(amount) && amount > 0) {
+        result.push({ date: date, amount: round2(amount) });
+      }
+    });
+    return result;
+  }
+
+  async function submitPayForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const mode = fd.get('mode') === 'partial' ? 'partial' : 'full';
+    const payload = { id: id, mode: mode };
+    if (mode === 'partial') {
+      const amount = parseDecimal(fd.get('amount'));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        toast('Укажите сумму частичного платежа', 'error');
+        return;
+      }
+      payload.amount = round2(amount);
+    }
+    const nextDate = String(fd.get('next_date') || '').trim();
+    if (nextDate) payload.next_date = nextDate;
+    const targetDate = String(fd.get('target_date') || '').trim();
+    if (targetDate) payload.target_date = targetDate;
+
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('payCard', payload);
+      closeModal();
+      haptic('success');
+      toast(
+        mode === 'full'
+          ? '✅ Погашено полностью: ' + fmtMoney(res.paid)
+          : '✅ Частичный платёж: ' + fmtMoney(res.paid),
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitCardForm(form) {
+    if (state.busy) return;
+    const id = form.dataset.id ? Number(form.dataset.id) : null;
+    const fd = new FormData(form);
+    const type = String(fd.get('type') || '');
+    const rawDebt = String(fd.get('debt') == null ? '' : fd.get('debt')).trim();
+    const debt = rawDebt === '' ? 0 : parseDecimal(rawDebt);
+    if (!Number.isFinite(debt) || debt < 0) {
+      toast('Некорректная сумма долга', 'error');
+      return;
+    }
+    const rawLimit = String(fd.get('credit_limit') == null ? '' : fd.get('credit_limit')).trim();
+    let creditLimit = 0;
+    if (rawLimit !== '') {
+      creditLimit = parseDecimal(rawLimit);
+      if (!Number.isFinite(creditLimit) || creditLimit < 0) {
+        toast('Некорректный кредитный лимит', 'error');
+        return;
+      }
+      creditLimit = round2(creditLimit);
+    }
+    const payload = {
+      name: String(fd.get('name') || '').trim(),
+      owner: String(fd.get('owner') || 'me'),
+      type: type,
+      credit_limit: creditLimit,
+      reminder_days: String(fd.get('reminder_days') || '').trim(),
+      note: String(fd.get('note') || '').trim(),
+    };
+    if (rawDebt !== '' || (type !== 'tranche_grace' && type !== 'installment_schedule')) {
+      payload.debt = round2(debt);
+    }
+    if (id) payload.id = id;
+
+    if (type === 'fixed_cycle') {
+      payload.statement_day = Number(fd.get('statement_day'));
+      payload.due_day = Number(fd.get('due_day'));
+      const nextDue = String(fd.get('next_due_date') || '').trim();
+      if (nextDue) payload.next_due_date = nextDue;
+      const stRaw = String(fd.get('statement_amount') || '').trim();
+      const curRaw = String(fd.get('current_amount') || '').trim();
+      let stVal = stRaw === '' ? 0 : parseDecimal(stRaw);
+      let curVal = curRaw === '' ? 0 : parseDecimal(curRaw);
+      if (
+        stRaw === '' &&
+        rawDebt !== '' &&
+        (curRaw === '' || curVal === 0)
+      ) {
+        // Пользователь заполнил только верхнее поле «Долг» — считаем его суммой выписки.
+        stVal = debt;
+        curVal = 0;
+      }
+      if (
+        !Number.isFinite(stVal) ||
+        stVal < 0 ||
+        !Number.isFinite(curVal) ||
+        curVal < 0
+      ) {
+        toast('Некорректная сумма выписки или текущего долга', 'error');
+        return;
+      }
+      payload.statement_amount = round2(stVal);
+      payload.current_amount = round2(curVal);
+      payload.debt = round2(stVal + curVal);
+      payload.limit_reminders = collectLimitRows(form);
+    } else if (type === 'end_of_month_offset') {
+      payload.offset_days = Number(fd.get('offset_days'));
+      const dueVal = String(fd.get('due_date') || '').trim();
+      const orig = id ? getCard(id) : null;
+      if (dueVal && (!orig || dueVal !== orig.due_date)) payload.due_date = dueVal;
+    } else if (type === 'floating_grace') {
+      payload.grace_days = Number(fd.get('grace_days'));
+      payload.due_date = String(fd.get('due_date') || '').trim();
+      const spend = String(fd.get('spend_date') || '').trim();
+      if (spend) payload.spend_date = spend;
+    } else if (type === 'tranche_grace') {
+      payload.min_payment_reminder_day = Number(fd.get('min_payment_reminder_day'));
+      payload.min_payment_percent = String(fd.get('min_payment_percent') || '5').trim();
+      payload.min_payment_min = String(fd.get('min_payment_min') || '').trim();
+      payload.tranches = collectDatedRows(form, 'tranches');
+    } else if (type === 'kubyshka') {
+      payload.default_days = Number(fd.get('default_days'));
+      payload.due_date = String(fd.get('due_date') || '').trim();
+    } else if (type === 'installment_schedule') {
+      payload.schedule = collectDatedRows(form, 'schedule');
+      const offRaw = String(fd.get('off_schedule_amount') || '').trim();
+      payload.off_schedule_amount = offRaw === '' ? '' : round2(parseDecimal(offRaw));
+      payload.off_schedule_note = String(fd.get('off_schedule_note') || '').trim();
+    }
+
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveCard', payload);
+      closeModal();
+      haptic('success');
+      toast(id ? '✅ Карта обновлена' : '✅ Карта добавлена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitQuickEditForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const rawDebt = String(fd.get('debt') == null ? '' : fd.get('debt')).trim();
+    const debt = rawDebt === '' ? 0 : parseDecimal(rawDebt);
+    if (!Number.isFinite(debt) || debt < 0) {
+      toast('Некорректная сумма долга', 'error');
+      return;
+    }
+    const dueDate = String(fd.get('due_date') || '').trim();
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('quickEdit', {
+        id: id,
+        debt: round2(debt),
+        due_date: dueDate,
+      });
+      closeModal();
+      haptic('success');
+      toast('✅ Долг и дата обновлены');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitSpendForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const amount = parseDecimal(fd.get('amount'));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast('Укажите сумму траты больше нуля', 'error');
+      return;
+    }
+    const payload = { id: id, amount: round2(amount) };
+    const spendDate = String(fd.get('spend_date') || '').trim();
+    if (spendDate) payload.spend_date = spendDate;
+    const trancheDate = String(fd.get('tranche_date') || '').trim();
+    if (trancheDate) payload.tranche_date = trancheDate;
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('addSpending', payload);
+      closeModal();
+      haptic('success');
+      toast('➕ Долг увеличен на ' + fmtMoney(res.amount) + ' · новый долг ' + fmtMoney(res.card.debt));
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function reconcileSplitAction(id, action, btn) {
+    if (state.busy) return;
+    if (
+      action === 'distribute' &&
+      !window.confirm('Распределить разницу по будущим платежам графика?')
+    ) {
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('reconcileSplit', { id: id, action: action });
+      haptic('success');
+      toast(
+        action === 'distribute'
+          ? '🔀 Разница распределена по графику'
+          : '💼 Разница выделена как «вне графика»',
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function handleDeleteCard(id) {
+    const card = getCard(id);
+    if (!card) return;
+    if (!window.confirm('Удалить карту «' + card.name + '»? Это действие нельзя отменить.')) {
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      await callEndpoint('deleteCard', { id: Number(id) });
+      closeModal();
+      haptic('success');
+      toast('🗑 Карта удалена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function quickKubyshka(id) {
+    const card = getCard(id);
+    if (!card || state.busy) return;
+    state.busy = true;
+    try {
+      await callEndpoint('saveCard', {
+        id: Number(id),
+        action: 'start_kubyshka',
+        default_days: Number(card.default_days) || 6,
+      });
+      haptic('success');
+      toast('🏦 Кубышка взята на ' + (Number(card.default_days) || 6) + ' дн.');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function saveSavings(btn) {
+    if (state.busy) return;
+    const rateEl = document.getElementById('savings-rate');
+    const overrideEl = document.getElementById('savings-override');
+    const rate = parseDecimal(rateEl ? rateEl.value : '');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      toast('Ставка должна быть от 0 до 100%', 'error');
+      return;
+    }
+    const overrideRaw = overrideEl ? overrideEl.value.trim() : '';
+    let savingsOverride = null;
+    if (overrideRaw !== '') {
+      const val = parseDecimal(overrideRaw);
+      if (!Number.isFinite(val) || val < 0) {
+        toast('Некорректная сумма на счёте', 'error');
+        return;
+      }
+      savingsOverride = round2(val);
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSettings', {
+        rate: rate,
+        savings_override: savingsOverride,
+      });
+      haptic('success');
+      toast('💾 Ставка сохранена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function downloadBackup(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      if (STANDALONE) {
+        const res = await callEndpoint('exportBackupFile', {});
+        const saved = deliverFile(
+          res.filename || 'cardminder-backup.json',
+          res.mime || 'application/json',
+          res.content || '',
+        );
+        if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+        haptic('success');
+        toast(
+          '💾 Бэкап сохранён: ' +
+            (res.filename || 'cardminder-backup.json') +
+            ' (' +
+            (res.cards != null ? res.cards : 15) +
+            ' карт)',
+        );
+        await refresh();
+      } else {
+        const data = await callEndpoint('exportData', {});
+        haptic('success');
+        toast(
+          '📤 Бэкап отправлен в чат с ботом (' +
+            (data.cards != null ? data.cards : 15) +
+            ' карт)',
+        );
+      }
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function exportIcs(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      if (STANDALONE) {
+        const res = await callEndpoint('exportIcsFile', { horizon: state.timelineHorizon });
+        const saved = deliverFile(
+          res.filename || 'cardminder-notifications.ics',
+          res.mime || 'text/calendar',
+          res.content || '',
+        );
+        if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+        haptic('success');
+        toast(
+          '📅 .ics сохранён (' +
+            (res.events != null ? res.events : 0) +
+            ' событий на ' +
+            (res.horizon || state.timelineHorizon) +
+            ' дн.)',
+        );
+      } else {
+        const res = await callEndpoint('exportIcs', { horizon: state.timelineHorizon });
+        haptic('success');
+        toast(
+          '📅 .ics отправлен в чат (' +
+            (res.events != null ? res.events : 0) +
+            ' событий на ' +
+            (res.horizon || state.timelineHorizon) +
+            ' дн.)',
+        );
+      }
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveNotifySettings(btn) {
+    if (state.busy) return;
+    const hourEl = document.getElementById('notify-hour');
+    const reportEl = document.getElementById('notify-report');
+    const hour = hourEl ? Number(hourEl.value) : 10;
+    const reportEnabled = reportEl ? Boolean(reportEl.checked) : true;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSettings', {
+        notification_hour_msk: hour,
+        report_enabled: reportEnabled,
+      });
+      haptic('success');
+      toast('💾 Настройки уведомлений сохранены');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function sendTest(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('testNotify', {});
+      haptic('success');
+      toast(
+        APP_MODE === 'local'
+          ? '🔔 Тестовое уведомление показано'
+          : '🔔 Тестовое уведомление отправлено',
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /* ---------------- События ---------------- */
+
+  function handleViewClick(e) {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === 'refresh') {
+      refresh();
+    } else if (action === 'set-owner') {
+      state.ownerFilter = btn.dataset.owner || 'all';
+      try {
+        localStorage.setItem('cardminder_owner_filter', state.ownerFilter);
+      } catch (err) {
+        /* noop */
+      }
+      haptic('selection');
+      render();
+    } else if (action === 'set-horizon') {
+      state.timelineHorizon = Number(btn.dataset.days) || 90;
+      haptic('selection');
+      render();
+    } else if (action === 'export-ics') {
+      exportIcs(btn);
+    } else if (action === 'save-notify-settings') {
+      saveNotifySettings(btn);
+    } else if (action === 'undo-payment') {
+      undoLastPayment(btn.dataset.historyId, btn);
+    } else if (action === 'add-spend') {
+      openSpendModal(Number(btn.dataset.id));
+    } else if (action === 'quick-edit') {
+      openQuickEditModal(Number(btn.dataset.id));
+    } else if (action === 'toggle-urgent') {
+      state.urgentOnly = !state.urgentOnly;
+      haptic('selection');
+      render();
+    } else if (action === 'show-onboarding') {
+      openOnboardingModal();
+    } else if (action === 'split-distribute') {
+      reconcileSplitAction(Number(btn.dataset.id), 'distribute', btn);
+    } else if (action === 'split-separate') {
+      reconcileSplitAction(Number(btn.dataset.id), 'separate', btn);
+    } else if (action === 'pay') {
+      openPayModal(Number(btn.dataset.id));
+    } else if (action === 'edit-card') {
+      openEditModal(Number(btn.dataset.id));
+    } else if (action === 'edit-grace') {
+      openEditModal(Number(btn.dataset.id), { focusField: 'grace_days' });
+    } else if (action === 'add-card') {
+      openTemplatePickerModal();
+    } else if (action === 'setup-local') {
+      chooseLocalMode();
+    } else if (action === 'setup-server-connect') {
+      const urlEl = document.getElementById('setup-url');
+      const tokenEl = document.getElementById('setup-token');
+      const errEl = document.getElementById('setup-error');
+      connectServerTo(
+        urlEl ? urlEl.value : '',
+        tokenEl ? tokenEl.value : '',
+        errEl,
+        btn,
+      ).then(function (ok) {
+        if (ok) activateMode();
+      });
+    } else if (action === 'open-mode-settings') {
+      openModeSettingsModal();
+    } else if (action === 'kubyshka-quick') {
+      quickKubyshka(Number(btn.dataset.id));
+    } else if (action === 'save-savings') {
+      saveSavings(btn);
+    } else if (action === 'download-backup') {
+      downloadBackup(btn);
+    } else if (action === 'pick-import') {
+      importInput.click();
+    } else if (action === 'send-test') {
+      sendTest(btn);
+    }
+  }
+
+  function handleModalClick(e) {
+    const el = e.target.closest('[data-modal-action]');
+    if (!el) return;
+    const action = el.dataset.modalAction;
+    if (action === 'backdrop') {
+      if (e.target === el) closeModal();
+    } else if (action === 'close') {
+      closeModal();
+    } else if (action === 'close-onboarding') {
+      markOnboardingSeen();
+      closeModal();
+    } else if (action === 'remove-row') {
+      const row = el.closest('.dated-row');
+      if (row) row.remove();
+    } else if (action === 'add-row') {
+      const kind = el.dataset.kind;
+      const container = modalRoot.querySelector('.dated-rows[data-kind="' + kind + '"]');
+      if (container) {
+        container.insertAdjacentHTML(
+          'beforeend',
+          kind === 'limit' ? limitRowHtml('', '') : datedRowHtml(kind, '', ''),
+        );
+        haptic('selection');
+      }
+    } else if (action === 'pick-template') {
+      const key = el.dataset.key;
+      const tpl = key && key !== 'blank' ? findCardTemplate(key) : null;
+      openEditModal(null, tpl ? { template: tpl.card } : {});
+    } else if (action === 'mode-local') {
+      if (!window.confirm('Перейти в локальный режим? Данные сервера останутся на сервере, локальные данные хранятся отдельно.')) return;
+      chooseLocalMode();
+    } else if (action === 'mode-server-connect') {
+      const urlEl = modalRoot.querySelector('#mode-url');
+      const tokenEl = modalRoot.querySelector('#mode-token');
+      const errEl = modalRoot.querySelector('#mode-error');
+      connectServerTo(
+        urlEl ? urlEl.value : '',
+        tokenEl ? tokenEl.value : '',
+        errEl,
+        el,
+      ).then(function (ok) {
+        if (ok) activateMode();
+      });
+    } else if (action === 'kubyshka-6') {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      const daysInput = modalRoot.querySelector('input[name="default_days"]');
+      const days = Number(daysInput && daysInput.value) || 6;
+      if (dueInput) {
+        dueInput.value = addDaysClient(todayStr(), days);
+        haptic('success');
+      }
+    } else if (action === 'focus-due') {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      if (dueInput) {
+        dueInput.focus();
+        try {
+          dueInput.showPicker && dueInput.showPicker();
+        } catch (err) {
+          /* noop */
+        }
+      }
+    } else if (action === 'sync-schedule-debt') {
+      const form = modalRoot.querySelector('#card-form');
+      if (!form) return;
+      const rows = collectDatedRows(form, 'schedule');
+      const sum = round2(
+        rows.reduce(function (acc, row) {
+          return acc + row.amount;
+        }, 0),
+      );
+      const debtInput = form.querySelector('input[name="debt"]');
+      if (debtInput) {
+        debtInput.value = String(sum);
+        const offInput = form.querySelector('input[name="off_schedule_amount"]');
+        if (offInput) offInput.value = '';
+        haptic('success');
+        toast('Долг по графику: ' + fmtMoney(sum));
+      }
+    } else if (action === 'distribute-schedule-local') {
+      const form = modalRoot.querySelector('#card-form');
+      if (!form) return;
+      const rows = form.querySelectorAll('.dated-rows[data-kind="schedule"] .dated-row');
+      const items = [];
+      Array.prototype.forEach.call(rows, function (row) {
+        const dateEl = row.querySelector('input[name="schedule_date"]');
+        const amountEl = row.querySelector('input[name="schedule_amount"]');
+        const amount = amountEl ? parseDecimal(amountEl.value) : NaN;
+        if (dateEl && dateEl.value && Number.isFinite(amount) && amount > 0) {
+          items.push({ amountEl: amountEl, amount: amount });
+        }
+      });
+      const debtInput = form.querySelector('input[name="debt"]');
+      const debtVal = debtInput ? parseDecimal(debtInput.value) : NaN;
+      if (!items.length) {
+        toast('Добавьте хотя бы одно списание в график', 'error');
+        return;
+      }
+      if (!Number.isFinite(debtVal) || debtVal <= 0) {
+        toast('Укажите долг больше нуля', 'error');
+        return;
+      }
+      const sum = items.reduce(function (acc, it) {
+        return acc + it.amount;
+      }, 0);
+      const factor = debtVal / sum;
+      let newSum = 0;
+      items.forEach(function (it, idx) {
+        let val = round2(it.amount * factor);
+        if (idx === items.length - 1) val = round2(debtVal - newSum);
+        else newSum = round2(newSum + val);
+        it.amountEl.value = String(val);
+      });
+      const offInput = form.querySelector('input[name="off_schedule_amount"]');
+      if (offInput) offInput.value = '';
+      haptic('success');
+      toast('Разница распределена по графику — нажмите «Сохранить»');
+    } else if (action === 'confirm-import') {
+      runImport();
+    } else if (action === 'delete-card') {
+      handleDeleteCard(el.dataset.id);
+    }
+  }
+
+  function handleModalChange(e) {
+    const target = e.target;
+    if (target && target.name === 'mode') {
+      const partial = modalRoot.querySelector('#partial-fields');
+      if (partial) partial.classList.toggle('hidden', target.value !== 'partial');
+    }
+    if (target && target.id === 'card-type') {
+      updateTypeFields();
+    }
+  }
+
+  function handleModalSubmit(e) {
+    const form = e.target;
+    if (!form || !form.id) return;
+    if (form.id === 'pay-form') {
+      e.preventDefault();
+      submitPayForm(form);
+    } else if (form.id === 'spend-form') {
+      e.preventDefault();
+      submitSpendForm(form);
+    } else if (form.id === 'quick-form') {
+      e.preventDefault();
+      submitQuickEditForm(form);
+    } else if (form.id === 'card-form') {
+      e.preventDefault();
+      submitCardForm(form);
+    }
+  }
+
+  function init() {
+    initTelegram();
+    window.CardMinderHandleBack = function () {
+      if (modalRoot.innerHTML.trim()) {
+        closeModal();
+        return true;
+      }
+      if (state.tab !== 'payments') {
+        switchTab('payments');
+        return true;
+      }
+      return false;
+    };
+    document.getElementById('refresh-btn').addEventListener('click', function () {
+      refresh();
+    });
+    tabbarEl.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-tab]');
+      if (btn) switchTab(btn.dataset.tab);
+    });
+    viewEl.addEventListener('click', handleViewClick);
+    viewEl.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'card-search') {
+        const val = e.target.value || '';
+        const len = val.length;
+        state.searchQuery = val;
+        const scroll = viewEl.scrollTop;
+        render();
+        const input = document.getElementById('card-search');
+        if (input) {
+          input.focus();
+          try {
+            input.setSelectionRange(len, len);
+          } catch (err) {
+            /* noop */
+          }
+        }
+        viewEl.scrollTop = scroll;
+        return;
+      }
+      if (e.target && (e.target.id === 'savings-rate' || e.target.id === 'savings-override')) {
+        updateSavingsPreview();
+      }
+    });
+    modalRoot.addEventListener('click', handleModalClick);
+    modalRoot.addEventListener('change', handleModalChange);
+    modalRoot.addEventListener('submit', handleModalSubmit);
+
+    // Pull-to-refresh (мобильные Telegram WebView)
+    let pullStartY = null;
+    let pullDelta = 0;
+    let pulling = false;
+    const resetPull = function () {
+      if (!pullEl) return;
+      pullEl.classList.remove('visible', 'ready');
+      pullEl.style.transform = '';
+      pullEl.textContent = 'Потяните для обновления';
+    };
+    viewEl.addEventListener(
+      'touchstart',
+      function (e) {
+        if (state.setup || modalRoot.innerHTML.trim()) return;
+        if (viewEl.scrollTop <= 0 && e.touches && e.touches.length === 1) {
+          pullStartY = e.touches[0].clientY;
+          pullDelta = 0;
+          pulling = false;
+        } else {
+          pullStartY = null;
+        }
+      },
+      { passive: true },
+    );
+    viewEl.addEventListener(
+      'touchmove',
+      function (e) {
+        if (pullStartY == null || !e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - pullStartY;
+        if (dy > 0 && viewEl.scrollTop <= 0) {
+          pullDelta = dy;
+          if (dy > 8) {
+            pulling = true;
+            if (e.cancelable) e.preventDefault();
+            if (pullEl) {
+              const offset = Math.min(84, dy * 0.55);
+              pullEl.classList.add('visible');
+              pullEl.classList.toggle('ready', dy >= 70);
+              pullEl.style.transform =
+                'translateX(-50%) translateY(' + (offset - 60) + 'px)';
+              pullEl.textContent =
+                dy >= 70 ? 'Отпустите для обновления' : 'Потяните для обновления';
+            }
+          }
+        } else if (dy < 0) {
+          pullStartY = null;
+        }
+      },
+      { passive: false },
+    );
+    viewEl.addEventListener(
+      'touchend',
+      function () {
+        if (pullStartY != null && pulling && pullDelta >= 70) {
+          if (pullEl) pullEl.textContent = 'Обновление…';
+          haptic('selection');
+          refresh().finally(function () {
+            resetPull();
+          });
+        } else {
+          resetPull();
+        }
+        pullStartY = null;
+        pullDelta = 0;
+        pulling = false;
+      },
+      { passive: true },
+    );
+
+    importInput.addEventListener('change', async function () {
+      const file = importInput.files && importInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (err) {
+          toast('Файл не является корректным JSON', 'error');
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object') {
+          toast('Файл не похож на бэкап CardMinder', 'error');
+          return;
+        }
+        openImportPreviewModal(parsed, file.name || 'backup.json');
+      } catch (err) {
+        haptic('error');
+        toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      } finally {
+        importInput.value = '';
+      }
+    });
+
+    if (ANDROID_BRIDGE && !APP_MODE) {
+      showSetupScreen();
+    } else {
+      setAppModeUi();
+      refresh();
+    }
+  }
+
+  const ONBOARDING_KEY = 'cardminder_onboarding_seen_v1';
+
+  function isOnboardingSeen() {
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) === '1';
+    } catch (err) {
+      return true;
+    }
+  }
+
+  function markOnboardingSeen() {
+    try {
+      localStorage.setItem(ONBOARDING_KEY, '1');
+    } catch (err) {
+      /* noop */
+    }
+  }
+
+  function maybeShowOnboarding() {
+    if (state.onboardingChecked) return;
+    state.onboardingChecked = true;
+    if (isOnboardingSeen()) return;
+    if (modalRoot.innerHTML.trim()) return;
+    openOnboardingModal();
+  }
+
+  function openOnboardingModal() {
+    const rules = [
+      ['📅 Фиксированный цикл', 'день выписки и день платежа в следующем месяце; выписка и текущий долг вне выписки хранятся отдельно, в день выписки текущий долг сам становится новой выпиской.'],
+      ['📆 Конец месяца − запас', 'дедлайн за N дней до последнего дня месяца (учитываются 28/29/30/31).'],
+      ['💳 Плавающий грейс', 'дата снятия + грейс (обычно 100 или 110 дней); после полного погашения карта ждёт новую трату.'],
+      ['🧩 Траншевый грейс (Сбер 120 дней)', 'список траншей со своими датами (обычно 25-е) и расчёт минимального платежа по проценту/минимуму.'],
+      ['🏦 Кубышка (Т-Банк)', 'возврат через 6 дней по умолчанию или любая своя дата; запускается в один тап.'],
+      ['🗓 График списаний (Яндекс Сплит)', 'даты и суммы платежей (1-е и 16-е); разницу с долгом можно распределить по графику или выделить как «вне графика».'],
+    ];
+    const rulesHtml = rules
+      .map(function (r) {
+        return '<div class="rule-item"><b>' + r[0] + '</b> — ' + r[1] + '</div>';
+      })
+      .join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">👋 Как работает CardMinder</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close-onboarding" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Коротко о типах карт:</div>' +
+      '<div class="rules-list">' +
+      rulesHtml +
+      '</div>' +
+      '<div class="section-heading">Уведомления</div>' +
+      '<div class="rules-list">' +
+      '<div class="rule-item">🔔 Один <b>дневной дайджест</b> в 10:00 МСК (время 09:00 / 10:00 / 12:00 настраивается в «Бэкап»).</div>' +
+      '<div class="rule-item">💰 Платежи: за <b>3/2/1 день и в день платежа</b>; Сплит — 2/1/0; Кубышка — 1/0; просрочка — ежедневно.</div>' +
+      '<div class="rule-item">💳 Лимиты Т-Банка — в день выписки и в ваши доп. дни; минимальный платёж Сбера — в выбранный день; отчёт по доходности — за 2 дня до конца месяца (можно отключить).</div>' +
+      '<div class="rule-item">' +
+      (STANDALONE
+        ? 'В приложении: кнопки <b>✅ Погасил полностью</b> / <b>✏️ Частично</b> на карточке и в форме оплаты.'
+        : 'Кнопки в уведомлении: <b>✅ Погасил полностью</b>, <b>✏️ Частично</b> (откроет нужную карту), <b>⏰ Отложить на завтра</b>.') +
+      '</div>' +
+      '<div class="rule-item">Во вкладке <b>«Уведомления»</b> — таймлайн на 30/90/180 дней и экспорт <b>.ics</b>' +
+      (STANDALONE ? ' в «Загрузки» (откроется в календаре).' : ' для календаря iPhone.') +
+      '</div>' +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="close-onboarding">Понятно, начать</button></div>';
+    openModal(html);
+  }
+
+  function openImportPreviewModal(parsed, filename) {
+    const data = parsed && parsed.backup && !Array.isArray(parsed.cards) ? parsed.backup : parsed;
+    if (!data || !Array.isArray(data.cards)) {
+      toast('В файле нет массива cards — это не бэкап CardMinder', 'error');
+      return;
+    }
+    const cardsCount = Array.isArray(data && data.cards) ? data.cards.length : 0;
+    const historyCount = Array.isArray(data && data.history) ? data.history.length : 0;
+    const savingsCount = Array.isArray(data && data.savings_history)
+      ? data.savings_history.length
+      : 0;
+    const rate =
+      data && data.settings && Number.isFinite(Number(data.settings.rate))
+        ? Number(data.settings.rate)
+        : null;
+    const names = Array.isArray(data && data.cards)
+      ? data.cards
+          .slice(0, 8)
+          .map(function (c) {
+            return '<li>' + esc((c && c.name) || '—') + '</li>';
+          })
+          .join('')
+      : '';
+    state.pendingImport = parsed;
+    state.pendingImportName = filename;
+    const html =
+      '<div class="modal-header"><div class="modal-title">Импорт из JSON</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Файл: <b>' +
+      esc(filename) +
+      '</b></div><div>Карт: <b>' +
+      cardsCount +
+      '</b> · история: <b>' +
+      historyCount +
+      '</b> · месяцев доходности: <b>' +
+      savingsCount +
+      '</b></div>' +
+      (rate != null ? '<div>Ставка в бэкапе: <b>' + esc(rate) + '%</b></div>' : '') +
+      (names ? '<div>Карты: <ul class="items-list">' + names + '</ul></div>' : '') +
+      '</div>' +
+      '<div class="error-box">Импорт полностью заменит текущие карты, настройки, историю платежей и доходности. При ошибке данные автоматически вернутся как были.</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="confirm-import">📥 Импортировать</button></div>';
+    openModal(html);
+  }
+
+  async function runImport() {
+    if (state.busy || state.pendingImport == null) return;
+    const parsed = state.pendingImport;
+    state.busy = true;
+    const btn = modalRoot.querySelector('[data-modal-action="confirm-import"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('importData', { backup: parsed });
+      state.pendingImport = null;
+      closeModal();
+      haptic('success');
+      toast('✅ Импортировано карт: ' + (res.cards || 0));
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function undoLastPayment(historyId, btn) {
+    if (state.busy) return;
+    if (!window.confirm('Отменить платёж и вернуть прежние долг/дату/график карты?')) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('undoPayment', { history_id: historyId || undefined });
+      haptic('success');
+      toast('↩ Платёж отменён');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  init();
+})();

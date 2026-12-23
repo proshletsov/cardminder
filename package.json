@@ -1,0 +1,33 @@
+{
+  "name": "cardminder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CardMinder — учёт беспроцентных периодов кредитных карт (PWA + Android)",
+  "scripts": {
+    "verify": "node scripts/verify.mjs",
+    "verify:pwa": "node scripts/verify-pwa.mjs",
+    "test:logic": "node scripts/test-logic.mjs",
+    "test:failures": "node scripts/test-failures.mjs",
+    "test:standalone": "node scripts/test-standalone.mjs",
+    "test:offline": "node scripts/test-offline.mjs",
+    "test:pwa": "node scripts/test-pwa.mjs",
+    "build:bundle": "node scripts/build-offline-bundle.mjs",
+    "build:pwa": "node scripts/build-pwa.mjs",
+    "build:apk": "bash scripts/build-apk.sh",
+    "check": "node scripts/verify.mjs && node scripts/test-logic.mjs && node scripts/test-failures.mjs && node scripts/test-standalone.mjs && node scripts/test-offline.mjs",
+    "check:pwa": "node scripts/verify-pwa.mjs && node scripts/test-offline.mjs && node scripts/test-pwa.mjs",
+    "smoke:cloud": "node scripts/smoke-cloud.mjs",
+    "deploy": "npx tgcloud push && node scripts/smoke-cloud.mjs",
+    "status": "npx tgcloud status",
+    "migrate": "npx tgcloud migrate",
+    "run": "npx tgcloud run",
+    "standalone": "node standalone/server.js",
+    "seed:standalone": "node standalone/seed-from-backup.mjs",
+    "apk": "bash scripts/build-apk.sh"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "^0.3.0",
+    "esbuild": "^0.28.2"
+  }
+}

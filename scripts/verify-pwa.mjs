@@ -1,0 +1,226 @@
+// Публичная проверка исходников CardMinder (PWA + Android + общее ядро).
+// Запуск: node scripts/verify-pwa.mjs (входит в npm run check:pwa).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+process.chdir(ROOT);
+
+let failed = 0;
+const checks = [];
+function check(name, fn) {
+  try {
+    const detail = fn();
+    checks.push({ name, ok: true, detail: detail || 'OK' });
+  } catch (err) {
+    failed++;
+    checks.push({ name, ok: false, detail: err && err.message ? err.message : String(err) });
+  }
+}
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+function read(rel) {
+  const full = path.join(ROOT, rel);
+  assert(fs.existsSync(full), `нет файла ${rel}`);
+  return fs.readFileSync(full, 'utf8');
+}
+function pngSize(rel) {
+  const buf = fs.readFileSync(path.join(ROOT, rel));
+  assert(buf.length > 24 && buf.toString('ascii', 1, 4) === 'PNG', `${rel}: не PNG`);
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+const PUBLIC_FILES = [
+  'package.json',
+  'README.md',
+  '.gitignore',
+  '.github/workflows/deploy-pages.yml',
+  'webapp/index.html',
+  'webapp/style.css',
+  'webapp/app.js',
+  'webapp/standalone-config.js',
+  'webapp/manifest.webmanifest',
+  'webapp/pwa-register.js',
+  'webapp/sw.template.js',
+  'webapp/icons/apple-touch-icon.png',
+  'webapp/icons/icon-192.png',
+  'webapp/icons/icon-512.png',
+  'webapp/icons/icon-maskable-512.png',
+  'scripts/build-pwa.mjs',
+  'scripts/build-offline-bundle.mjs',
+  'scripts/build-apk.sh',
+  'scripts/test-offline.mjs',
+  'scripts/test-pwa.mjs',
+  'scripts/verify-pwa.mjs',
+  'standalone/local-backend-entry.js',
+  'standalone/local-config.js',
+  'standalone/local-seed.js',
+  'standalone/local-sdk.js',
+  'standalone/exports.js',
+  'tgcloud/lib/access.js',
+  'tgcloud/lib/cards.js',
+  'tgcloud/lib/dates.js',
+  'tgcloud/lib/format.js',
+  'tgcloud/lib/ics.js',
+  'tgcloud/lib/notify.js',
+  'tgcloud/lib/store.js',
+  'tgcloud/endpoints/addSpending.js',
+  'tgcloud/endpoints/deleteCard.js',
+  'tgcloud/endpoints/exportData.js',
+  'tgcloud/endpoints/exportIcs.js',
+  'tgcloud/endpoints/getState.js',
+  'tgcloud/endpoints/importData.js',
+  'tgcloud/endpoints/payCard.js',
+  'tgcloud/endpoints/quickEdit.js',
+  'tgcloud/endpoints/reconcileSplit.js',
+  'tgcloud/endpoints/saveCard.js',
+  'tgcloud/endpoints/saveSettings.js',
+  'tgcloud/endpoints/testNotify.js',
+  'tgcloud/endpoints/undoPayment.js',
+  'android/AndroidManifest.xml',
+  'android/java/com/cardminder/app/BootReceiver.java',
+  'android/java/com/cardminder/app/LocalNotificationReceiver.java',
+  'android/java/com/cardminder/app/LocalNotificationScheduler.java',
+  'android/java/com/cardminder/app/LocalStore.java',
+  'android/java/com/cardminder/app/MainActivity.java',
+  'android/java/com/cardminder/app/NotificationPollReceiver.java',
+  'android/java/com/cardminder/app/PollScheduler.java',
+  'android/java/com/cardminder/app/WebBridge.java',
+  'android/res/drawable/ic_launcher.xml',
+  'android/res/drawable/ic_notification.xml',
+  'android/res/values/strings.xml',
+  'android/res/values/styles.xml',
+];
+
+check('Ключевые файлы PWA/Android/ядра', () => {
+  for (const rel of PUBLIC_FILES) read(rel);
+  return `${PUBLIC_FILES.length} файлов на месте`;
+});
+
+check('manifest.webmanifest: относительные пути для подпапки Pages', () => {
+  const manifest = JSON.parse(read('webapp/manifest.webmanifest'));
+  assert(manifest.start_url === './', 'start_url должен быть "./"');
+  assert(manifest.scope === './', 'scope должен быть "./"');
+  assert(manifest.id === './', 'id должен быть "./"');
+  assert(manifest.display === 'standalone', 'display должен быть standalone');
+  const sizes = new Set();
+  for (const icon of manifest.icons || []) {
+    assert(typeof icon.src === 'string' && icon.src.startsWith('./'), `иконка не относительная: ${icon.src}`);
+    assert(icon.type === 'image/png', `неверный тип иконки: ${icon.src}`);
+    sizes.add(icon.sizes);
+  }
+  assert(sizes.has('192x192') && sizes.has('512x512'), 'нет иконок 192/512');
+  assert((manifest.icons || []).some((i) => i.purpose === 'maskable'), 'нет maskable-иконки');
+  return `иконок: ${(manifest.icons || []).length}, start_url=./, scope=./, display=standalone`;
+});
+
+check('Иконки PNG (размеры и apple-touch-icon)', () => {
+  const expected = {
+    'webapp/icons/apple-touch-icon.png': 180,
+    'webapp/icons/icon-192.png': 192,
+    'webapp/icons/icon-512.png': 512,
+    'webapp/icons/icon-maskable-512.png': 512,
+  };
+  for (const [rel, size] of Object.entries(expected)) {
+    const s = pngSize(rel);
+    assert(s.width === size && s.height === size, `${rel}: ${s.width}x${s.height}, ожидалось ${size}`);
+  }
+  return '180/192/512/512 OK';
+});
+
+check('SW-шаблон и PWA-регистрация', () => {
+  const sw = read('webapp/sw.template.js');
+  assert(sw.includes('__CACHE_VERSION__') && sw.includes('__PRECACHE__'), 'нет плейсхолдеров сборки');
+  assert(sw.includes('skipWaiting') && sw.includes('clients.claim'), 'нет активации новой версии');
+  assert(sw.includes("req.mode === 'navigate'") && sw.includes('index.html'), 'нет офлайн-навигации');
+  const reg = read('webapp/pwa-register.js');
+  assert(reg.includes("register('./sw.js'") && reg.includes("scope: './'"), 'SW регистрируется не относительно');
+  assert(reg.includes('updateViaCache') && reg.includes('controllerchange'), 'нет авто-обновления SW');
+  const html = read('webapp/index.html');
+  assert(html.includes('viewport-fit=cover'), 'index.html: нет viewport-fit=cover для iOS');
+  return 'шаблон SW, регистрация и viewport-fit=cover на месте';
+});
+
+check('Скрипты сборки и публичные тесты', () => {
+  const pkg = JSON.parse(read('package.json'));
+  for (const name of ['build:pwa', 'test:pwa', 'verify:pwa', 'check:pwa', 'test:offline']) {
+    assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
+  }
+  const build = read('scripts/build-pwa.mjs');
+  assert(build.includes('build-offline-bundle.mjs'), 'build-pwa не собирает backend.bundle.js');
+  assert(build.includes('manifest.webmanifest') && build.includes('version.json'), 'build-pwa не копирует manifest/version');
+  assert(build.includes('precacheUrls') && build.includes('buildServiceWorker'), 'build-pwa не генерирует precache SW');
+  return 'build:pwa, test:pwa, verify:pwa, check:pwa, test:offline';
+});
+
+check('GitHub Actions: деплой только dist-pwa', () => {
+  const wf = read('.github/workflows/deploy-pages.yml');
+  assert(wf.includes('branches: [main]'), 'workflow не на main');
+  assert(wf.includes('permissions:') && wf.includes('pages: write') && wf.includes('id-token: write'), 'нет прав Pages');
+  assert(wf.includes('npm run check:pwa'), 'workflow не запускает публичные проверки');
+  assert(wf.includes('scripts/build-pwa.mjs'), 'workflow не собирает PWA');
+  assert(wf.includes('path: dist-pwa'), 'workflow деплоит не dist-pwa');
+  assert(wf.includes('actions/deploy-pages@'), 'нет deploy-pages');
+  assert(!wf.includes('secrets.'), 'workflow не должен использовать secrets');
+  return 'push в main → check:pwa → build-pwa → Pages(dist-pwa)';
+});
+
+check('.gitignore: секреты и legacy исключены', () => {
+  const gi = read('.gitignore');
+  for (const pattern of [
+    'token.txt',
+    '.env',
+    '*.bak_*',
+    'tgcloud/lib/config.js',
+    'tgcloud/lib/seed.js',
+    'tgcloud/handlers/',
+    'tgcloud/tasks/',
+    'standalone/server.js',
+    'scripts/test-logic.mjs',
+    'notes/',
+    'dist-pwa/',
+    '*.keystore',
+    'android-keystore.pass',
+  ]) {
+    assert(gi.includes(pattern), `.gitignore: нет паттерна ${pattern}`);
+  }
+  return 'секреты, seed/config, legacy-бот/сервер и артефакты исключены';
+});
+
+check('Синтаксис публичных JS-файлов', () => {
+  const files = PUBLIC_FILES.filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'));
+  for (const rel of files) {
+    execFileSync(process.execPath, ['--check', rel], { stdio: 'pipe' });
+  }
+  return `node --check OK для ${files.length} файлов`;
+});
+
+check('Скан публичных файлов на секреты и реальные данные', () => {
+  const patterns = [
+    [new RegExp('tg' + 'cloud\\.ai', 'i'), 'внешний Telegram-адрес'],
+    [new RegExp('cloud-' + 'backup', 'i'), 'путь к реальному бэкапу'],
+    [/BEGIN (?:RSA |EC )?PRIVATE KEY/, 'приватный ключ'],
+    [/\b192\.168\.\d{1,3}\.\d{1,3}\b/, 'внутренний IP'],
+    [/\b\d{9,}\b/, '9+ значный идентификатор'],
+  ];
+  const hits = [];
+  for (const rel of PUBLIC_FILES) {
+    if (rel.endsWith('.png')) continue;
+    const text = read(rel);
+    for (const [re, label] of patterns) {
+      if (re.test(text)) hits.push(`${rel}: ${label}`);
+    }
+  }
+  assert(hits.length === 0, `найдено: ${hits.join('; ')}`);
+  return `${PUBLIC_FILES.length - 4} текстовых файлов чисто`;
+});
+
+for (const c of checks) {
+  console.log(`${c.ok ? '✓' : '✗'} ${c.name}: ${c.detail}`);
+}
+console.log(`\nИтого: ${checks.filter((c) => c.ok).length}/${checks.length} OK`);
+if (failed > 0) process.exit(1);
