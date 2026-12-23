@@ -69,20 +69,14 @@
         document.documentElement.style.removeProperty('--app-height');
         return;
       }
-      const sw = Number(window.screen && window.screen.width) || 0;
-      const sh = Number(window.screen && window.screen.height) || 0;
-      let target = 0;
-      if (sw > 0 && sh > 0) {
-        // screen.width/height в iOS уже в CSS-пикселях; не масштабируем по innerWidth,
-        // который при старте может быть временно 980 до применения viewport.
-        const portrait = window.matchMedia
-          ? window.matchMedia('(orientation: portrait)').matches
-          : sh >= sw;
-        target = portrait ? Math.max(sw, sh) : Math.min(sw, sh);
-      }
-      if (!(target > 0)) target = Number(window.innerHeight) || 0;
+      // Берём реальную видимую высоту WebView (visualViewport/innerHeight).
+      // В iOS standalone innerHeight иногда = screen.height - safe-area-top (например 812 вместо 874) —
+      // именно на эту высоту и должен приходиться низ .app, иначе tabbar уходит за экран.
+      const vv = window.visualViewport;
+      const vh = vv && Number(vv.height) > 0 ? Number(vv.height) : Number(window.innerHeight) || 0;
+      const target = Math.round(vh);
       if (target > 0) {
-        document.documentElement.style.setProperty('--app-height', Math.round(target) + 'px');
+        document.documentElement.style.setProperty('--app-height', target + 'px');
       }
     } catch (err) {
       /* noop */
@@ -1072,7 +1066,16 @@
       'version: ' + (metaVer && metaVer.content ? metaVer.content : '?'),
       'standalone: ' + Boolean(standalone),
       'inner: ' + window.innerWidth + ' x ' + window.innerHeight,
-      'visualViewport: ' + (vv ? Math.round(vv.width) + ' x ' + Math.round(vv.height) + ' scale ' + vv.scale : 'n/a'),
+      'visualViewport: ' +
+        (vv
+          ? Math.round(vv.width) +
+            ' x ' +
+            Math.round(vv.height) +
+            ' offsetTop ' +
+            Math.round(vv.offsetTop || 0) +
+            ' scale ' +
+            vv.scale
+          : 'n/a'),
       'screen: ' + window.screen.width + ' x ' + window.screen.height,
       'safe-area-bottom: ' + readCssEnv('safe-area-inset-bottom'),
       'app rect: top ' +
