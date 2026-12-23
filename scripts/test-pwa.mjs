@@ -84,7 +84,7 @@ try {
   ok(html.includes('href="./icons/apple-touch-icon.png"'), 'нет apple-touch-icon');
   ok(html.includes('href="./icons/icon-192.png"'), 'нет favicon 192');
   ok(html.includes('name="apple-mobile-web-app-capable"'), 'нет apple-mobile-web-app-capable');
-  ok(html.includes('name="apple-mobile-web-app-status-bar-style"'), 'нет iOS status bar meta');
+  ok(html.includes('name="apple-mobile-web-app-status-bar-style" content="black"'), 'iOS status bar style должен быть black (не black-translucent)');
   ok(html.includes(`src="./${backendFile}"`), 'не подключён offline-бэкенд');
   ok(html.includes(`src="./${pwaRegisterFile}"`), 'не подключена регистрация SW');
   ok(html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`), 'скрипт/стиль не подключены с хешем');
