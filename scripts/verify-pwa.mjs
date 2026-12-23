@@ -163,6 +163,18 @@ check('Скрипты сборки и публичные тесты', () => {
   for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'vault-device-unlock', 'changePassphrase', 'lock-vault']) {
     assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
   }
+  for (const marker of [
+    'navigator.share',
+    'navigator.canShare',
+    'openFileShareModal',
+    'await deliverFile',
+    'share-pending-file',
+    'Восстановить забытую парольную фразу невозможно',
+    'Пароли iCloud',
+    'Google Пароли',
+  ]) {
+    assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);
+  }
   const crypto = read('standalone/vault-crypto.js');
   assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
   assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');

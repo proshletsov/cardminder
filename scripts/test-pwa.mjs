@@ -83,6 +83,9 @@ try {
   const appJs = read(outA, 'app.js');
   ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && appJs.includes("APP_MODE = 'local'"), 'app.js не умеет включать локальный режим PWA');
   ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
+  ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
+  ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
+  ok(appJs.includes('Восстановить забытую парольную фразу невозможно') && appJs.includes('Пароли iCloud'), 'app.js: нет предупреждения о мастер-фразе');
 
   /* 3. manifest: относительные пути под /<repo>/ */
   const manifest = JSON.parse(read(outA, 'manifest.webmanifest'));

@@ -217,6 +217,8 @@
     setup: false,
     vaultGate: false,
     deviceUnlock: null,
+    pendingShareFile: null,
+    pendingFileUrl: null,
   };
 
   let toastTimer = null;
@@ -539,7 +541,17 @@
     });
   }
 
-  function deliverFile(filename, mime, content) {
+  function isIosDevice() {
+    try {
+      const nav = window.navigator || {};
+      const ua = String(nav.userAgent || '');
+      return /iPad|iPhone|iPod/.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  async function deliverFile(filename, mime, content) {
     if (window.CardMinderAndroid && typeof window.CardMinderAndroid.saveFile === 'function') {
       try {
         const nativeMessage = window.CardMinderAndroid.saveFile(
@@ -560,22 +572,118 @@
         console.warn('native saveFile failed', err);
       }
     }
+    const type = mime || 'application/octet-stream';
+    const text = content || '';
     try {
-      const blob = new Blob([content || ''], { type: mime || 'application/octet-stream' });
+      const blob = new Blob([text], { type: type });
+      let file = null;
+      try {
+        if (typeof File !== 'undefined') file = new File([blob], filename, { type: type });
+      } catch (err) {
+        file = null;
+      }
+      let canShare = false;
+      if (
+        file &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function'
+      ) {
+        try {
+          canShare = Boolean(navigator.canShare({ files: [file] }));
+        } catch (err) {
+          canShare = false;
+        }
+      }
+      if (canShare) {
+        try {
+          await navigator.share({ files: [file], title: filename });
+          return {
+            saved: true,
+            shared: true,
+            native: false,
+            message: 'Файл передан через «Поделиться»: ' + filename,
+          };
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            return { saved: false, cancelled: true, message: 'Отправка отменена' };
+          }
+          console.warn('navigator.share failed', err);
+        }
+      }
+      if (isIosDevice()) {
+        return {
+          saved: false,
+          fallback: true,
+          filename: filename,
+          mime: type,
+          content: text,
+          message: 'Выберите способ сохранить файл',
+        };
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
+      a.rel = 'noopener';
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(function () {
         URL.revokeObjectURL(url);
-      }, 1500);
+      }, 60000);
       return { saved: true, native: false, message: 'Файл сохранён: ' + filename };
     } catch (err) {
       return { saved: false, message: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  function openFileShareModal(filename, mime, content, notice) {
+    try {
+      const type = mime || 'application/octet-stream';
+      const blob = new Blob([content || ''], { type: type });
+      const url = URL.createObjectURL(blob);
+      let file = null;
+      try {
+        if (typeof File !== 'undefined') file = new File([blob], filename, { type: type });
+      } catch (err) {
+        file = null;
+      }
+      let canShare = false;
+      try {
+        canShare = Boolean(
+          file &&
+            typeof navigator !== 'undefined' &&
+            typeof navigator.share === 'function' &&
+            typeof navigator.canShare === 'function' &&
+            navigator.canShare({ files: [file] }),
+        );
+      } catch (err) {
+        canShare = false;
+      }
+      state.pendingShareFile = file ? { filename: filename, mime: type, file: file } : null;
+      state.pendingFileUrl = url;
+      const html =
+        '<div class="modal-header"><div class="modal-title">📎 Сохранение файла</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="modal-info"><div><b>' +
+        esc(filename) +
+        '</b></div><div class="field-hint">' +
+        esc(notice || 'Файл готов. Сохраните его или откройте в подходящем приложении.') +
+        '</div></div>' +
+        '<a class="btn btn-primary" href="' +
+        url +
+        '" download="' +
+        esc(filename) +
+        '" target="_blank" rel="noopener">📥 Скачать / открыть файл</a>' +
+        (canShare
+          ? '<button type="button" class="btn btn-primary" data-modal-action="share-pending-file">📤 Поделиться (Календарь / Файлы)</button>'
+          : '') +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+      openModal(html);
+    } catch (err) {
+      toast('⚠️ Не удалось подготовить файл', 'error');
     }
   }
 
@@ -895,7 +1003,8 @@
       '<div class="section-card setup-option">' +
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
-      '<div class="field-hint">Фраза не хранится и не передаётся. Без неё расшифровать данные невозможно — сохраните её в надёжном месте.</div>' +
+      '<div class="error-box">⚠️ <b>Восстановить забытую парольную фразу невозможно.</b> Мы её не храним и не можем сбросить. Если забыть фразу, данные на устройстве и в облаке не расшифровать — останется только начать с нового сейфа или импортировать старый JSON-бэкап.</div>' +
+      '<div class="field-hint">💡 Сразу сохраните фразу в менеджере паролей (например, «Пароли iCloud» или «Google Пароли») или другом надёжном месте.</div>' +
       '<div class="field-hint">После создания включится быстрый вход на этом устройстве (Face ID / Android Keystore / защищённый ключ браузера), если он поддерживается.</div>' +
       '<div class="setup-error" id="vault-error">' +
       esc(errorText || '') +
@@ -2364,6 +2473,15 @@
   }
 
   function closeModal() {
+    if (state.pendingFileUrl) {
+      try {
+        URL.revokeObjectURL(state.pendingFileUrl);
+      } catch (err) {
+        /* noop */
+      }
+      state.pendingFileUrl = null;
+    }
+    state.pendingShareFile = null;
     modalRoot.innerHTML = '';
     state.editId = null;
     state.editOpts = null;
@@ -3246,15 +3364,25 @@
     try {
       if (STANDALONE) {
         const res = await callEndpoint('exportBackupFile', {});
-        const saved = deliverFile(
+        const saved = await deliverFile(
           res.filename || 'cardminder-backup.json',
           res.mime || 'application/json',
           res.content || '',
         );
+        if (saved.cancelled) return;
+        if (saved.fallback) {
+          openFileShareModal(
+            saved.filename || res.filename || 'cardminder-backup.json',
+            saved.mime || res.mime || 'application/json',
+            saved.content || res.content || '',
+            'Файл бэкапа готов. Нажмите «Скачать / открыть» или «Поделиться», чтобы сохранить JSON.',
+          );
+          return;
+        }
         if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
         haptic('success');
         toast(
-          '💾 Бэкап сохранён: ' +
+          (saved.shared ? '📤 Бэкап передан: ' : '💾 Бэкап сохранён: ') +
             (res.filename || 'cardminder-backup.json') +
             ' (' +
             (res.cards != null ? res.cards : 15) +
@@ -3286,15 +3414,25 @@
     try {
       if (STANDALONE) {
         const res = await callEndpoint('exportIcsFile', { horizon: state.timelineHorizon });
-        const saved = deliverFile(
+        const saved = await deliverFile(
           res.filename || 'cardminder-notifications.ics',
           res.mime || 'text/calendar',
           res.content || '',
         );
+        if (saved.cancelled) return;
+        if (saved.fallback) {
+          openFileShareModal(
+            saved.filename || res.filename || 'cardminder-notifications.ics',
+            saved.mime || res.mime || 'text/calendar',
+            saved.content || res.content || '',
+            'Файл .ics готов. Нажмите «Скачать / открыть» или «Поделиться» и выберите «Календарь» / «Файлы».',
+          );
+          return;
+        }
         if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
         haptic('success');
         toast(
-          '📅 .ics сохранён (' +
+          (saved.shared ? '📅 .ics передан (' : '📅 .ics сохранён (') +
             (res.events != null ? res.events : 0) +
             ' событий на ' +
             (res.horizon || state.timelineHorizon) +
@@ -3582,6 +3720,25 @@
       handleDeleteCard(el.dataset.id);
     } else if (action === 'vault-change-submit') {
       changePassFromModal(el);
+    } else if (action === 'share-pending-file') {
+      const pending = state.pendingShareFile;
+      if (!pending || !pending.file || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+        toast('⚠️ «Поделиться» недоступно на этом устройстве', 'error');
+        return;
+      }
+      if (el) el.disabled = true;
+      navigator
+        .share({ files: [pending.file], title: pending.filename })
+        .then(function () {
+          haptic('success');
+          closeModal();
+          toast('📤 Файл передан');
+        })
+        .catch(function (err) {
+          if (el) el.disabled = false;
+          if (err && err.name === 'AbortError') return;
+          toast('⚠️ Не удалось открыть «Поделиться»', 'error');
+        });
     }
   }
 
