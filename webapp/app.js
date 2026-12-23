@@ -600,7 +600,7 @@
     }
   }
 
-  async function deliverFile(filename, mime, content) {
+  async function deliverFile(filename, mime, content, options) {
     if (window.CardMinderAndroid && typeof window.CardMinderAndroid.saveFile === 'function') {
       try {
         const nativeMessage = window.CardMinderAndroid.saveFile(
@@ -621,9 +621,23 @@
         console.warn('native saveFile failed', err);
       }
     }
+    const opts = options && typeof options === 'object' ? options : {};
     const type = mime || 'application/octet-stream';
     const text = content || '';
+    const isIcs = type === 'text/calendar' || /\.ics$/i.test(String(filename || ''));
     try {
+      // iOS PWA: календарь открывается только прямым переходом на data:text/calendar,
+      // через системный share sheet приложение «Календарь» недоступно.
+      if (opts.iosCalendar && isIosDevice()) {
+        const dataUrl = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(text);
+        window.location.href = dataUrl;
+        return {
+          saved: true,
+          calendarOpened: true,
+          native: false,
+          message: 'Открываем добавление в Календарь',
+        };
+      }
       const blob = new Blob([text], { type: type });
       let file = null;
       try {
@@ -631,8 +645,11 @@
       } catch (err) {
         file = null;
       }
+      const allowShare =
+        opts.allowShare === true || (opts.allowShare !== false && !isIcs);
       let canShare = false;
       if (
+        allowShare &&
         file &&
         typeof navigator !== 'undefined' &&
         typeof navigator.share === 'function' &&
@@ -644,7 +661,7 @@
           canShare = false;
         }
       }
-      if (canShare) {
+      if (allowShare && canShare) {
         try {
           await navigator.share({ files: [file], title: filename });
           return {
@@ -2857,7 +2874,11 @@
       paymentsCount +
       '</span></div>' +
       '<button type="button" class="btn btn-ghost" data-action="export-ics">📅 ' +
-      (STANDALONE ? 'Сохранить .ics для календаря' : 'Экспорт в .ics для календаря iPhone') +
+      (STANDALONE
+        ? isIosDevice()
+          ? 'Добавить в Календарь'
+          : 'Сохранить .ics для календаря'
+        : 'Экспорт в .ics для календаря iPhone') +
       ' (' +
       horizon +
       ' дн.)</button>' +
@@ -3970,8 +3991,14 @@
           res.filename || 'cardminder-notifications.ics',
           res.mime || 'text/calendar',
           res.content || '',
+          { iosCalendar: true, allowShare: false },
         );
         if (saved.cancelled) return;
+        if (saved.calendarOpened) {
+          haptic('success');
+          toast('📅 Открываем добавление в Календарь…');
+          return;
+        }
         if (saved.fallback) {
           openFileShareModal(
             saved.filename || res.filename || 'cardminder-notifications.ics',

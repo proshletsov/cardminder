@@ -85,6 +85,9 @@ try {
   ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
+  ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
+  ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
+  ok(appJs.includes('Добавить в Календарь'), 'app.js: нет кнопки «Добавить в Календарь»');
   ok(appJs.includes('Восстановить забытую парольную фразу невозможно') && appJs.includes('Пароли iCloud'), 'app.js: нет предупреждения о мастер-фразе');
 
   /* 3. manifest: относительные пути под /<repo>/ */
