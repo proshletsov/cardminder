@@ -37,7 +37,7 @@ function parseRetryAfter(value) {
 async function request(fetchFn, url, options, token) {
   let res;
   try {
-    res = await fetchFn(url, options);
+    res = await fetchFn(url, { referrerPolicy: 'no-referrer', ...(options || {}) });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском', 'NETWORK');
   }
@@ -114,6 +114,7 @@ export async function downloadResource(token, path, fetchFn) {
       method: info.method || 'GET',
       headers: authHeaders(token),
       credentials: 'omit',
+      referrerPolicy: 'no-referrer',
     });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском при скачивании', 'NETWORK');
@@ -138,6 +139,7 @@ export async function uploadResource(token, path, content, fetchFn) {
       method: info.method || 'PUT',
       body: content,
       credentials: 'omit',
+      referrerPolicy: 'no-referrer',
     });
   } catch (err) {
     throw new SyncError('Нет связи с Яндекс Диском при загрузке', 'NETWORK');

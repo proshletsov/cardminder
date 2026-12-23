@@ -84,7 +84,11 @@ function makeMockYandex(goodToken) {
       const filePath = decodeURIComponent(u.pathname.slice(1));
       const f = files.get(filePath);
       if (!f) return response(404, { message: 'not found' });
-      downloadRequests.push({ headers: options.headers || {}, credentials: options.credentials });
+      downloadRequests.push({
+        headers: options.headers || {},
+        credentials: options.credentials,
+        referrerPolicy: options.referrerPolicy,
+      });
       if (!options.headers || options.headers.Authorization !== 'OAuth ' + goodToken) {
         return response(401, { message: 'unauthorized download' });
       }
@@ -334,9 +338,10 @@ async function main() {
         (req) =>
           req.headers &&
           req.headers.Authorization === 'OAuth ' + TOKEN &&
-          req.credentials === 'omit',
+          req.credentials === 'omit' &&
+          req.referrerPolicy === 'no-referrer',
       ),
-    'download: ссылка скачивается с Authorization OAuth и credentials:omit',
+    'download: ссылка скачивается с Authorization OAuth, credentials:omit и referrerPolicy:no-referrer',
   );
   res = await B.sync.now({ fetch: yandex.fetch });
   eq(res.status, 'up_to_date', 'B: после скачивания up_to_date');
