@@ -1,6 +1,8 @@
-// Сборка ядра UI: webapp/src/*.js -> webapp/app.js (IIFE-бандл для PWA/APK).
-// Запуск: node scripts/build-app.mjs [--out webapp/app.js] [--check]
-//   --check: собрать во временный файл и сравнить с --out (не перезаписывает).
+// Сборка и минификация ассетов UI:
+//   webapp/src/*.js  -> webapp/app.js (минифицированный IIFE-бандл)
+//   webapp/style.css -> webapp/style.min.css (минифицированный CSS)
+// Запуск: node scripts/build-app.mjs [--out <dir>] [--check]
+//   --check: собрать во временные файлы и сравнить с коммиченными (не перезаписывает).
 
 import path from 'node:path';
 import fs from 'node:fs';
@@ -18,44 +20,68 @@ function argValue(name) {
   return value;
 }
 
-const outfile = path.resolve(ROOT, argValue('--out') || 'webapp/app.js');
+const outRoot = path.resolve(ROOT, argValue('--out') || 'webapp');
 const checkOnly = args.includes('--check');
-const entry = path.join(ROOT, 'webapp', 'src', 'main.js');
+const jsEntry = path.join(ROOT, 'webapp', 'src', 'main.js');
+const jsOut = path.join(outRoot, 'app.js');
+const cssEntry = path.join(ROOT, 'webapp', 'style.css');
+const cssOut = path.join(outRoot, 'style.min.css');
 
-async function buildAppBundle(dest) {
+async function buildJs(dest) {
   await build({
-    entryPoints: [entry],
+    entryPoints: [jsEntry],
     bundle: true,
     format: 'iife',
     platform: 'browser',
     target: ['es2020'],
     charset: 'utf8',
+    minify: true,
     banner: { js: '"use strict";' },
     outfile: dest,
-    legalComments: 'inline',
+    legalComments: 'none',
     treeShaking: true,
   });
 }
 
+async function buildCss(dest) {
+  await build({
+    entryPoints: [cssEntry],
+    minify: true,
+    charset: 'utf8',
+    outfile: dest,
+  });
+}
+
+function sameContent(a, b) {
+  if (!fs.existsSync(a)) return false;
+  return fs.readFileSync(a, 'utf8') === fs.readFileSync(b, 'utf8');
+}
+
 if (checkOnly) {
-  const tmp = path.join('/tmp/opencode', 'cardminder-app-check-' + process.pid + '.js');
-  await buildAppBundle(tmp);
-  const fresh = fs.readFileSync(tmp, 'utf8');
-  fs.rmSync(tmp, { force: true });
-  const current = fs.existsSync(outfile) ? fs.readFileSync(outfile, 'utf8') : null;
-  if (current === null) {
-    console.error(`check: нет ${path.relative(ROOT, outfile)} — запустите npm run build:app`);
-    process.exit(1);
-  }
-  if (current !== fresh) {
+  const tmpDir = '/tmp/opencode';
+  const tmpJs = path.join(tmpDir, 'cardminder-app-check-' + process.pid + '.js');
+  const tmpCss = path.join(tmpDir, 'cardminder-css-check-' + process.pid + '.css');
+  await buildJs(tmpJs);
+  await buildCss(tmpCss);
+  const jsOk = sameContent(jsOut, tmpJs);
+  const cssOk = sameContent(cssOut, tmpCss);
+  fs.rmSync(tmpJs, { force: true });
+  fs.rmSync(tmpCss, { force: true });
+  if (!jsOk || !cssOk) {
     console.error(
-      `check: ${path.relative(ROOT, outfile)} устарел относительно src/ — запустите npm run build:app`,
+      `check: ${
+        !jsOk ? path.relative(ROOT, jsOut) + ' ' : ''
+      }${!cssOk ? path.relative(ROOT, cssOut) : ''} устарел относительно src/ — запустите npm run build:app`,
     );
     process.exit(1);
   }
-  console.log(`check: ${path.relative(ROOT, outfile)} актуален`);
+  console.log(`check: ${path.relative(ROOT, jsOut)} и ${path.relative(ROOT, cssOut)} актуальны`);
 } else {
-  await buildAppBundle(outfile);
-  const kb = Math.round(fs.statSync(outfile).size / 1024);
-  console.log(`App bundle: ${path.relative(ROOT, outfile)} (${kb} KB)`);
+  fs.mkdirSync(outRoot, { recursive: true });
+  await buildJs(jsOut);
+  await buildCss(cssOut);
+  const jsKb = Math.round(fs.statSync(jsOut).size / 1024);
+  const cssKb = Math.round(fs.statSync(cssOut).size / 1024);
+  console.log(`App bundle: ${path.relative(ROOT, jsOut)} (${jsKb} KB)`);
+  console.log(`CSS minify: ${path.relative(ROOT, cssOut)} (${cssKb} KB)`);
 }

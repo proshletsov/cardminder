@@ -47,6 +47,8 @@ await build({
   format: 'iife',
   platform: 'browser',
   target: ['es2020'],
+  minify: true,
+  charset: 'utf8',
   outfile,
   legalComments: 'none',
   plugins: [localAliases],

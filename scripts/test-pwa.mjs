@@ -39,6 +39,18 @@ function runBuild(outDir, version) {
 function read(dir, rel) {
   return fs.readFileSync(path.join(dir, rel), 'utf8');
 }
+// Исходники UI (app.js минифицируется и теряет имена) — для проверок фич.
+function readAppSrc() {
+  return [
+    'webapp/src/main.js',
+    'webapp/src/constants.js',
+    'webapp/src/color.js',
+    'webapp/src/format.js',
+    'webapp/src/debug.js',
+  ]
+    .map((rel) => read(ROOT, rel))
+    .join('\n');
+}
 
 try {
   runBuild(outA, 'test-build-a');
@@ -86,7 +98,7 @@ try {
   ok(html.includes('href="./icons/icon-192.png"'), 'нет favicon 192');
   ok(html.includes('name="apple-mobile-web-app-capable"'), 'нет apple-mobile-web-app-capable');
   ok(html.includes('name="apple-mobile-web-app-status-bar-style" content="black"'), 'iOS status bar style должен быть black (не black-translucent)');
-  ok(html.includes(`src="./${backendFile}"`), 'не подключён offline-бэкенд');
+  ok(html.includes(`window.CARDMINDER_BACKEND_URL = "./${backendFile}"`), 'не передан URL offline-бэкенда (lazy-загрузка)');
   ok(html.includes(`src="./${pwaRegisterFile}"`), 'не подключена регистрация SW');
   ok(html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`), 'скрипт/стиль не подключены с хешем');
   ok(html.includes(`src="./${standaloneFile}"`), 'не подключён standalone-config с хешем');
@@ -97,9 +109,9 @@ try {
   const telegramPos = html.indexOf('telegram-web-app.js');
   ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до Telegram-условия');
   ok(html.includes('!window.CARDMINDER_PWA'), 'условие загрузки Telegram не учитывает PWA');
-  const appJs = read(outA, appFile);
-  ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && (appJs.includes('APP_MODE = "local"') || appJs.includes("APP_MODE = 'local'")), 'app.js не умеет включать локальный режим PWA');
-  ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
+  const appJs = readAppSrc();
+  ok(appJs.includes("APP_MODE = 'local'") && appJs.includes('ensureLocalBackend'), 'app.js не умеет включать локальный режим PWA (lazy backend)');
+  ok(appJs.includes('CARDMINDER_PWA') && appJs.includes('CARDMINDER_BACKEND_URL'), 'app.js не определяет PWA-режим/URL backend');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
@@ -434,7 +446,7 @@ try {
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
   ok(appJs.includes('screen-diagnostics') && appJs.includes('openScreenDiagnosticsModal'), 'app.js: нет диагностики экрана');
   ok(appJs.includes('applyStandaloneViewportHeight') && !appJs.includes('target * (iw / sw)'), 'app.js: масштабирование высоты не убрано');
-  const css = read(outA, styleFile);
+  const css = read(ROOT, 'webapp/style.css');
   ok(
     css.includes('safe-area-inset-top') &&
       css.includes('safe-area-inset-bottom') &&

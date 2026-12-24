@@ -29,11 +29,6 @@ function authHeaders(token, extra) {
   };
 }
 
-function parseRetryAfter(value) {
-  const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
 function sleep(ms) {
   return new Promise(function (resolve) {
     if (typeof setTimeout === 'function') setTimeout(resolve, ms);

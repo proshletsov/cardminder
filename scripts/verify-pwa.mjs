@@ -28,6 +28,19 @@ function read(rel) {
   assert(fs.existsSync(full), `нет файла ${rel}`);
   return fs.readFileSync(full, 'utf8');
 }
+// Исходники UI в собранном виде (webapp/app.js минифицируется и теряет имена) —
+// проверки на наличие фич идут по читаемому исходнику.
+function readAppSrc() {
+  return [
+    'webapp/src/main.js',
+    'webapp/src/constants.js',
+    'webapp/src/color.js',
+    'webapp/src/format.js',
+    'webapp/src/debug.js',
+  ]
+    .map((rel) => read(rel))
+    .join('\n');
+}
 function pngSize(rel) {
   const buf = fs.readFileSync(path.join(ROOT, rel));
   assert(buf.length > 24 && buf.toString('ascii', 1, 4) === 'PNG', `${rel}: не PNG`);
@@ -43,6 +56,7 @@ const PUBLIC_FILES = [
   'webapp/index.html',
   'webapp/style.css',
   'webapp/app.js',
+  'webapp/style.min.css',
   'webapp/src/main.js',
   'webapp/src/constants.js',
   'webapp/src/color.js',
@@ -185,6 +199,10 @@ check('Модульность UI и дедупликация хелперов', 
   const buildApp = read('scripts/build-app.mjs');
   assert(buildApp.includes("'webapp', 'src', 'main.js'"), 'build-app не собирает src/main.js');
   assert(buildApp.includes('format:') && buildApp.includes("'iife'"), 'build-app не делает IIFE-бандл');
+  assert(buildApp.includes('minify: true'), 'build-app не минифицирует app.js');
+  assert(buildApp.includes('style.min.css'), 'build-app не минифицирует style.css');
+  const main = read('webapp/src/main.js');
+  assert(main.includes('ensureLocalBackend') && main.includes('CARDMINDER_BACKEND_URL'), 'main.js: нет lazy-загрузки backend');
   const format = read('webapp/src/format.js');
   assert(
     format.includes("'../../tgcloud/lib/format.js'") && format.includes("'../../tgcloud/lib/dates.js'"),
@@ -193,7 +211,11 @@ check('Модульность UI и дедупликация хелперов', 
   assert(format.includes('export function h(') && format.includes('export function raw('), 'format.js: нет h/raw (XSS-защита)');
   const debug = read('webapp/src/debug.js');
   assert(debug.includes('debugEnabled') && debug.includes('debugLog'), 'debug.js: нет debugEnabled/debugLog');
-  return 'src-модули, esbuild-бандл, единые хелперы ядра, debug-флаг';
+  const pwaBuild = read('scripts/build-pwa.mjs');
+  assert(pwaBuild.includes('CARDMINDER_BACKEND_URL'), 'build-pwa не передаёт URL backend для lazy-загрузки');
+  const apkBuild = read('scripts/build-apk.sh');
+  assert(apkBuild.includes('CARDMINDER_BACKEND_URL') && apkBuild.includes('style.min.css'), 'build-apk не lazy-загружает backend/не берёт минифицированный CSS');
+  return 'src-модули, esbuild-бандл+minify, единые хелперы ядра, debug-флаг, lazy-backend';
 });
 
 check('Скрипты сборки и публичные тесты', () => {
@@ -205,7 +227,7 @@ check('Скрипты сборки и публичные тесты', () => {
   assert(build.includes('build-offline-bundle.mjs'), 'build-pwa не собирает backend.bundle.js');
   assert(build.includes('manifest.webmanifest') && build.includes('version.json'), 'build-pwa не копирует manifest/version');
   assert(build.includes('precacheUrls') && build.includes('buildServiceWorker'), 'build-pwa не генерирует precache SW');
-  const app = read('webapp/app.js');
+  const app = readAppSrc();
   for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'vault-device-unlock', 'changePassphrase', 'lock-vault']) {
     assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
   }

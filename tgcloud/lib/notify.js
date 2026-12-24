@@ -22,19 +22,6 @@ function openAppButton() {
   return { text: '📱 Открыть Mini App', web_app: { url: MINI_APP_URL } };
 }
 
-function keyboardForCard(cardId) {
-  return {
-    inline_keyboard: [
-      [{ text: '✅ Погасил полностью', callback_data: `paid:${cardId}` }],
-      [openAppButton()],
-    ],
-  };
-}
-
-function keyboardOpenApp() {
-  return { inline_keyboard: [[openAppButton()]] };
-}
-
 /** Клавиатура дайджеста: оплата/частично по картам, snooze и открытие Mini App. */
 export function buildDigestKeyboard(events, snoozeToken) {
   const rows = [];

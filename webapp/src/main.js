@@ -46,11 +46,8 @@ import { debugLog } from './debug.js';
     window.CARDMINDER_STANDALONE.baseUrl
       ? window.CARDMINDER_STANDALONE
       : null;
-  const HAS_LOCAL_BACKEND =
-    Boolean(window.CardMinderBackend) &&
-    typeof window.CardMinderBackend.invoke === 'function';
-  const IS_PWA = Boolean(window.CARDMINDER_PWA) || (!ANDROID_BRIDGE && !STANDALONE_CFG && HAS_LOCAL_BACKEND);
-  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE) || HAS_LOCAL_BACKEND;
+  const IS_PWA = Boolean(window.CARDMINDER_PWA);
+  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE) || IS_PWA;
   let APP_MODE = null; // 'local' | 'server' | 'telegram'; null — экран выбора режима
   let APP_SERVER = { baseUrl: '', token: '' };
 
@@ -84,7 +81,7 @@ import { debugLog } from './debug.js';
       };
       return;
     }
-    if (IS_PWA && HAS_LOCAL_BACKEND) {
+    if (IS_PWA) {
       // PWA на GitHub Pages: только локальный режим, офлайн-бэкенд в браузере.
       APP_MODE = 'local';
       APP_SERVER = { baseUrl: '', token: '' };
@@ -211,14 +208,6 @@ import { debugLog } from './debug.js';
       return state.data.owners;
     }
     return DEFAULT_OWNERS_UI;
-  }
-
-  function ownerLabelOf(key) {
-    const list = ownersList();
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].key === key) return list[i].label;
-    }
-    return key;
   }
 
   function loadOwnerFilter() {
@@ -478,12 +467,44 @@ import { debugLog } from './debug.js';
     return error;
   }
 
+  // Локальный офлайн-бэкенд (backend.bundle.js) грузится по требованию:
+  // при первом обращении к callEndpoint в локальном режиме или при старте.
+  // Промис кэшируется, чтобы параллельные вызовы не грузили скрипт дважды.
+  let backendLoadPromise = null;
+
+  function backendUrl() {
+    if (window.CARDMINDER_BACKEND_URL) return window.CARDMINDER_BACKEND_URL;
+    return './backend.bundle.js'; // fallback для APK
+  }
+
+  function ensureLocalBackend() {
+    if (window.CardMinderBackend && typeof window.CardMinderBackend.invoke === 'function') {
+      return Promise.resolve(window.CardMinderBackend);
+    }
+    if (!backendLoadPromise) {
+      backendLoadPromise = new Promise(function (resolve, reject) {
+        const script = document.createElement('script');
+        script.src = backendUrl();
+        script.onload = function () {
+          if (window.CardMinderBackend && typeof window.CardMinderBackend.invoke === 'function') {
+            resolve(window.CardMinderBackend);
+          } else {
+            reject(new Error('Локальный бэкенд не загрузился'));
+          }
+        };
+        script.onerror = function () {
+          backendLoadPromise = null; // разрешаем повторную попытку
+          reject(new Error('Не удалось загрузить локальный бэкенд'));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return backendLoadPromise;
+  }
+
   function callEndpoint(name, payload) {
     if (APP_MODE === 'local') {
-      if (!window.CardMinderBackend || typeof window.CardMinderBackend.invoke !== 'function') {
-        return Promise.reject(new Error('Локальный бэкенд не загружен'));
-      }
-      return Promise.resolve()
+      return ensureLocalBackend()
         .then(function () {
           return window.CardMinderBackend.invoke(name, payload || {});
         })
@@ -973,7 +994,6 @@ import { debugLog } from './debug.js';
   function vaultSupport() {
     return Boolean(
       APP_MODE === 'local' &&
-        HAS_LOCAL_BACKEND &&
         window.CardMinderBackend &&
         window.CardMinderBackend.vault &&
         typeof window.CardMinderBackend.vault.status === 'function',
@@ -1921,8 +1941,7 @@ import { debugLog } from './debug.js';
 
   function hasSyncSupport() {
     return Boolean(
-      HAS_LOCAL_BACKEND &&
-        window.CardMinderBackend &&
+      window.CardMinderBackend &&
         window.CardMinderBackend.sync &&
         typeof window.CardMinderBackend.sync.now === 'function',
     );
@@ -5336,6 +5355,16 @@ import { debugLog } from './debug.js';
 
     if (ANDROID_BRIDGE && !APP_MODE) {
       showSetupScreen();
+    } else if (APP_MODE === 'local') {
+      setAppModeUi();
+      ensureLocalBackend()
+        .then(function () {
+          if (vaultSupport()) openVaultGate();
+          else refresh();
+        })
+        .catch(function () {
+          refresh();
+        });
     } else {
       setAppModeUi();
       if (vaultSupport()) openVaultGate();

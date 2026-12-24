@@ -101,12 +101,13 @@ function transformIndexHtml(html, assets) {
     out = out.replace(/\s*<\/head>/, `\n${pwaHead}\n  </head>`);
   }
 
-  // Офлайн-бэкенд и регистрация SW — только в PWA-сборке (в APK их подключает build-apk.sh).
-  if (!out.includes(assets.backend)) {
+  // Офлайн-бэкенд подключается лениво из app.js по URL (не блокирует старт).
+  // Регистрация SW — синхронно (маленький скрипт).
+  if (!out.includes('CARDMINDER_BACKEND_URL')) {
     const re = new RegExp(`(<script src="\\./${escapeRegExp(assets.app)}"></script>)`);
     out = out.replace(
       re,
-      `<script src="./${assets.backend}"></script>\n    <script src="./${assets.pwaRegister}"></script>\n    $1`,
+      `<script>window.CARDMINDER_BACKEND_URL = "./${assets.backend}";</script>\n    <script src="./${assets.pwaRegister}"></script>\n    $1`,
     );
   }
   if (!out.includes(assets.pwaRegister)) {
@@ -140,7 +141,7 @@ copyFile('webapp/icons/icon-192.png', 'icons/icon-192.png');
 copyFile('webapp/icons/icon-512.png', 'icons/icon-512.png');
 copyFile('webapp/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png');
 const assets = {
-  style: copyHashed('webapp/style.css', 'style', '.css'),
+  style: copyHashed('webapp/style.min.css', 'style', '.css'),
   app: copyHashed('webapp/app.js', 'app', '.js'),
   standalone: copyHashed('webapp/standalone-config.js', 'standalone-config', '.js'),
   pwaRegister: copyHashed('webapp/pwa-register.js', 'pwa-register', '.js'),

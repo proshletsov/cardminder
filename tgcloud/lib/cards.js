@@ -1236,8 +1236,6 @@ export async function saveCard(rawInput) {
 
     // Плавающий грейс при нулевом долге ждёт новой траты.
     // Кубышка, запущенная в один тап, может быть активна и с долгом 0 (сумму можно уточнить позже).
-    const startedKubyshka =
-      type === 'kubyshka' && (input.action === 'start_kubyshka' || input.start_kubyshka === true);
     if (base.debt <= 0.005 && type === 'floating_grace') {
       base.debt = 0;
       base.due_date = null;
