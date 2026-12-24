@@ -12,6 +12,8 @@ import {
   DEFAULT_OWNERS_UI,
   TYPE_OPTIONS,
   CARD_TEMPLATES,
+  TEMPLATE_GROUPS,
+  filterCardTemplates,
 } from './constants.js';
 
 import {
@@ -267,6 +269,8 @@ import {
     deepLinkHandled: false,
     timelineHorizon: 90,
     searchQuery: '',
+    templateQuery: '',
+    templateGroup: 'all',
     urgentOnly: false,
     offline: false,
     cachedAt: null,
@@ -4517,26 +4521,83 @@ import {
     container.innerHTML = renderTypeFields(typeEl.value, original, state.editOpts || {});
   }
 
+  function templateItemsHtml(list) {
+    return list
+      .map(function (tpl) {
+        return (
+          '<button type="button" class="template-item" data-modal-action="pick-template" data-key="' +
+          esc(tpl.key) +
+          '"><b>' +
+          esc(tpl.label) +
+          '</b><span>' +
+          esc(tpl.hint) +
+          '</span></button>'
+        );
+      })
+      .join('');
+  }
+
+  function renderTemplateList() {
+    const listEl = modalRoot.querySelector('#template-list');
+    if (!listEl) return;
+    const list = filterCardTemplates(state.templateQuery, state.templateGroup);
+    if (list.length) {
+      listEl.innerHTML = templateItemsHtml(list);
+    } else {
+      listEl.innerHTML =
+        '<div class="template-empty">' +
+        '<div class="template-empty-title">Ничего не найдено</div>' +
+        '<div class="template-empty-hint">Попробуйте изменить запрос или выбрать другой фильтр.</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="reset-template-filter">Сбросить фильтр</button>' +
+        '</div>';
+    }
+    const groupBtns = modalRoot.querySelectorAll('[data-modal-action="set-template-group"]');
+    Array.prototype.forEach.call(groupBtns, function (btn) {
+      const active = btn.dataset.group === state.templateGroup;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const clearBtn = modalRoot.querySelector('[data-modal-action="clear-template-search"]');
+    if (clearBtn) {
+      const hasQuery = Boolean(state.templateQuery);
+      clearBtn.hidden = !hasQuery;
+      clearBtn.classList.toggle('hidden', !hasQuery);
+    }
+  }
+
   function openTemplatePickerModal() {
-    const items = CARD_TEMPLATES.map(function (tpl) {
+    // Повторное открытие всегда начинается с чистого поиска и фильтра «Все».
+    state.templateQuery = '';
+    state.templateGroup = 'all';
+    const groupChips = TEMPLATE_GROUPS.map(function (group) {
+      const active = group.key === state.templateGroup;
       return (
-        '<button type="button" class="template-item" data-modal-action="pick-template" data-key="' +
-        tpl.key +
-        '"><b>' +
-        esc(tpl.label) +
-        '</b><span>' +
-        esc(tpl.hint) +
-        '</span></button>'
+        '<button type="button" class="template-chip' +
+        (active ? ' active' : '') +
+        '" data-modal-action="set-template-group" data-group="' +
+        esc(group.key) +
+        '" aria-pressed="' +
+        (active ? 'true' : 'false') +
+        '">' +
+        esc(group.label) +
+        '</button>'
       );
     }).join('');
     const html =
       '<div class="modal-header"><div class="modal-title">➕ Добавить карту</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
       '<div class="field-hint">Выберите шаблон карты или начните с пустой карты. Все поля (название, долг, даты) можно изменить перед сохранением.</div>' +
-      '<div class="template-list">' +
-      items +
+      '<div class="template-search-wrap">' +
+      '<input id="template-search" class="template-search-input" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Поиск банка или шаблона..." aria-label="Поиск банка или шаблона" value="">' +
+      '<button type="button" class="template-search-clear" data-modal-action="clear-template-search" aria-label="Очистить поиск" hidden>×</button>' +
       '</div>' +
-      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="pick-template" data-key="blank">Пустая карта</button></div>';
+      '<div class="template-chips" role="group" aria-label="Фильтр шаблонов">' +
+      groupChips +
+      '</div>' +
+      '<div class="template-list" id="template-list">' +
+      templateItemsHtml(CARD_TEMPLATES) +
+      '</div>' +
+      '<div class="modal-actions single"><button type="button" class="btn btn-ghost" data-modal-action="pick-template" data-key="blank">Пустая карта</button></div>';
     openModal(html);
   }
 
@@ -5443,6 +5504,29 @@ import {
         );
         haptic('selection');
       }
+    } else if (action === 'clear-template-search') {
+      state.templateQuery = '';
+      const input = modalRoot.querySelector('#template-search');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      renderTemplateList();
+      haptic('selection');
+    } else if (action === 'set-template-group') {
+      const group = el.dataset.group;
+      if (TEMPLATE_GROUPS.some(function (g) { return g.key === group; })) {
+        state.templateGroup = group;
+        renderTemplateList();
+        haptic('selection');
+      }
+    } else if (action === 'reset-template-filter') {
+      state.templateQuery = '';
+      state.templateGroup = 'all';
+      const input = modalRoot.querySelector('#template-search');
+      if (input) input.value = '';
+      renderTemplateList();
+      haptic('selection');
     } else if (action === 'pick-template') {
       const key = el.dataset.key;
       const tpl = key && key !== 'blank' ? findCardTemplate(key) : null;
@@ -5629,6 +5713,14 @@ import {
     }
   }
 
+  function handleModalInput(e) {
+    const target = e.target;
+    if (target && target.id === 'template-search') {
+      state.templateQuery = target.value || '';
+      renderTemplateList();
+    }
+  }
+
   function handleModalChange(e) {
     const target = e.target;
     if (target && target.name === 'mode') {
@@ -5717,6 +5809,7 @@ import {
       }
     });
     modalRoot.addEventListener('click', handleModalClick);
+    modalRoot.addEventListener('input', handleModalInput);
     modalRoot.addEventListener('change', handleModalChange);
     modalRoot.addEventListener('submit', handleModalSubmit);
     document.addEventListener('keydown', function (e) {

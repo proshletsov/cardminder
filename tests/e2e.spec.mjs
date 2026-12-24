@@ -150,3 +150,89 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
     timeout: 15000,
   });
 });
+
+test('Поиск и чипы-фильтры шаблонов карт', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  await expect(page.locator('[data-action="add-card"]')).toBeVisible({ timeout: 15000 });
+  await page.click('[data-action="add-card"]');
+  const search = page.locator('#template-search');
+  const items = page.locator('#template-list .template-item');
+  await expect(search).toBeVisible();
+  await expect(search).toHaveAttribute('placeholder', 'Поиск банка или шаблона...');
+  const total = await items.count();
+  expect(total).toBeGreaterThanOrEqual(15);
+  await expect(
+    page.locator('[data-modal-action="set-template-group"][data-group="all"]'),
+  ).toHaveClass(/active/);
+
+  // На узком экране 360px поиск и чипы помещаются без горизонтального скролла страницы.
+  const chipsOverflow = await page.evaluate(function () {
+    const el = document.querySelector('.template-chips');
+    return el ? el.scrollWidth - el.clientWidth : -1;
+  });
+  expect(chipsOverflow).toBeLessThanOrEqual(1);
+
+  // Поиск по синониму + чип «Кредитки» (AND).
+  await search.fill('тинькофф');
+  await expect(items).toHaveCount(3);
+  await expect(page.locator('#template-list')).toContainText('Т-Банк Платинум');
+  await expect(page.locator('[data-modal-action="clear-template-search"]')).toBeVisible();
+  await page.click('[data-modal-action="set-template-group"][data-group="credit"]');
+  await expect(items).toHaveCount(2);
+  await expect(page.locator('#template-list')).not.toContainText('Кубышка');
+  await expect(page.locator('#template-list')).toContainText('Т-Банк Кредитка');
+
+  // Пустое состояние: заглушка, сброс и всегда доступная «Пустая карта».
+  await search.fill('несуществующийбанк');
+  await expect(items).toHaveCount(0);
+  await expect(page.locator('.template-empty')).toContainText('Ничего не найдено');
+  await expect(page.locator('[data-modal-action="reset-template-filter"]')).toBeVisible();
+  await expect(page.locator('[data-modal-action="pick-template"][data-key="blank"]')).toBeVisible();
+  await page.click('[data-modal-action="reset-template-filter"]');
+  await expect(search).toHaveValue('');
+  await expect(items).toHaveCount(total);
+  await expect(
+    page.locator('[data-modal-action="set-template-group"][data-group="all"]'),
+  ).toHaveClass(/active/);
+
+  // Чип «Рассрочки и BNPL».
+  await page.click('[data-modal-action="set-template-group"][data-group="installment"]');
+  await expect(items).toHaveCount(7);
+  await expect(page.locator('#template-list')).toContainText('Ozon · Рассрочка');
+  await expect(page.locator('#template-list')).toContainText('Порублю · М.Видео / Эльдорадо');
+  await expect(page.locator('#template-list')).not.toContainText('Альфа-Банк · 100 дней');
+
+  // Синоним «вайлдберриз» и кнопка очистки поиска (чип сохраняется).
+  await search.fill('вайлдберриз');
+  await expect(items).toHaveCount(2);
+  await expect(page.locator('#template-list')).toContainText('WB Кэш');
+  await page.click('[data-modal-action="clear-template-search"]');
+  await expect(search).toHaveValue('');
+  await expect(items).toHaveCount(7);
+  await expect(page.locator('[data-modal-action="clear-template-search"]')).not.toBeVisible();
+
+  // Повторное открытие модалки сбрасывает поиск и чип.
+  await page.click('.modal-close[data-modal-action="close"]');
+  await page.click('[data-action="add-card"]');
+  await expect(page.locator('#template-search')).toHaveValue('');
+  await expect(
+    page.locator('[data-modal-action="set-template-group"][data-group="all"]'),
+  ).toHaveClass(/active/);
+  await expect(items).toHaveCount(total);
+
+  // Отфильтрованный шаблон открывает форму карты с нужными данными.
+  await page.fill('#template-search', 'гпб');
+  await expect(items).toHaveCount(1);
+  await page.click('[data-modal-action="pick-template"][data-key="gazprombank180"]');
+  await expect(page.locator('#card-form')).toBeVisible();
+  await expect(page.locator('#card-form input[name="name"]')).toHaveValue('Газпромбанк');
+});

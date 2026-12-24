@@ -83,6 +83,7 @@ const PUBLIC_FILES = [
   'scripts/test-format.mjs',
   'scripts/test-initdata.mjs',
   'scripts/test-reminders.mjs',
+  'scripts/test-templates.mjs',
   'scripts/test-ics.mjs',
   'scripts/test-offline.mjs',
   'scripts/test-owners.mjs',
@@ -294,6 +295,58 @@ check('Шаблоны карт, унифицированные типы и cash_
   return 'шаблоны (14+), новые типы, поля и UI cash_allowance на месте';
 });
 
+check('Поиск и фильтр шаблонов карт в модалке «Добавить карту»', () => {
+  const constants = read('webapp/src/constants.js');
+  for (const marker of [
+    'normalizeTemplateSearch',
+    'TEMPLATE_GROUPS',
+    'filterCardTemplates',
+    'Кредитки',
+    'Рассрочки и BNPL',
+    'тинькофф',
+    'вайлдберриз',
+    'мвидео',
+    'эльдорадо',
+    'гпб',
+    'райф',
+  ]) {
+    assert(constants.includes(marker), `constants.js: нет поиска/фильтра шаблонов ${marker}`);
+  }
+  const main = readAppSrc();
+  for (const marker of [
+    'template-search',
+    'Поиск банка или шаблона...',
+    'template-chips',
+    'template-chip',
+    'renderTemplateList',
+    'set-template-group',
+    'clear-template-search',
+    'reset-template-filter',
+    'template-empty',
+    'Ничего не найдено',
+    'Сбросить фильтр',
+    "state.templateQuery = ''",
+    "state.templateGroup = 'all'",
+    'handleModalInput',
+  ]) {
+    assert(main.includes(marker), `main.js: нет UI поиска/фильтра шаблонов ${marker}`);
+  }
+  const css = read('webapp/style.css');
+  for (const marker of [
+    '.template-search-input',
+    '.template-search-clear',
+    '.template-chips',
+    '.template-chip.active',
+    '.template-empty',
+    '.modal-actions.single',
+    'var(--accent-soft)',
+    'var(--border-strong)',
+  ]) {
+    assert(css.includes(marker), `style.css: нет стилей поиска/фильтра шаблонов ${marker}`);
+  }
+  return 'поиск по label/hint/синонимам, чипы Кредитки/Рассрочки, пустое состояние и стили на месте';
+});
+
 check('Telegram Mini App окружение и уведомления', () => {
   const telegram = read('webapp/src/telegram.js');
   assert(
@@ -394,7 +447,7 @@ check('Модульность UI и дедупликация хелперов', 
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
+  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:templates', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');

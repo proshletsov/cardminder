@@ -1819,9 +1819,12 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 10px 0;
-  max-height: 55vh;
+  margin: 0;
+  max-height: min(44dvh, 420px);
+  min-height: 96px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
 }
 .template-item {
   display: flex;
@@ -1847,6 +1850,121 @@ a:focus-visible {
 }
 .template-item:active {
   transform: scale(0.99);
+}
+.template-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.template-search-input {
+  width: 100%;
+  min-height: var(--tap-size);
+  padding: 10px 46px 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.template-search-input::placeholder {
+  color: var(--hint);
+}
+.template-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.template-search-clear {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--tap-size);
+  height: var(--tap-size);
+  min-width: var(--tap-size);
+  min-height: var(--tap-size);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.template-search-clear[hidden] {
+  display: none;
+}
+.template-search-clear:active {
+  background: var(--card-2);
+}
+.template-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 1px 0 2px;
+}
+.template-chips::-webkit-scrollbar {
+  display: none;
+}
+.template-chip {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.template-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text-strong);
+}
+.template-chip:active {
+  transform: scale(0.98);
+}
+.template-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 14px;
+  text-align: center;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+.template-empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.template-empty-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.template-empty .btn {
+  margin-top: 4px;
+  width: 100%;
+}
+.modal-actions.single {
+  grid-template-columns: 1fr;
 }
 
 /* Telegram Mini App окружение: safe-area и скрытие PWA-подсказок установки */

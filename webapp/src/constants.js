@@ -56,6 +56,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'alfa100',
     label: 'Альфа-Банк · 100 дней',
+    tags: ['альфа', 'альфабанк', 'alfa', 'альфа банк', '100 дней'],
     hint: 'Плавающий грейс 100 дней · вывод в грейс 50 000 ₽/мес (сброс 1-го числа)',
     card: {
       type: 'floating_grace',
@@ -67,6 +68,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'vtb110',
     label: 'ВТБ · 110 дней',
+    tags: ['втб', 'vtb', 'втб банк', '110 дней'],
     hint: 'Плавающий грейс 110 дней с 1-го числа месяца покупки · вывод 50 000 ₽/мес, 100 000 ₽ в 1-й месяц',
     card: {
       type: 'floating_grace',
@@ -79,12 +81,14 @@ export const CARD_TEMPLATES = [
   {
     key: 'wb',
     label: 'WB Кэш · конец месяца − 1 день',
+    tags: ['вайлдберриз', 'wildberries', 'wb', 'вб', 'кэш'],
     hint: 'Дедлайн за 1 день до конца месяца',
     card: { type: 'end_of_month_offset', name: 'WB Кэш', offset_days: 1 },
   },
   {
     key: 'sber120',
     label: 'Сбер · 120 дней',
+    tags: ['сбер', 'сбербанк', 'sber', '120 дней'],
     hint: 'Траншевый помесячный грейс 1 мес. + 3 мес., мин. платёж 5% · вывод 50 000 ₽/мес',
     card: {
       type: 'tranche_monthly',
@@ -102,12 +106,14 @@ export const CARD_TEMPLATES = [
   {
     key: 'sberfix',
     label: 'Сбер · Фикс',
+    tags: ['сбер', 'сбербанк', 'sber', 'фикс', 'sber fix'],
     hint: 'Дедлайн за 1 день до конца месяца',
     card: { type: 'end_of_month_offset', name: 'СберКарта Фикс', offset_days: 1 },
   },
   {
     key: 'tbank10',
     label: 'Т-Банк Платинум · выписка 10, платёж 3',
+    tags: ['тинькофф', 'тинькоф', 'т-банк', 'тбанк', 'tbank', 'tinkoff', 'платинум'],
     hint: 'Фиксированный цикл + напоминание о лимите · вывод 50 000 ₽/мес (сброс в день выписки)',
     card: {
       type: 'fixed_cycle',
@@ -122,6 +128,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'tbank25',
     label: 'Т-Банк Кредитка · выписка 25, платёж 18',
+    tags: ['тинькофф', 'тинькоф', 'т-банк', 'тбанк', 'tbank', 'tinkoff', 'кредитка'],
     hint: 'Фиксированный цикл + напоминание о лимите · вывод 50 000 ₽/мес (сброс в день выписки)',
     card: {
       type: 'fixed_cycle',
@@ -136,12 +143,14 @@ export const CARD_TEMPLATES = [
   {
     key: 'kubyshka',
     label: 'Т-Банк Кубышка · 6 дней',
+    tags: ['тинькофф', 'тинькоф', 'т-банк', 'тбанк', 'tbank', 'tinkoff', 'кубышка', 'kubyshka'],
     hint: 'Возврат через 6 дней или своя дата',
     card: { type: 'kubyshka', name: 'Т-Банк Кубышка', default_days: 6 },
   },
   {
     key: 'split',
     label: 'Яндекс Сплит · график',
+    tags: ['яндекс', 'yandex', 'сплит', 'split', 'яндекс сплит'],
     hint: 'График списаний (1-е и 16-е) и кредитный лимит',
     card: {
       type: 'installment_schedule',
@@ -154,6 +163,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'gazprombank180',
     label: 'Газпромбанк · 180 дней',
+    tags: ['газпромбанк', 'газпром', 'гпб', 'gpb', 'gazprombank', '180 дней'],
     hint: 'Фиксированный цикл, 6 циклов (дни выписки/платежа настраиваются) · вывод 50 000 ₽/мес',
     card: {
       type: 'fixed_cycle',
@@ -170,6 +180,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'raiffeisen110',
     label: 'Райффайзенбанк · 110 дней',
+    tags: ['райффайзенбанк', 'райффайзен', 'райф', 'raiffeisen', '110 дней'],
     hint: 'Фиксированный цикл, 3 цикла + 20 дн. · вывод 50 000 ₽/мес',
     card: {
       type: 'fixed_cycle',
@@ -186,6 +197,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'rosbank120',
     label: 'Росбанк · 120 на ВСЁ',
+    tags: ['росбанк', 'rosbank', '120 на всё'],
     hint: 'Календарный месяц + 3 цикла + 20 дн. · вывод 50 000 ₽/мес',
     card: {
       type: 'fixed_cycle',
@@ -203,6 +215,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'otp120',
     label: 'ОТП Банк · 120 дней',
+    tags: ['отп', 'отп банк', 'otp', '120 дней'],
     hint: 'Траншевый помесячный грейс 30 + 90 дн., без бесплатного вывода в грейс',
     card: {
       type: 'tranche_monthly',
@@ -222,6 +235,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'pochta_vezdehod',
     label: 'Почта Банк · Вездедоход',
+    tags: ['почта', 'почта банк', 'почтабанк', 'pochta', 'вездедоход', 'везде доход'],
     hint: 'Траншевый грейс 1 + 3 мес., без бесплатного вывода в грейс',
     card: {
       type: 'tranche_monthly',
@@ -239,6 +253,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'mkb_mozhno_bolshe',
     label: 'МКБ · Можно больше',
+    tags: ['мкб', 'mkb', 'можно больше', 'московский кредитный банк'],
     hint: 'Траншевый грейс 1 + 3 кал. мес., без бесплатного вывода в грейс',
     card: {
       type: 'tranche_monthly',
@@ -256,6 +271,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'mts_dengi',
     label: 'МТС Банк · МТС Деньги',
+    tags: ['мтс', 'мтс банк', 'mts', 'мтс деньги'],
     hint: 'Фиксированный цикл до 51 дн. (дни настраиваются) · вывод 50 000 ₽/мес',
     card: {
       type: 'fixed_cycle',
@@ -272,6 +288,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'halva',
     label: 'Совкомбанк · Халва',
+    tags: ['халва', 'совкомбанк', 'совком', 'halva', 'sovcombank'],
     hint: 'Рассрочка: ежемесячный график + 15 дн.',
     card: {
       type: 'installment_schedule',
@@ -291,6 +308,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'ozon_rassrochka',
     label: 'Ozon · Рассрочка',
+    tags: ['озон', 'ozon', 'рассрочка'],
     hint: '6 платежей раз в месяц',
     card: {
       type: 'installment_schedule',
@@ -310,6 +328,7 @@ export const CARD_TEMPLATES = [
   {
     key: 'porublyu',
     label: 'Порублю · М.Видео / Эльдорадо',
+    tags: ['порублю', 'porublyu', 'мвидео', 'м.видео', 'эльдорадо', 'eldorado'],
     hint: 'Первый платёж 25%, далее каждые 14 дней или раз в месяц',
     card: {
       type: 'installment_schedule',
@@ -329,7 +348,48 @@ export const CARD_TEMPLATES = [
   {
     key: 'wb_sberfix',
     label: 'WB Кошелёк / Сбер Фикс',
+    tags: ['вайлдберриз', 'wildberries', 'wb', 'вб', 'сбер', 'сбербанк', 'фикс', 'кошелёк'],
     hint: 'Погашение до конца месяца — за 1 день',
     card: { type: 'end_of_month', name: 'WB Кошелёк / Сбер Фикс', offset_days: 1 },
   },
 ];
+
+// Нормализация поиска по шаблонам: регистр, ё → е, лишние пробелы.
+export function normalizeTemplateSearch(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Группы для чипов-фильтров. legacy-типы отнесены к ближайшей группе,
+// чтобы старые шаблоны не пропадали из фильтров.
+export const TEMPLATE_GROUPS = [
+  { key: 'all', label: 'Все', types: null },
+  {
+    key: 'credit',
+    label: 'Кредитки',
+    types: ['fixed_cycle', 'floating_grace', 'tranche_monthly'],
+  },
+  {
+    key: 'installment',
+    label: 'Рассрочки и BNPL',
+    types: ['installment_schedule', 'end_of_month', 'end_of_month_offset'],
+  },
+];
+
+// Совместная фильтрация: группа по типу карты (AND) и поиск по label/hint/синонимам.
+export function filterCardTemplates(query = '', group = 'all', templates = CARD_TEMPLATES) {
+  const groupDef = TEMPLATE_GROUPS.find((g) => g.key === group) || TEMPLATE_GROUPS[0];
+  const tokens = normalizeTemplateSearch(query).split(' ').filter(Boolean);
+  return (templates || []).filter((tpl) => {
+    const card = tpl && tpl.card ? tpl.card : {};
+    if (groupDef.types && !groupDef.types.includes(card.type)) return false;
+    if (!tokens.length) return true;
+    const haystack = normalizeTemplateSearch(
+      [tpl.label, tpl.hint, tpl.key, ...(Array.isArray(tpl.tags) ? tpl.tags : [])].join(' '),
+    );
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
