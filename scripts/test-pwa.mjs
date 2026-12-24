@@ -98,7 +98,7 @@ try {
   ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до Telegram-условия');
   ok(html.includes('!window.CARDMINDER_PWA'), 'условие загрузки Telegram не учитывает PWA');
   const appJs = read(outA, appFile);
-  ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && appJs.includes("APP_MODE = 'local'"), 'app.js не умеет включать локальный режим PWA');
+  ok(appJs.includes('IS_PWA && HAS_LOCAL_BACKEND') && (appJs.includes('APP_MODE = "local"') || appJs.includes("APP_MODE = 'local'")), 'app.js не умеет включать локальный режим PWA');
   ok(appJs.includes('HAS_LOCAL_BACKEND') && appJs.includes('CARDMINDER_PWA'), 'app.js не определяет PWA-режим');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-pwa/
+notes/
+android/
+.tgcloud/
+webapp/app.js
+webapp/src/main.js
+package-lock.json

@@ -43,6 +43,11 @@ const PUBLIC_FILES = [
   'webapp/index.html',
   'webapp/style.css',
   'webapp/app.js',
+  'webapp/src/main.js',
+  'webapp/src/constants.js',
+  'webapp/src/color.js',
+  'webapp/src/format.js',
+  'webapp/src/debug.js',
   'webapp/standalone-config.js',
   'webapp/manifest.webmanifest',
   'webapp/pwa-register.js',
@@ -52,9 +57,11 @@ const PUBLIC_FILES = [
   'webapp/icons/icon-512.png',
   'webapp/icons/icon-maskable-512.png',
   'scripts/build-pwa.mjs',
+  'scripts/build-app.mjs',
   'scripts/build-offline-bundle.mjs',
   'scripts/build-apk.sh',
   'scripts/test-device-unlock.mjs',
+  'scripts/test-format.mjs',
   'scripts/test-ics.mjs',
   'scripts/test-offline.mjs',
   'scripts/test-owners.mjs',
@@ -171,9 +178,24 @@ check('SW-шаблон и PWA-регистрация', () => {
   return 'шаблон SW, регистрация, viewport-fit=cover и PWA-маркер на месте';
 });
 
+check('Модульность UI и дедупликация хелперов', () => {
+  const buildApp = read('scripts/build-app.mjs');
+  assert(buildApp.includes("'webapp', 'src', 'main.js'"), 'build-app не собирает src/main.js');
+  assert(buildApp.includes('format:') && buildApp.includes("'iife'"), 'build-app не делает IIFE-бандл');
+  const format = read('webapp/src/format.js');
+  assert(
+    format.includes("'../../tgcloud/lib/format.js'") && format.includes("'../../tgcloud/lib/dates.js'"),
+    'format.js не реэкспортирует хелперы из ядра (дублирование)',
+  );
+  assert(format.includes('export function h(') && format.includes('export function raw('), 'format.js: нет h/raw (XSS-защита)');
+  const debug = read('webapp/src/debug.js');
+  assert(debug.includes('debugEnabled') && debug.includes('debugLog'), 'debug.js: нет debugEnabled/debugLog');
+  return 'src-модули, esbuild-бандл, единые хелперы ядра, debug-флаг';
+});
+
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'test:pwa', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline']) {
+  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'lint', 'format', 'format:check']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');

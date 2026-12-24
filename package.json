@@ -17,11 +17,17 @@
     "test:owners": "node scripts/test-owners.mjs",
     "test:sync": "node scripts/test-sync.mjs",
     "test:ics": "node scripts/test-ics.mjs",
+    "test:format": "node scripts/test-format.mjs",
     "build:bundle": "node scripts/build-offline-bundle.mjs",
+    "build:app": "node scripts/build-app.mjs",
+    "check:app": "node scripts/build-app.mjs --check",
     "build:pwa": "node scripts/build-pwa.mjs",
     "build:apk": "bash scripts/build-apk.sh",
+    "lint": "eslint webapp/src scripts standalone tgcloud/lib",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "check": "node scripts/verify.mjs && node scripts/test-logic.mjs && node scripts/test-failures.mjs && node scripts/test-standalone.mjs && node scripts/test-offline.mjs",
-    "check:pwa": "node scripts/verify-pwa.mjs && node scripts/test-vault.mjs && node scripts/test-device-unlock.mjs && node scripts/test-owners.mjs && node scripts/test-sync.mjs && node scripts/test-ics.mjs && node scripts/test-offline.mjs && node scripts/test-pwa.mjs",
+    "check:pwa": "node scripts/build-app.mjs --check && node scripts/verify-pwa.mjs && node scripts/test-vault.mjs && node scripts/test-device-unlock.mjs && node scripts/test-owners.mjs && node scripts/test-sync.mjs && node scripts/test-ics.mjs && node scripts/test-offline.mjs && node scripts/test-format.mjs && node scripts/test-pwa.mjs && npm run lint",
     "smoke:cloud": "node scripts/smoke-cloud.mjs",
     "deploy": "npx tgcloud push && node scripts/smoke-cloud.mjs",
     "status": "npx tgcloud status",
@@ -32,7 +38,11 @@
     "apk": "bash scripts/build-apk.sh"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tgcloud/cli": "^0.3.0",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3"
   }
 }

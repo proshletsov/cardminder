@@ -1,0 +1,5496 @@
+/* CardMinder Mini App — ядро UI.
+ * Собирается esbuild'ом из webapp/src/*.js в webapp/app.js (scripts/build-app.mjs). */
+
+import {
+  YANDEX_OAUTH_CLIENT_ID_DEFAULT,
+  YANDEX_OAUTH_REDIRECT_FALLBACK,
+  YANDEX_CLIENT_ID_STORAGE,
+  YANDEX_OAUTH_STATE_KEY,
+  NEW_DEVICE_OAUTH_FLAG,
+  AUTO_LOCK_BG_MS,
+  AUTO_LOCK_IDLE_MS,
+  DEFAULT_OWNERS_UI,
+  TYPE_OPTIONS,
+  CARD_TEMPLATES,
+} from './constants.js';
+
+import {
+  mixHex,
+  darkenHex,
+  lightenHex,
+  hexToRgba,
+  luminance,
+} from './color.js';
+
+import {
+  esc,
+  round2,
+  fmtMoney,
+  parseDecimal,
+  mskDateString,
+  formatDateRu,
+  formatMonthRu,
+  formatDateTimeMsk,
+  addDaysClient,
+  daysBetweenClient,
+  h,
+} from './format.js';
+
+import { debugLog } from './debug.js';
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const ANDROID_BRIDGE = window.CardMinderAndroid || null;
+  const STANDALONE_CFG =
+    window.CARDMINDER_STANDALONE &&
+    typeof window.CARDMINDER_STANDALONE === 'object' &&
+    window.CARDMINDER_STANDALONE.baseUrl
+      ? window.CARDMINDER_STANDALONE
+      : null;
+  const HAS_LOCAL_BACKEND =
+    Boolean(window.CardMinderBackend) &&
+    typeof window.CardMinderBackend.invoke === 'function';
+  const IS_PWA = Boolean(window.CARDMINDER_PWA) || (!ANDROID_BRIDGE && !STANDALONE_CFG && HAS_LOCAL_BACKEND);
+  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE) || HAS_LOCAL_BACKEND;
+  let APP_MODE = null; // 'local' | 'server' | 'telegram'; null — экран выбора режима
+  let APP_SERVER = { baseUrl: '', token: '' };
+
+  function readNativeConfig() {
+    if (!ANDROID_BRIDGE || typeof ANDROID_BRIDGE.getConfig !== 'function') return null;
+    try {
+      const parsed = JSON.parse(String(ANDROID_BRIDGE.getConfig() || '{}'));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function initAppConfig() {
+    if (ANDROID_BRIDGE) {
+      const cfg = readNativeConfig() || {};
+      APP_SERVER = {
+        baseUrl: String(cfg.baseUrl || '').trim(),
+        token: String(cfg.token || '').trim(),
+      };
+      APP_MODE = cfg.mode === 'local' || cfg.mode === 'server' ? cfg.mode : null;
+      // Старый APK хранил base_url/token без app_mode — для нового APK это ручной ввод.
+      if (!APP_MODE) APP_SERVER = { baseUrl: APP_SERVER.baseUrl, token: '' };
+      return;
+    }
+    if (STANDALONE_CFG) {
+      APP_MODE = 'server';
+      APP_SERVER = {
+        baseUrl: String(STANDALONE_CFG.baseUrl || '').replace(/\/+$/, ''),
+        token: String(STANDALONE_CFG.token || ''),
+      };
+      return;
+    }
+    if (IS_PWA && HAS_LOCAL_BACKEND) {
+      // PWA на GitHub Pages: только локальный режим, офлайн-бэкенд в браузере.
+      APP_MODE = 'local';
+      APP_SERVER = { baseUrl: '', token: '' };
+      return;
+    }
+    APP_MODE = 'telegram';
+  }
+  initAppConfig();
+
+  function applyStandaloneViewportHeight() {
+    try {
+      const standalone =
+        (window.navigator && window.navigator.standalone === true) ||
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+      const vv = window.visualViewport;
+      const vh = vv && Number(vv.height) > 0 ? Number(vv.height) : Number(window.innerHeight) || 0;
+      const target = Math.round(vh);
+      const offsetTop =
+        vv && Number(vv.offsetTop) > 0 ? Math.round(Number(vv.offsetTop)) : 0;
+      // Видимая область с учётом клавиатуры — для модалок в любом режиме.
+      if (target > 0) {
+        document.documentElement.style.setProperty('--vv-height', target + 'px');
+      } else {
+        document.documentElement.style.removeProperty('--vv-height');
+      }
+      document.documentElement.style.setProperty('--vv-offset-top', offsetTop + 'px');
+      if (!standalone) {
+        document.documentElement.style.removeProperty('--app-height');
+        document.documentElement.style.removeProperty('--app-offset-top');
+        return;
+      }
+      // Берём реальную видимую высоту WebView (visualViewport/innerHeight).
+      // В iOS standalone innerHeight иногда = screen.height - safe-area-top (например 812 вместо 874) —
+      // именно на эту высоту и должен приходиться низ .app, иначе tabbar уходит за экран.
+      if (target > 0) {
+        document.documentElement.style.setProperty('--app-height', target + 'px');
+      }
+      // При открытой клавиатуре iOS может прокрутить visual viewport — сдвигаем оболочку.
+      document.documentElement.style.setProperty('--app-offset-top', offsetTop + 'px');
+    } catch (err) {
+      debugLog('applyStandaloneViewportHeight', err);
+    }
+  }
+  applyStandaloneViewportHeight();
+  window.addEventListener('load', applyStandaloneViewportHeight);
+  window.addEventListener('resize', applyStandaloneViewportHeight);
+  window.addEventListener('orientationchange', function () {
+    applyStandaloneViewportHeight();
+    setTimeout(applyStandaloneViewportHeight, 150);
+  });
+  if (window.visualViewport && window.visualViewport.addEventListener) {
+    window.visualViewport.addEventListener('resize', applyStandaloneViewportHeight);
+    window.visualViewport.addEventListener('scroll', applyStandaloneViewportHeight);
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(applyStandaloneViewportHeight);
+  }
+  setTimeout(applyStandaloneViewportHeight, 150);
+  setTimeout(applyStandaloneViewportHeight, 600);
+
+  let pendingOAuthToken = null;
+  let pendingOAuthError = null;
+
+  function randomOAuthState() {
+    try {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes)
+        .map(function (b) {
+          return b.toString(16).padStart(2, '0');
+        })
+        .join('');
+    } catch (err) {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  }
+
+  function captureOAuthRedirect() {
+    try {
+      const hash = String(window.location.hash || '');
+      if (!hash || hash.length < 2) return;
+      const params = new URLSearchParams(hash.slice(1));
+      const token = params.get('access_token');
+      const err = params.get('error_description') || params.get('error');
+      const returnedState = params.get('state');
+      if (!token && !err) return;
+      let stored = null;
+      try {
+        const raw = localStorage.getItem(YANDEX_OAUTH_STATE_KEY);
+        stored = raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        stored = null;
+      }
+      try {
+        localStorage.removeItem(YANDEX_OAUTH_STATE_KEY);
+      } catch (e) {
+        debugLog('captureOAuthRedirect', e);
+      }
+      if (token) {
+        if (!stored || !stored.state || stored.state !== returnedState) {
+          pendingOAuthError = 'Проверка state не пройдена — повторите вход через Яндекс';
+        } else {
+          pendingOAuthToken = token;
+        }
+      }
+      if (err) pendingOAuthError = err;
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search,
+        );
+      } catch (e) {
+        debugLog('captureOAuthRedirect', e);
+      }
+    } catch (err) {
+      debugLog('captureOAuthRedirect', err);
+    }
+  }
+  captureOAuthRedirect();
+
+  function ownersList() {
+    if (state.data && Array.isArray(state.data.owners) && state.data.owners.length) {
+      return state.data.owners;
+    }
+    return DEFAULT_OWNERS_UI;
+  }
+
+  function ownerLabelOf(key) {
+    const list = ownersList();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key === key) return list[i].label;
+    }
+    return key;
+  }
+
+  function loadOwnerFilter() {
+    try {
+      const saved = localStorage.getItem('cardminder_owner_filter');
+      if (saved === 'all') return 'all';
+      if (saved && /^[a-z0-9_-]{1,32}$/.test(saved)) return saved;
+    } catch (err) {
+      debugLog('loadOwnerFilter', err);
+    }
+    return 'all';
+  }
+
+  function findCardTemplate(key) {
+    for (let i = 0; i < CARD_TEMPLATES.length; i++) {
+      if (CARD_TEMPLATES[i].key === key) return CARD_TEMPLATES[i];
+    }
+    return null;
+  }
+
+  const state = {
+    tab: 'payments',
+    loading: true,
+    error: null,
+    data: null,
+    ownerFilter: loadOwnerFilter(),
+    busy: false,
+    editId: null,
+    editOpts: null,
+    pendingImport: null,
+    pendingImportName: '',
+    deepLinkHandled: false,
+    timelineHorizon: 90,
+    searchQuery: '',
+    urgentOnly: false,
+    offline: false,
+    cachedAt: null,
+    onboardingChecked: false,
+    setup: false,
+    vaultGate: false,
+    deviceUnlock: null,
+    pendingShareFile: null,
+    pendingFileUrl: null,
+    pendingOwnersSave: null,
+    sync: null,
+    pendingSyncInput: null,
+    newDeviceRestore: null,
+    syncBusy: false,
+    autoLockBound: false,
+    lastActivity: 0,
+    hiddenAt: null,
+    lastAutoSyncAt: 0,
+  };
+
+  let toastTimer = null;
+
+  const viewEl = document.getElementById('view');
+  const modalRoot = document.getElementById('modal-root');
+  const pullEl = document.getElementById('pull-indicator');
+  const toastEl = document.getElementById('toast');
+  const importInput = document.getElementById('import-input');
+  const tabbarEl = document.getElementById('tabbar');
+
+  /* ---------------- Telegram theme ---------------- */
+
+  function applyTelegramTheme() {
+    const root = document.documentElement;
+    const tp = (tg && tg.themeParams) || {};
+    const scheme = tg && tg.colorScheme ? tg.colorScheme : '';
+    const providedBg = tp.bg_color || tp.secondary_bg_color || '';
+    const isDark = scheme
+      ? scheme === 'dark'
+      : providedBg
+        ? luminance(providedBg) < 0.5
+        : true;
+    root.dataset.theme = isDark ? 'dark' : 'light';
+
+    let palette;
+    if (!isDark) {
+      const bg = tp.secondary_bg_color || '#f0f3f8';
+      const card = tp.bg_color || '#ffffff';
+      const text = tp.text_color || '#111827';
+      const muted = tp.hint_color || '#5f6b7a';
+      const accent = tp.button_color || '#2f6fe0';
+      const bgElev = mixHex(bg, card, 0.55);
+      const card2 = mixHex(card, text, 0.05);
+      const tile = mixHex(card, text, 0.08);
+      palette = {
+        '--bg': bg,
+        '--bg-elev': bgElev,
+        '--card': card,
+        '--card-2': card2,
+        '--tile': tile,
+        '--border': hexToRgba(text, 0.1),
+        '--border-strong': hexToRgba(text, 0.17),
+        '--text': text,
+        '--muted': muted,
+        '--hint': mixHex(muted, bg, 0.3),
+        '--accent': accent,
+        '--accent-2': darkenHex(accent, 0.12),
+        '--accent-soft': hexToRgba(accent, 0.13),
+        '--accent-border': hexToRgba(accent, 0.4),
+        '--accent-text': darkenHex(accent, 0.15),
+        '--accent-text-strong': darkenHex(accent, 0.3),
+        '--hero-bg': 'linear-gradient(145deg, ' + card + ', ' + bgElev + ')',
+        '--tabbar-bg': hexToRgba(bg, 0.94),
+        '--owner-filter-fade': hexToRgba(bg, 0),
+        '--shadow': '0 10px 26px rgba(15, 23, 42, 0.12)',
+        '--backdrop': 'rgba(15, 23, 42, 0.42)',
+      };
+    } else {
+      const bg = tp.bg_color || '#0f1115';
+      const card = tp.secondary_bg_color || '#1a1f27';
+      const text = tp.text_color || '#f4f5f7';
+      const muted = tp.hint_color || '#9aa3b2';
+      const accent = tp.button_color || '#3d8bfd';
+      const bgElev = mixHex(bg, card, 0.5);
+      const card2 = mixHex(card, text, 0.05);
+      const tile = mixHex(card, text, 0.1);
+      palette = {
+        '--bg': bg,
+        '--bg-elev': bgElev,
+        '--card': card,
+        '--card-2': card2,
+        '--tile': tile,
+        '--border': hexToRgba(text, 0.1),
+        '--border-strong': hexToRgba(text, 0.18),
+        '--text': text,
+        '--muted': muted,
+        '--hint': mixHex(muted, bg, 0.25),
+        '--accent': accent,
+        '--accent-2': darkenHex(accent, 0.12),
+        '--accent-soft': hexToRgba(accent, 0.18),
+        '--accent-border': hexToRgba(accent, 0.45),
+        '--accent-text': lightenHex(accent, 0.35),
+        '--accent-text-strong': lightenHex(accent, 0.55),
+        '--hero-bg': 'linear-gradient(145deg, ' + mixHex(card, accent, 0.08) + ', ' + bg + ')',
+        '--tabbar-bg': hexToRgba(bg, 0.94),
+        '--owner-filter-fade': hexToRgba(bg, 0),
+        '--shadow': '0 12px 30px rgba(0, 0, 0, 0.4)',
+        '--backdrop': 'rgba(0, 0, 0, 0.62)',
+      };
+    }
+    Object.keys(palette).forEach(function (key) {
+      root.style.setProperty(key, palette[key]);
+    });
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+    const bg = palette['--bg'];
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+    try {
+      if (tg) {
+        tg.setHeaderColor && tg.setHeaderColor(bg);
+        tg.setBackgroundColor && tg.setBackgroundColor(bg);
+        tg.setBottomBarColor && tg.setBottomBarColor(bg);
+      }
+    } catch (err) {
+      debugLog('applyTelegramTheme', err);
+    }
+  }
+
+  /* ---------------- Автономная тема (без Telegram) ---------------- */
+
+  function applyStandaloneTheme(prefersLight) {
+    const root = document.documentElement;
+    const theme = prefersLight ? 'light' : 'dark';
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+    const bg = prefersLight ? '#f0f3f8' : '#0f1115';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', bg);
+    try {
+      if (window.CardMinderAndroid && window.CardMinderAndroid.setSystemBars) {
+        window.CardMinderAndroid.setSystemBars(bg, prefersLight);
+      }
+    } catch (err) {
+      debugLog('applyStandaloneTheme', err);
+    }
+  }
+
+  function initStandaloneTheme() {
+    let mq = null;
+    try {
+      mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    } catch (err) {
+      mq = null;
+    }
+    applyStandaloneTheme(Boolean(mq && mq.matches));
+    if (mq) {
+      const onChange = function (ev) {
+        applyStandaloneTheme(Boolean(ev && ev.matches));
+      };
+      if (mq.addEventListener) mq.addEventListener('change', onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+  }
+
+  /* ---------------- Telegram ---------------- */
+
+  function initTelegram() {
+    if (!tg) {
+      if (STANDALONE) initStandaloneTheme();
+      else document.documentElement.dataset.theme = 'dark';
+      return;
+    }
+    try {
+      tg.ready();
+      tg.expand();
+      applyTelegramTheme();
+      if (tg.onEvent) tg.onEvent('themeChanged', applyTelegramTheme);
+      tg.disableVerticalSwipes && tg.disableVerticalSwipes();
+      if (tg.BackButton) {
+        tg.BackButton.onClick(function () {
+          if (modalRoot.innerHTML.trim()) closeModal();
+          else if (state.tab !== 'payments') switchTab('payments');
+        });
+      }
+    } catch (err) {
+      console.warn('Telegram init warning', err);
+    }
+    updateBackButton();
+  }
+
+  function updateBackButton() {
+    if (!tg || !tg.BackButton) return;
+    try {
+      const hasModal = Boolean(modalRoot.innerHTML.trim());
+      if (hasModal || state.tab !== 'payments') tg.BackButton.show();
+      else tg.BackButton.hide();
+    } catch (err) {
+      debugLog('updateBackButton', err);
+    }
+  }
+
+  function haptic(kind) {
+    const hf = tg && tg.HapticFeedback;
+    if (!hf) return;
+    try {
+      if (kind === 'success' || kind === 'error' || kind === 'warning') {
+        hf.notificationOccurred(kind);
+      } else if (kind === 'selection') {
+        hf.selectionChanged();
+      } else {
+        hf.impactOccurred('light');
+      }
+    } catch (err) {
+      debugLog('haptic', err);
+    }
+  }
+
+  /* ---------------- API ---------------- */
+
+  function makeEndpointError(message, type, parameters) {
+    const error = new Error(message);
+    if (type) error.type = type;
+    if (parameters) error.parameters = parameters;
+    return error;
+  }
+
+  function callEndpoint(name, payload) {
+    if (APP_MODE === 'local') {
+      if (!window.CardMinderBackend || typeof window.CardMinderBackend.invoke !== 'function') {
+        return Promise.reject(new Error('Локальный бэкенд не загружен'));
+      }
+      return Promise.resolve()
+        .then(function () {
+          return window.CardMinderBackend.invoke(name, payload || {});
+        })
+        .catch(function (err) {
+          const message =
+            err && (err.description || err.message)
+              ? err.description || err.message
+              : 'Ошибка локального запроса';
+          throw makeEndpointError(message, err && err.type, err && err.parameters);
+        });
+    }
+    if (APP_MODE === 'server') {
+      const baseUrl = String(APP_SERVER.baseUrl || '').replace(/\/+$/, '');
+      if (!baseUrl) return Promise.reject(new Error('Не указан адрес сервера'));
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-CardMinder-Client': 'android',
+      };
+      if (APP_SERVER.token) headers.Authorization = 'Bearer ' + APP_SERVER.token;
+      return fetch(baseUrl + '/api/' + name, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(payload || {}),
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch (err) {
+            data = null;
+          }
+          if (!res.ok) {
+            const message =
+              (data && (data.description || data.message)) ||
+              'Ошибка запроса (' + res.status + ')';
+            throw makeEndpointError(
+              message,
+              data && data.type,
+              data && data.parameters,
+            );
+          }
+          return data || {};
+        });
+      });
+    }
+    if (!tg || !tg.Serverless || typeof tg.Serverless.call !== 'function') {
+      return Promise.reject(new Error('Откройте Mini App из Telegram'));
+    }
+    return new Promise(function (resolve, reject) {
+      tg.Serverless.call(name, payload || {}, function (err, result) {
+        if (err) {
+          const message = err.message || err.description || 'Ошибка запроса';
+          reject(makeEndpointError(message, err.type, err.parameters));
+          return;
+        }
+        resolve(result);
+      });
+    });
+  }
+
+  function isIosDevice() {
+    try {
+      const nav = window.navigator || {};
+      const ua = String(nav.userAgent || '');
+      return /iPad|iPhone|iPod/.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  async function deliverFile(filename, mime, content, options) {
+    if (window.CardMinderAndroid && typeof window.CardMinderAndroid.saveFile === 'function') {
+      try {
+        const nativeMessage = window.CardMinderAndroid.saveFile(
+          filename,
+          mime || 'application/octet-stream',
+          content || '',
+        );
+        const msg = String(nativeMessage || '');
+        if (/^(Ошибка|Не удалось)/.test(msg)) {
+          return { saved: false, native: true, message: msg };
+        }
+        return {
+          saved: true,
+          native: true,
+          message: msg || 'Файл сохранён в Загрузки',
+        };
+      } catch (err) {
+        console.warn('native saveFile failed', err);
+      }
+    }
+    const opts = options && typeof options === 'object' ? options : {};
+    const type = mime || 'application/octet-stream';
+    const text = content || '';
+    const isIcs = type === 'text/calendar' || /\.ics$/i.test(String(filename || ''));
+    try {
+      // iOS PWA: календарь открывается только прямым переходом на data:text/calendar,
+      // через системный share sheet приложение «Календарь» недоступно.
+      if (opts.iosCalendar && isIosDevice()) {
+        const dataUrl = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(text);
+        window.location.href = dataUrl;
+        return {
+          saved: true,
+          calendarOpened: true,
+          native: false,
+          message: 'Открываем добавление в Календарь',
+        };
+      }
+      const blob = new Blob([text], { type: type });
+      let file = null;
+      try {
+        if (typeof File !== 'undefined') file = new File([blob], filename, { type: type });
+      } catch (err) {
+        file = null;
+      }
+      const allowShare =
+        opts.allowShare === true || (opts.allowShare !== false && !isIcs);
+      let canShare = false;
+      if (
+        allowShare &&
+        file &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function'
+      ) {
+        try {
+          canShare = Boolean(navigator.canShare({ files: [file] }));
+        } catch (err) {
+          canShare = false;
+        }
+      }
+      if (allowShare && canShare) {
+        try {
+          await navigator.share({ files: [file], title: filename });
+          return {
+            saved: true,
+            shared: true,
+            native: false,
+            message: 'Файл передан через «Поделиться»: ' + filename,
+          };
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            return { saved: false, cancelled: true, message: 'Отправка отменена' };
+          }
+          console.warn('navigator.share failed', err);
+        }
+      }
+      if (isIosDevice()) {
+        return {
+          saved: false,
+          fallback: true,
+          filename: filename,
+          mime: type,
+          content: text,
+          message: 'Выберите способ сохранить файл',
+        };
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 60000);
+      return { saved: true, native: false, message: 'Файл сохранён: ' + filename };
+    } catch (err) {
+      return { saved: false, message: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  function openFileShareModal(filename, mime, content, notice) {
+    try {
+      const type = mime || 'application/octet-stream';
+      const blob = new Blob([content || ''], { type: type });
+      const url = URL.createObjectURL(blob);
+      let file = null;
+      try {
+        if (typeof File !== 'undefined') file = new File([blob], filename, { type: type });
+      } catch (err) {
+        file = null;
+      }
+      let canShare = false;
+      try {
+        canShare = Boolean(
+          file &&
+            typeof navigator !== 'undefined' &&
+            typeof navigator.share === 'function' &&
+            typeof navigator.canShare === 'function' &&
+            navigator.canShare({ files: [file] }),
+        );
+      } catch (err) {
+        canShare = false;
+      }
+      state.pendingShareFile = file ? { filename: filename, mime: type, file: file } : null;
+      state.pendingFileUrl = url;
+      const html =
+        '<div class="modal-header"><div class="modal-title">📎 Сохранение файла</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="modal-info"><div><b>' +
+        esc(filename) +
+        '</b></div><div class="field-hint">' +
+        esc(notice || 'Файл готов. Сохраните его или откройте в подходящем приложении.') +
+        '</div></div>' +
+        '<a class="btn btn-primary" href="' +
+        url +
+        '" download="' +
+        esc(filename) +
+        '" target="_blank" rel="noopener">📥 Скачать / открыть файл</a>' +
+        (canShare
+          ? '<button type="button" class="btn btn-primary" data-modal-action="share-pending-file">📤 Поделиться (Календарь / Файлы)</button>'
+          : '') +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+      openModal(html);
+    } catch (err) {
+      toast('⚠️ Не удалось подготовить файл', 'error');
+    }
+  }
+
+  /* ---------------- Форматирование ---------------- */
+
+  function todayStr() {
+    return (state.data && state.data.today) || mskDateString();
+  }
+
+  function toast(text, kind) {
+    if (!toastEl) return;
+    toastEl.textContent = text;
+    toastEl.className = 'toast show' + (kind === 'error' ? ' error' : '');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.className = 'toast';
+    }, 2600);
+  }
+
+  /* ---------------- Загрузка ---------------- */
+
+  function stateCacheKey() {
+    if (APP_MODE === 'local') return 'cardminder_state_cache_local_v2';
+    if (APP_MODE === 'server') {
+      const serverKey = String(APP_SERVER.baseUrl || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      return 'cardminder_state_cache_server_v2_' + serverKey;
+    }
+    return 'cardminder_state_cache';
+  }
+
+  function loadStateCache() {
+    if (APP_MODE === 'local') return null;
+    try {
+      const raw = localStorage.getItem(stateCacheKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.data && typeof parsed.data === 'object') return parsed;
+    } catch (err) {
+      debugLog('loadStateCache', err);
+    }
+    return null;
+  }
+
+  function saveStateCache(data) {
+    // Локальный/PWA-режим: единственный источник — зашифрованный сейф,
+    // открытый кэш состояния в localStorage не храним.
+    if (APP_MODE === 'local') return;
+    try {
+      localStorage.setItem(
+        stateCacheKey(),
+        JSON.stringify({ at: Date.now(), data: data }),
+      );
+    } catch (err) {
+      debugLog('saveStateCache', err);
+    }
+  }
+
+  async function syncLocalNotifications() {
+    if (APP_MODE !== 'local' || !ANDROID_BRIDGE) return;
+    if (typeof ANDROID_BRIDGE.scheduleLocalNotifications !== 'function') return;
+    if (!window.CardMinderBackend || typeof window.CardMinderBackend.buildNotificationSchedule !== 'function') {
+      return;
+    }
+    try {
+      const items = await window.CardMinderBackend.buildNotificationSchedule(90);
+      ANDROID_BRIDGE.scheduleLocalNotifications(JSON.stringify(items || []));
+    } catch (err) {
+      console.warn('syncLocalNotifications failed', err);
+    }
+  }
+
+  async function refresh() {
+    if (state.vaultGate) return;
+    state.loading = true;
+    state.error = null;
+    render();
+    try {
+      const data = await callEndpoint('getState', {});
+      if (
+        state.ownerFilter !== 'all' &&
+        !(Array.isArray(data.owners) ? data.owners : []).some(function (o) {
+          return o && o.key === state.ownerFilter;
+        })
+      ) {
+        state.ownerFilter = 'all';
+        try {
+          localStorage.removeItem('cardminder_owner_filter');
+        } catch (err) {
+          debugLog('refresh', err);
+        }
+      }
+      state.data = data;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      saveStateCache(data);
+      if (APP_MODE === 'local') {
+        syncLocalNotifications();
+        await refreshSyncState();
+      }
+    } catch (err) {
+      state.error = err && err.message ? err.message : String(err);
+      const cached = loadStateCache();
+      if (cached) {
+        state.data = cached.data;
+        state.cachedAt = cached.at || null;
+        state.offline = true;
+      } else if (state.data) {
+        state.offline = true;
+        toast('⚠️ ' + state.error, 'error');
+      }
+    } finally {
+      state.loading = false;
+      render();
+      maybeOpenDeepLink();
+      maybeShowOnboarding();
+    }
+  }
+
+  /* ---------------- Выбор режима: локально / сервер ---------------- */
+
+  function setAppModeUi() {
+    const showSetup = Boolean(ANDROID_BRIDGE && !APP_MODE) || Boolean(state.vaultGate);
+    const tabbar = document.getElementById('tabbar');
+    if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
+    const refreshBtn = document.getElementById('refresh-btn');
+    if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
+  }
+
+  function renderSetupHtml(errorText) {
+    const savedUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
+    return (
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">💳</div><div class="setup-title">CardMinder</div><div class="setup-subtitle">Выберите, где хранить данные</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-option-title">📱 Локально на телефоне</div>' +
+      '<div class="field-hint">Данные хранятся только на этом устройстве, интернет не нужен. Список карт начнётся с нуля — можно добавить карту из шаблона (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или пустую. Уведомления и .ics работают локально.</div>' +
+      '<button type="button" class="btn btn-primary" data-action="setup-local">Выбрать локальный режим</button>' +
+      '</div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-option-title">🌐 Подключиться к серверу</div>' +
+      '<div class="field-hint">Сервер CardMinder в домашней сети или на своём хосте. Нужны адрес и токен.</div>' +
+      '<div class="field"><label for="setup-url">Адрес сервера</label><input id="setup-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
+      esc(savedUrl) +
+      '"></div>' +
+      '<div class="field"><label for="setup-token">Токен</label><input id="setup-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
+      '<div class="setup-error" id="setup-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="setup-server-connect">Проверить и подключить</button>' +
+      '</div>' +
+      '<div class="field-hint">Режим можно сменить позже во вкладке «Бэкап» → «Режим и сервер».</div>' +
+      '</div>'
+    );
+  }
+
+  function showSetupScreen(errorText) {
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    if (viewEl) viewEl.innerHTML = renderSetupHtml(errorText);
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function readCssEnv(name) {
+    try {
+      const probe = document.createElement('div');
+      probe.style.cssText =
+        'position:fixed;visibility:hidden;pointer-events:none;padding-bottom:env(' +
+        name +
+        ');';
+      document.body.appendChild(probe);
+      const value = getComputedStyle(probe).paddingBottom;
+      probe.remove();
+      return value || '0px';
+    } catch (err) {
+      return 'n/a';
+    }
+  }
+
+  function openScreenDiagnosticsModal() {
+    const metaVer = document.querySelector('meta[name="cardminder-version"]');
+    const appEl = document.getElementById('app');
+    const tabEl = document.getElementById('tabbar');
+    const ar = appEl ? appEl.getBoundingClientRect() : null;
+    const tr = tabEl ? tabEl.getBoundingClientRect() : null;
+    const vv = window.visualViewport;
+    const standalone =
+      (window.navigator && window.navigator.standalone === true) ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    const lines = [
+      'version: ' + (metaVer && metaVer.content ? metaVer.content : '?'),
+      'standalone: ' + Boolean(standalone),
+      'inner: ' + window.innerWidth + ' x ' + window.innerHeight,
+      'visualViewport: ' +
+        (vv
+          ? Math.round(vv.width) +
+            ' x ' +
+            Math.round(vv.height) +
+            ' offsetTop ' +
+            Math.round(vv.offsetTop || 0) +
+            ' scale ' +
+            vv.scale
+          : 'n/a'),
+      'screen: ' + window.screen.width + ' x ' + window.screen.height,
+      'safe-area-bottom: ' + readCssEnv('safe-area-inset-bottom'),
+      'app rect: top ' +
+        (ar ? Math.round(ar.top) : '?') +
+        ', bottom ' +
+        (ar ? Math.round(ar.bottom) : '?') +
+        ', h ' +
+        (ar ? Math.round(ar.height) : '?'),
+      'tabbar rect: top ' +
+        (tr ? Math.round(tr.top) : '?') +
+        ', bottom ' +
+        (tr ? Math.round(tr.bottom) : '?') +
+        ', h ' +
+        (tr ? Math.round(tr.height) : '?'),
+    ];
+    const html =
+      '<div class="modal-header"><div class="modal-title">🩺 Диагностика экрана</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:0;padding:10px;background:var(--card);border:1px solid var(--border);border-radius:12px">' +
+      esc(lines.join('\n')) +
+      '</pre>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+    openModal(html);
+  }
+
+  function passphraseStrength(value) {
+    const s = String(value || '');
+    if (!s) return { score: 0, label: '', color: '' };
+    let classes = 0;
+    if (/[a-zа-яё]/.test(s)) classes++;
+    if (/[A-ZА-ЯЁ]/.test(s)) classes++;
+    if (/\d/.test(s)) classes++;
+    if (/[^A-Za-zА-Яа-яЁё0-9]/.test(s)) classes++;
+    let score = 0;
+    if (s.length >= 8) score = 1;
+    if (s.length >= 12 && classes >= 2) score = 2;
+    if (s.length >= 16 && classes >= 3) score = 3;
+    if (s.length >= 24 && classes >= 2) score = Math.max(score, 3);
+    if (s.length >= 20 && classes >= 4) score = 4;
+    const labels = ['Очень слабая', 'Слабая', 'Средняя', 'Хорошая', 'Надёжная'];
+    const colors = ['#ff8585', '#ff8585', '#f5c56b', '#5fe39a', '#5fe39a'];
+    return { score: score, label: labels[score], color: colors[score] };
+  }
+
+  function updatePassphraseStrength(inputId, targetId) {
+    try {
+      const input = document.getElementById(inputId);
+      const target = document.getElementById(targetId);
+      if (!input || !target) return;
+      const st = passphraseStrength(input.value);
+      if (!st.label) {
+        target.textContent = 'Надёжность фразы: — (минимум 8 символов)';
+        target.style.color = '';
+        return;
+      }
+      target.textContent = 'Надёжность фразы: ' + st.label;
+      target.style.color = st.color;
+    } catch (err) {
+      debugLog('updatePassphraseStrength', err);
+    }
+  }
+
+  function vaultSupport() {
+    return Boolean(
+      APP_MODE === 'local' &&
+        HAS_LOCAL_BACKEND &&
+        window.CardMinderBackend &&
+        window.CardMinderBackend.vault &&
+        typeof window.CardMinderBackend.vault.status === 'function',
+    );
+  }
+
+  function setVaultError(errorText) {
+    const el = document.getElementById('vault-error');
+    if (el) el.textContent = errorText || '';
+  }
+
+  function deviceUnlockMethodLabel(method) {
+    if (method === 'webauthn-prf') return 'Face ID / отпечаток';
+    if (method === 'android-biometric') return 'экранная блокировка / биометрия';
+    if (method === 'android-keystore') return 'Android Keystore';
+    if (method === 'indexeddb-key') return 'ключ устройства';
+    return 'быстрый вход';
+  }
+
+  async function refreshDeviceUnlockState() {
+    if (
+      !vaultSupport() ||
+      !window.CardMinderBackend.vault ||
+      typeof window.CardMinderBackend.vault.deviceUnlockStatus !== 'function'
+    ) {
+      state.deviceUnlock = null;
+      return null;
+    }
+    try {
+      state.deviceUnlock = await window.CardMinderBackend.vault.deviceUnlockStatus();
+    } catch (err) {
+      state.deviceUnlock = null;
+    }
+    return state.deviceUnlock;
+  }
+
+  async function ensureDeviceUnlockEnabled() {
+    if (
+      !vaultSupport() ||
+      !window.CardMinderBackend.vault ||
+      typeof window.CardMinderBackend.vault.enableDeviceUnlock !== 'function'
+    ) {
+      return null;
+    }
+    try {
+      const status = await refreshDeviceUnlockState();
+      if (status && status.enabled) return status;
+      if (status && status.supported === false) return status;
+      await window.CardMinderBackend.vault.enableDeviceUnlock();
+      return await refreshDeviceUnlockState();
+    } catch (err) {
+      console.warn('enableDeviceUnlock failed', err);
+      return refreshDeviceUnlockState();
+    }
+  }
+
+  function showVaultSetupScreen(isLegacy, errorText) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const title = isLegacy ? 'Защитите данные' : 'Создайте сейф';
+    const subtitle = isLegacy
+      ? 'Найдены локальные данные в старом формате. Задайте парольную фразу — они будут зашифрованы на этом устройстве.'
+      : 'Данные на устройстве будут зашифрованы (AES-256-GCM, ключ из парольной фразы).';
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">🔐</div><div class="setup-title">' +
+      title +
+      '</div><div class="setup-subtitle">' +
+      subtitle +
+      '</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
+      '<div class="error-box">⚠️ <b>Восстановить забытую парольную фразу невозможно.</b> Мы её не храним и не можем сбросить. Если забыть фразу, данные на устройстве и в облаке не расшифровать — останется только начать с нового сейфа или импортировать старый JSON-бэкап.</div>' +
+      '<div class="field-hint">💡 Сразу сохраните фразу в менеджере паролей (например, «Пароли iCloud» или «Google Пароли») или другом надёжном месте.</div>' +
+      '<div class="field-hint" id="vault-strength">Надёжность фразы: — (минимум 8 символов)</div>' +
+      '<div class="field-hint">После создания включится быстрый вход на этом устройстве (Face ID / Android Keystore / защищённый ключ браузера), если он поддерживается.</div>' +
+      '<div class="setup-error" id="vault-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="vault-create">🔐 Создать зашифрованный сейф</button>' +
+      '</div>' +
+      (!isLegacy
+        ? '<div class="section-card setup-option">' +
+          '<div class="setup-option-title">☁️ Уже есть сейф в Яндекс Диске?</div>' +
+          '<div class="field-hint">На новом устройстве восстановите зашифрованный сейф <b>app:/vault.enc</b> из облака — понадобится только парольная фраза. Создавать новый локальный сейф не нужно.</div>' +
+          '<button type="button" class="btn btn-ghost" data-action="vault-new-device-restore">☁️ Восстановить с Яндекс Диска</button>' +
+          '</div>'
+        : '') +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    const passInput = document.getElementById('vault-pass');
+    if (passInput) {
+      passInput.addEventListener('input', function () {
+        updatePassphraseStrength('vault-pass', 'vault-strength');
+      });
+    }
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function openNewDeviceRestoreModal(errorText) {
+    const html =
+      '<div class="modal-header"><div class="modal-title">☁️ Восстановление с Яндекс Диска</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">На новом устройстве скачайте зашифрованный сейф <b>app:/vault.enc</b> и расшифруйте его парольной фразой. Локальный сейф будет создан из облачного файла.</div>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-oauth">🔐 Войти через Яндекс</button>' +
+      '<div class="field-hint" style="text-align:center">или вставьте токен вручную</div>' +
+      '<div class="field"><label for="new-device-token">OAuth-токен Яндекс Диска</label><textarea id="new-device-token" rows="3" autocomplete="off" spellcheck="false" placeholder="Вставьте токен, полученный для вашего приложения"></textarea></div>' +
+      '<div class="setup-error" id="new-device-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-download">⬇️ Скачать сейф</button></div>';
+    openModal(html);
+  }
+
+  function openNewDevicePassphraseModal() {
+    const meta = (state.newDeviceRestore && state.newDeviceRestore.meta) || {};
+    const parts = [];
+    if (meta.modified) parts.push(formatDateTimeMsk(meta.modified) + ' МСК');
+    if (meta.size != null) parts.push(formatBackupSize(meta.size));
+    const info = parts.filter(Boolean).join(' · ');
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Фраза облачного сейфа</div>' +
+      '<button type="button" class="modal-close" data-modal-action="new-device-cancel" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Файл: <b>app:/vault.enc</b>' +
+      (info ? ' · ' + esc(info) : '') +
+      '</div></div>' +
+      '<div class="field-hint">Введите парольную фразу, которой этот сейф был создан на другом устройстве. После расшифровки он станет локальным сейфом на этом устройстве.</div>' +
+      '<div class="field"><label for="new-device-pass">Парольная фраза</label><input id="new-device-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="new-device-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="new-device-cancel">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="new-device-restore">🔓 Расшифровать и восстановить</button></div>';
+    openModal(html);
+  }
+
+  async function runNewDeviceDownload(token, btn) {
+    const value = String(token || '').trim();
+    const errEl = modalRoot ? modalRoot.querySelector('#new-device-error') : null;
+    if (errEl) errEl.textContent = '';
+    if (!value) {
+      if (errEl) errEl.textContent = 'Введите OAuth-токен Яндекс Диска';
+      else toast('⚠️ Введите OAuth-токен Яндекс Диска', 'error');
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const prep = await window.CardMinderBackend.sync.prepareNewDevice({ token: value });
+      state.newDeviceRestore = { meta: prep && prep.meta ? prep.meta : {} };
+      openNewDevicePassphraseModal();
+    } catch (err) {
+      const msg =
+        err && (err.message || err.description)
+          ? err.message || err.description
+          : 'Не удалось скачать сейф из Яндекс Диска';
+      haptic('error');
+      if (modalRoot && modalRoot.querySelector('#new-device-error')) {
+        const el = modalRoot.querySelector('#new-device-error');
+        if (el) el.textContent = msg;
+        if (btn) btn.disabled = false;
+      } else {
+        openNewDeviceRestoreModal(msg);
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function runNewDeviceRestore(btn) {
+    if (!vaultSupport() || state.busy) return;
+    const passEl = modalRoot.querySelector('#new-device-pass');
+    const errEl = modalRoot.querySelector('#new-device-error');
+    const pass = passEl ? String(passEl.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (!pass) {
+      if (errEl) errEl.textContent = 'Введите парольную фразу';
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.restoreNewDevice({ passphrase: pass });
+      if (passEl) passEl.value = '';
+      state.newDeviceRestore = null;
+      closeModal();
+      haptic('success');
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
+      toast('☁️ Сейф восстановлен из Яндекс Диска');
+    } catch (err) {
+      const msg =
+        err && (err.message || err.description)
+          ? err.message || err.description
+          : 'Не удалось восстановить сейф';
+      if (errEl) errEl.textContent = msg;
+      else toast('⚠️ ' + msg, 'error');
+      if (passEl) passEl.value = '';
+      haptic('error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function maybeResumeNewDeviceRestore() {
+    let flag = false;
+    try {
+      flag = sessionStorage.getItem(NEW_DEVICE_OAUTH_FLAG) === '1';
+    } catch (err) {
+      flag = false;
+    }
+    if (!flag) return false;
+    try {
+      sessionStorage.removeItem(NEW_DEVICE_OAUTH_FLAG);
+    } catch (err) {
+      debugLog('maybeResumeNewDeviceRestore', err);
+    }
+    if (pendingOAuthError) {
+      const msg = pendingOAuthError;
+      pendingOAuthError = null;
+      openNewDeviceRestoreModal('Ошибка Яндекс OAuth: ' + msg);
+      return true;
+    }
+    if (!pendingOAuthToken) {
+      openNewDeviceRestoreModal('Яндекс OAuth не вернул токен — попробуйте снова');
+      return true;
+    }
+    const token = pendingOAuthToken;
+    pendingOAuthToken = null;
+    await runNewDeviceDownload(token, null);
+    return true;
+  }
+
+  function showVaultUnlockScreen(errorText, deviceInfo) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const hasDevice = Boolean(deviceInfo && deviceInfo.enabled);
+    const deviceBlock = hasDevice
+      ? '<button type="button" class="btn btn-primary" data-action="vault-device-unlock">🔓 Быстрый вход (' +
+        esc(deviceUnlockMethodLabel(deviceInfo.method)) +
+        ')</button><div class="field-hint" style="text-align:center">или введите парольную фразу</div>'
+      : '';
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">🔒</div><div class="setup-title">Сейф заблокирован</div><div class="setup-subtitle">' +
+      (hasDevice
+        ? 'Разблокируйте быстрым входом или введите парольную фразу.'
+        : 'Введите парольную фразу, чтобы расшифровать данные на этом устройстве.') +
+      '</div></div>' +
+      '<div class="section-card setup-option">' +
+      deviceBlock +
+      '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" placeholder="парольная фраза"></div>' +
+      '<div class="setup-error" id="vault-error">' +
+      esc(errorText || '') +
+      '</div>' +
+      '<button type="button" class="btn ' +
+      (hasDevice ? 'btn-ghost' : 'btn-primary') +
+      '" data-action="vault-unlock">🔓 Разблокировать</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="vault-forgot">Забыли парольную фразу?</button>' +
+      '</div>' +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function showVaultCorruptScreen(errorText) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    const html =
+      '<div class="setup-screen">' +
+      '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сейф повреждён</div><div class="setup-subtitle">Не удалось прочитать зашифрованное хранилище на этом устройстве.</div></div>' +
+      '<div class="section-card setup-option">' +
+      '<div class="setup-error">' +
+      esc(errorText || 'Файл сейфа повреждён или имеет неизвестный формат. Восстановите данные из JSON-бэкапа после сброса.') +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="vault-reload">Обновить</button>' +
+      '</div>' +
+      '</div>';
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  function showVaultRecoveryScreen(step) {
+    state.vaultGate = true;
+    state.setup = true;
+    state.loading = false;
+    setAppModeUi();
+    let html;
+    if (step === 'confirm') {
+      html =
+        '<div class="setup-screen">' +
+        '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сбросить локальный сейф?</div></div>' +
+        '<div class="section-card setup-option">' +
+        '<div class="error-box">Это действие необратимо. На этом устройстве будут удалены зашифрованный сейф, сохранённый быстрый вход, локальный токен Яндекс Диска и кэш. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его без старой парольной фразы нельзя.</div>' +
+        '<div class="field-hint">После сброса вы сможете создать новую парольную фразу и при необходимости импортировать старый JSON-бэкап в «Бэкап» → «Импорт из JSON».</div>' +
+        '<div class="setup-error" id="vault-error"></div>' +
+        '<button type="button" class="btn btn-ghost" data-action="vault-forgot">← Отмена</button>' +
+        '<button type="button" class="btn btn-danger" data-action="vault-reset-do">🗑 Да, удалить локальные данные</button>' +
+        '</div>' +
+        '</div>';
+    } else {
+      html =
+        '<div class="setup-screen">' +
+        '<div class="setup-hero"><div class="setup-logo">🆘</div><div class="setup-title">Восстановление доступа</div><div class="setup-subtitle">Парольная фраза не хранится — восстановить её невозможно.</div></div>' +
+        '<div class="section-card setup-option">' +
+        '<div class="error-box">Без парольной фразы зашифрованные данные (локальные и облачные) расшифровать нельзя. Если доступен быстрый вход (Face ID / Android Keystore / ключ устройства), вернитесь и используйте его — затем новую фразу можно задать в «Бэкап» → «Шифрование данных».</div>' +
+        '<div class="field-hint">Если быстрый вход недоступен, единственный вариант на этом устройстве — сбросить локальный сейф и создать новый с новой фразой. Локальные карты и настройки будут удалены; старый JSON-бэкап можно импортировать после сброса.</div>' +
+        '<button type="button" class="btn btn-primary" data-action="vault-back-unlock">← Вернуться к разблокировке</button>' +
+        '<button type="button" class="btn btn-ghost danger" data-action="vault-reset-confirm">🗑 Сбросить локальный сейф</button>' +
+        '</div>' +
+        '</div>';
+    }
+    if (viewEl) viewEl.innerHTML = html;
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  async function resetVaultFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Сброс…';
+    }
+    try {
+      await window.CardMinderBackend.vault.reset();
+      closeModal();
+      state.data = null;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      try {
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+      } catch (err) {
+        debugLog('resetVaultFromUi', err);
+      }
+      haptic('success');
+      await openVaultGate();
+      toast('🗑 Локальный сейф сброшен — создайте новую фразу');
+    } catch (err) {
+      const el = document.getElementById('vault-error');
+      if (el) el.textContent = err && err.message ? err.message : 'Не удалось сбросить сейф';
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🗑 Да, удалить локальные данные';
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function openVaultGate() {
+    if (!vaultSupport()) return false;
+    state.vaultGate = true;
+    state.setup = true;
+    setAppModeUi();
+    let status = 'corrupt';
+    try {
+      status = await window.CardMinderBackend.vault.status();
+    } catch (err) {
+      status = 'corrupt';
+    }
+    if (status === 'unlocked') {
+      await onVaultUnlocked();
+      return true;
+    }
+    if (status === 'empty') {
+      showVaultSetupScreen(false, '');
+      await maybeResumeNewDeviceRestore();
+    } else if (status === 'legacy') showVaultSetupScreen(true, '');
+    else if (status === 'locked') {
+      await refreshDeviceUnlockState();
+      const deviceInfo = state.deviceUnlock;
+      if (
+        deviceInfo &&
+        deviceInfo.enabled &&
+        (deviceInfo.method === 'indexeddb-key' || deviceInfo.method === 'android-keystore')
+      ) {
+        try {
+          const res = await window.CardMinderBackend.vault.unlockWithDevice();
+          if (res && res.ok) {
+            await onVaultUnlocked();
+            return true;
+          }
+        } catch (err) {
+          /* покажем экран с фразой */
+        }
+      }
+      showVaultUnlockScreen('', deviceInfo);
+    } else showVaultCorruptScreen('');
+    return true;
+  }
+
+  async function onVaultUnlocked() {
+    state.vaultGate = false;
+    state.setup = false;
+    state.loading = true;
+    state.error = null;
+    state.data = null;
+    state.offline = false;
+    state.cachedAt = null;
+    state.deepLinkHandled = false;
+    state.pendingImport = null;
+    try {
+      localStorage.removeItem('cardminder_state_cache_local_v2');
+    } catch (err) {
+      debugLog('onVaultUnlocked', err);
+    }
+    await refreshDeviceUnlockState();
+    await processPendingOAuth();
+    state.lastActivity = Date.now();
+    setAppModeUi();
+    refresh().then(function () {
+      maybeAutoSync();
+    });
+  }
+
+  async function createVaultFromUi(btn) {
+    if (state.busy) return;
+    const passEl = document.getElementById('vault-pass');
+    const pass2El = document.getElementById('vault-pass2');
+    const pass = passEl ? String(passEl.value || '') : '';
+    const pass2 = pass2El ? String(pass2El.value || '') : '';
+    setVaultError('');
+    if (pass.length < 8) {
+      setVaultError('Парольная фраза должна быть не короче 8 символов');
+      return;
+    }
+    if (pass !== pass2) {
+      setVaultError('Парольные фразы не совпадают');
+      return;
+    }
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Шифрование…';
+    }
+    try {
+      const res = await window.CardMinderBackend.vault.create(pass);
+      if (passEl) passEl.value = '';
+      if (pass2El) pass2El.value = '';
+      haptic('success');
+      toast(res && res.migrated ? '🔐 Данные зашифрованы' : '🔐 Сейф создан');
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Не удалось создать сейф';
+      setVaultError(msg);
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function unlockVaultFromUi(btn) {
+    if (state.busy) return;
+    const passEl = document.getElementById('vault-pass');
+    const pass = passEl ? String(passEl.value || '') : '';
+    setVaultError('');
+    if (!pass) {
+      setVaultError('Введите парольную фразу');
+      return;
+    }
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Расшифровка…';
+    }
+    try {
+      await window.CardMinderBackend.vault.unlock(pass);
+      if (passEl) passEl.value = '';
+      haptic('success');
+      await ensureDeviceUnlockEnabled();
+      await onVaultUnlocked();
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Неверная парольная фраза';
+      setVaultError(msg);
+      haptic('error');
+      if (passEl) passEl.value = '';
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function vaultUnlockWithDeviceFromUi(btn) {
+    if (state.busy) return;
+    setVaultError('');
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Проверка…';
+    }
+    try {
+      const res = await window.CardMinderBackend.vault.unlockWithDevice();
+      if (res && res.ok) {
+        haptic('success');
+        await onVaultUnlocked();
+        return;
+      }
+      setVaultError('Быстрый вход недоступен — введите парольную фразу');
+      haptic('error');
+      await refreshDeviceUnlockState();
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } catch (err) {
+      setVaultError('Быстрый вход недоступен — введите парольную фразу');
+      haptic('error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel;
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function enableDeviceUnlockFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.enableDeviceUnlock();
+      await refreshDeviceUnlockState();
+      haptic('success');
+      toast('🔓 Быстрый вход включён');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось включить быстрый вход'), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+      render();
+    }
+  }
+
+  async function disableDeviceUnlockFromUi(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.disableDeviceUnlock();
+      await refreshDeviceUnlockState();
+      haptic('selection');
+      toast('🔓 Быстрый вход выключен');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ Не удалось выключить быстрый вход', 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+      render();
+    }
+  }
+
+  function openLogoutCardMinderModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🚪 Выйти из CardMinder</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">Локальный сейф на этом устройстве, быстрый вход и локальный токен Яндекс Диска будут удалены. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его можно только со старой парольной фразой.</div>' +
+      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Бэкап» → «Импорт из JSON». Отозвать доступ приложения к Яндекс Диску можно также в Яндекс ID → «Доступы к данным».</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-danger" data-modal-action="logout-cardminder-confirm">🚪 Выйти и сменить пользователя</button></div>';
+    openModal(html);
+  }
+
+  async function performLogoutCardMinder(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Выход…';
+    }
+    try {
+      await window.CardMinderBackend.vault.reset();
+      closeModal();
+      state.data = null;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      state.ownerFilter = 'all';
+      state.onboardingChecked = false;
+      try {
+        localStorage.removeItem('cardminder_owner_filter');
+        localStorage.removeItem('cardminder_onboarding_seen_v1');
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+      } catch (err) {
+        debugLog('performLogoutCardMinder', err);
+      }
+      haptic('success');
+      await openVaultGate();
+      toast('🚪 Вы вышли из CardMinder — создайте сейф для нового пользователя');
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось выйти'), 'error');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🚪 Выйти и сменить пользователя';
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function lockVaultNow() {
+    if (!vaultSupport()) return;
+    try {
+      await window.CardMinderBackend.vault.lock();
+    } catch (err) {
+      debugLog('lockVaultNow', err);
+    }
+    closeModal();
+    state.data = null;
+    state.loading = false;
+    state.error = null;
+    state.busy = false;
+    haptic('selection');
+    await openVaultGate();
+    toast('🔒 Сейф заблокирован');
+  }
+
+  function openChangePassModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Сменить парольную фразу</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field"><label for="change-old">Текущая фраза</label><input id="change-old" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="field"><label for="change-new">Новая фраза</label><input id="change-new" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="change-new2">Повторите новую фразу</label><input id="change-new2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="change-error"></div>' +
+      '<div class="field-hint">Если не помните текущую фразу, но сейф уже разблокирован быстрым входом, можно задать новую фразу без старой.</div>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="vault-change-no-old">Задать новую фразу без старой</button>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="vault-change-submit">🔑 Сменить</button></div>';
+    openModal(html);
+  }
+
+  function openSetNewPassModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Новая парольная фраза</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Сейф уже разблокирован. Задайте новую парольную фразу — старая перестанет работать. Новая фраза не хранится и не восстанавливается: сразу сохраните её в менеджере паролей (Пароли iCloud / Google Пароли).</div>' +
+      '<div class="field"><label for="setnew-pass">Новая фраза</label><input id="setnew-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="не короче 8 символов"></div>' +
+      '<div class="field"><label for="setnew-pass2">Повторите новую фразу</label><input id="setnew-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="field-hint" id="setnew-strength">Надёжность фразы: — (минимум 8 символов)</div>' +
+      '<div class="setup-error" id="setnew-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="vault-set-new-submit">🔑 Сохранить новую фразу</button></div>';
+    openModal(html);
+    const input = document.getElementById('setnew-pass');
+    if (input) {
+      input.addEventListener('input', function () {
+        updatePassphraseStrength('setnew-pass', 'setnew-strength');
+      });
+    }
+  }
+
+  async function setNewPassFromModal(btn) {
+    const passEl = modalRoot.querySelector('#setnew-pass');
+    const pass2El = modalRoot.querySelector('#setnew-pass2');
+    const errEl = modalRoot.querySelector('#setnew-error');
+    const pass = passEl ? String(passEl.value || '') : '';
+    const pass2 = pass2El ? String(pass2El.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (pass.length < 8) {
+      if (errEl) errEl.textContent = 'Парольная фраза должна быть не короче 8 символов';
+      return;
+    }
+    if (pass !== pass2) {
+      if (errEl) errEl.textContent = 'Парольные фразы не совпадают';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.changePassphraseWithCurrentKey(pass);
+      closeModal();
+      haptic('success');
+      toast('🔑 Парольная фраза изменена');
+      await refreshDeviceUnlockState();
+      if (!state.vaultGate) render();
+    } catch (err) {
+      if (errEl) errEl.textContent = err && err.message ? err.message : 'Не удалось изменить фразу';
+      haptic('error');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function changePassFromModal(btn) {
+    const oldEl = modalRoot.querySelector('#change-old');
+    const newEl = modalRoot.querySelector('#change-new');
+    const new2El = modalRoot.querySelector('#change-new2');
+    const errEl = modalRoot.querySelector('#change-error');
+    const oldPass = oldEl ? String(oldEl.value || '') : '';
+    const newPass = newEl ? String(newEl.value || '') : '';
+    const newPass2 = new2El ? String(new2El.value || '') : '';
+    if (errEl) errEl.textContent = '';
+    if (!oldPass) {
+      if (errEl) errEl.textContent = 'Введите текущую парольную фразу';
+      return;
+    }
+    if (newPass.length < 8) {
+      if (errEl) errEl.textContent = 'Новая фраза должна быть не короче 8 символов';
+      return;
+    }
+    if (newPass !== newPass2) {
+      if (errEl) errEl.textContent = 'Новые фразы не совпадают';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.vault.changePassphrase(oldPass, newPass);
+      closeModal();
+      haptic('success');
+      toast('🔑 Парольная фраза изменена');
+    } catch (err) {
+      const msg = err && (err.message || err.description) ? err.message || err.description : 'Не удалось сменить фразу';
+      if (errEl) errEl.textContent = msg;
+      haptic('error');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function openOwnersEditorModal(draft, notice) {
+    const list =
+      Array.isArray(draft) && draft.length
+        ? draft
+        : ownersList().map(function (o) {
+            return { key: o.key, label: o.label };
+          });
+    const rows = list
+      .map(function (o) {
+        return (
+          '<div class="owner-row" data-owner-key="' +
+          esc(o.key) +
+          '" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">' +
+          '<input class="owner-row-input" type="text" maxlength="40" placeholder="Название категории" value="' +
+          esc(o.label) +
+          '" style="flex:1">' +
+          '<button type="button" class="icon-btn danger" data-modal-action="remove-owner-row" aria-label="Удалить владельца">✕</button>' +
+          '</div>'
+        );
+      })
+      .join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">👥 Владельцы карт</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Переименуйте категории или добавьте свои (например «Муж», «Семья», «Бизнес»). Ключи карт не меняются при переименовании. При удалении владельца его карты можно перенести в другую категорию — карты не удаляются.</div>' +
+      '<div id="owner-rows">' +
+      rows +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="add-owner-row">➕ Добавить владельца</button>' +
+      '<div class="setup-error" id="owners-error">' +
+      esc(notice || '') +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="save-owners">💾 Сохранить</button></div>';
+    state.pendingOwnersSave = null;
+    openModal(html);
+  }
+
+  function collectOwnerRows() {
+    const rows = modalRoot.querySelectorAll('.owner-row');
+    const out = [];
+    Array.prototype.forEach.call(rows, function (row) {
+      const input = row.querySelector('.owner-row-input');
+      out.push({
+        key: row.dataset.ownerKey || '',
+        label: input ? String(input.value || '').trim() : '',
+      });
+    });
+    return out;
+  }
+
+  function addOwnerRow() {
+    const container = modalRoot.querySelector('#owner-rows');
+    if (!container) return;
+    const key = 'cat_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const wrap = document.createElement('div');
+    wrap.className = 'owner-row';
+    wrap.dataset.ownerKey = key;
+    wrap.setAttribute('style', 'display:flex;gap:8px;align-items:center;margin-bottom:8px');
+    wrap.innerHTML =
+      '<input class="owner-row-input" type="text" maxlength="40" placeholder="Название категории" style="flex:1">' +
+      '<button type="button" class="icon-btn danger" data-modal-action="remove-owner-row" aria-label="Удалить владельца">✕</button>';
+    container.appendChild(wrap);
+    const input = wrap.querySelector('input');
+    if (input) input.focus();
+    haptic('selection');
+  }
+
+  function removeOwnerRow(btn) {
+    const row = btn && btn.closest ? btn.closest('.owner-row') : null;
+    const rows = modalRoot.querySelectorAll('.owner-row');
+    const errEl = modalRoot.querySelector('#owners-error');
+    if (!row) return;
+    if (rows.length <= 1) {
+      if (errEl) errEl.textContent = 'Нужен хотя бы один владелец';
+      return;
+    }
+    row.remove();
+    if (errEl) errEl.textContent = '';
+    haptic('selection');
+  }
+
+  async function saveOwnersFromModal(btn) {
+    if (state.busy) return;
+    const errEl = modalRoot.querySelector('#owners-error');
+    const next = collectOwnerRows();
+    if (!next.length) {
+      if (errEl) errEl.textContent = 'Нужен хотя бы один владелец';
+      return;
+    }
+    if (
+      next.some(function (o) {
+        return !o.label || o.label.length > 40;
+      })
+    ) {
+      if (errEl) errEl.textContent = 'У каждого владельца должно быть имя (1–40 символов)';
+      return;
+    }
+    const existing = ownersList();
+    const nextKeys = {};
+    next.forEach(function (o) {
+      nextKeys[o.key] = true;
+    });
+    const removed = existing.filter(function (o) {
+      return !nextKeys[o.key];
+    });
+    const cards = state.data && Array.isArray(state.data.cards) ? state.data.cards : [];
+    const affected = removed
+      .map(function (o) {
+        return {
+          owner: o,
+          cards: cards.filter(function (c) {
+            return c.owner === o.key;
+          }).length,
+        };
+      })
+      .filter(function (x) {
+        return x.cards > 0;
+      });
+    if (affected.length) {
+      const totalCards = affected.reduce(function (s, x) {
+        return s + x.cards;
+      }, 0);
+      const names = affected
+        .map(function (x) {
+          return x.owner.label + ': ' + x.cards + ' карт';
+        })
+        .join(', ');
+      const options = next
+        .map(function (o) {
+          return '<option value="' + esc(o.key) + '">' + esc(o.label) + '</option>';
+        })
+        .join('');
+      const html =
+        '<div class="modal-header"><div class="modal-title">⚠️ Удаление владельца</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="error-box">У удаляемых владельцев есть карты (' +
+        esc(names) +
+        ' — всего ' +
+        totalCards +
+        '). Карты не будут удалены: они перейдут в выбранную категорию.</div>' +
+        '<div class="field"><label for="owner-reassign">Перенести карты в</label><select id="owner-reassign">' +
+        options +
+        '</select></div>' +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="owner-reassign-back">Назад</button>' +
+        '<button type="button" class="btn btn-primary" data-modal-action="confirm-owner-reassign">Перенести и сохранить</button></div>';
+      state.pendingOwnersSave = next;
+      openModal(html);
+      return;
+    }
+    await submitOwners(next, null, null, btn);
+  }
+
+  async function submitOwners(next, reassignTo, successExtra, btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const payload = { owners: next };
+      if (reassignTo) payload.reassignTo = reassignTo;
+      const res = await callEndpoint('saveOwners', payload);
+      state.pendingOwnersSave = null;
+      closeModal();
+      haptic('success');
+      toast(
+        '👥 Владельцы сохранены' +
+          (successExtra ||
+            (res && res.reassigned
+              ? ' · перенесено карт: ' + res.reassigned
+              : '')),
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      const msg = err && (err.message || err.description) ? err.message || err.description : String(err);
+      const errEl = modalRoot.querySelector('#owners-error') || modalRoot.querySelector('#owner-reassign-error');
+      if (errEl) errEl.textContent = msg;
+      else toast('⚠️ ' + msg, 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function confirmOwnerReassign(btn) {
+    const next = state.pendingOwnersSave;
+    if (!Array.isArray(next)) return;
+    const select = modalRoot.querySelector('#owner-reassign');
+    const target = select ? String(select.value || '') : '';
+    await submitOwners(next, target, '', btn);
+  }
+
+  /* ---------------- Синхронизация с Яндекс Диском ---------------- */
+
+  function hasSyncSupport() {
+    return Boolean(
+      HAS_LOCAL_BACKEND &&
+        window.CardMinderBackend &&
+        window.CardMinderBackend.sync &&
+        typeof window.CardMinderBackend.sync.now === 'function',
+    );
+  }
+
+  function yandexClientId() {
+    try {
+      return localStorage.getItem(YANDEX_CLIENT_ID_STORAGE) || YANDEX_OAUTH_CLIENT_ID_DEFAULT;
+    } catch (err) {
+      return YANDEX_OAUTH_CLIENT_ID_DEFAULT;
+    }
+  }
+
+  function saveYandexClientId(value) {
+    try {
+      const v = String(value || '').trim();
+      if (!v || v === YANDEX_OAUTH_CLIENT_ID_DEFAULT) {
+        localStorage.removeItem(YANDEX_CLIENT_ID_STORAGE);
+      } else {
+        localStorage.setItem(YANDEX_CLIENT_ID_STORAGE, v);
+      }
+    } catch (err) {
+      debugLog('saveYandexClientId', err);
+    }
+  }
+
+  function yandexRedirectUri() {
+    try {
+      const host = String(window.location.hostname || '');
+      if (host.endsWith('github.io')) {
+        let path = String(window.location.pathname || '/');
+        if (path.endsWith('/index.html')) path = path.slice(0, -10);
+        if (!path.endsWith('/')) path += '/';
+        return window.location.origin + path;
+      }
+    } catch (err) {
+      debugLog('yandexRedirectUri', err);
+    }
+    return YANDEX_OAUTH_REDIRECT_FALLBACK;
+  }
+
+  function startYandexOAuth() {
+    const clientId = yandexClientId();
+    if (!clientId) {
+      toast('⚠️ Укажите Client ID приложения Яндекс OAuth', 'error');
+      return;
+    }
+    const state = randomOAuthState();
+    try {
+      localStorage.setItem(
+        YANDEX_OAUTH_STATE_KEY,
+        JSON.stringify({ state: state, at: Date.now() }),
+      );
+    } catch (err) {
+      debugLog('startYandexOAuth', err);
+    }
+    const url =
+      'https://oauth.yandex.ru/authorize?response_type=token&client_id=' +
+      encodeURIComponent(clientId) +
+      '&redirect_uri=' +
+      encodeURIComponent(yandexRedirectUri()) +
+      '&state=' +
+      encodeURIComponent(state);
+    window.location.href = url;
+  }
+
+  async function refreshSyncState() {
+    if (!hasSyncSupport() || typeof window.CardMinderBackend.sync.status !== 'function') {
+      state.sync = null;
+      return null;
+    }
+    try {
+      state.sync = await window.CardMinderBackend.sync.status();
+    } catch (err) {
+      state.sync = null;
+    }
+    return state.sync;
+  }
+
+  async function processPendingOAuth() {
+    if (!pendingOAuthToken && !pendingOAuthError) return;
+    const token = pendingOAuthToken;
+    const errText = pendingOAuthError;
+    pendingOAuthToken = null;
+    pendingOAuthError = null;
+    if (errText) {
+      toast('⚠️ Яндекс OAuth: ' + errText, 'error');
+      return;
+    }
+    if (!token || !hasSyncSupport()) return;
+    try {
+      await window.CardMinderBackend.sync.setToken({ token: token, validate: true });
+      haptic('success');
+      toast('☁️ Яндекс Диск подключён');
+    } catch (err) {
+      toast(
+        '⚠️ Не удалось сохранить токен Яндекса: ' +
+          (err && err.message ? err.message : String(err)),
+        'error',
+      );
+    }
+  }
+
+  function openYandexTokenModal() {
+    const hasToken = Boolean(state.sync && state.sync.hasToken);
+    const html =
+      '<div class="modal-header"><div class="modal-title">☁️ Яндекс Диск</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Токен хранится только на этом устройстве в зашифрованном виде и не попадает в репозиторий. Синхронизация идёт с вашим файлом <b>app:/vault.enc</b>.</div>' +
+      '<div class="field"><label for="yandex-client-id">Client ID приложения Яндекс OAuth</label><input id="yandex-client-id" type="text" autocomplete="off" spellcheck="false" value="' +
+      esc(yandexClientId()) +
+      '"><div class="field-hint">По умолчанию встроен Client ID CardMinder; можно указать свой.</div></div>' +
+      '<div class="field"><label for="yandex-token">OAuth-токен Яндекс Диска</label><textarea id="yandex-token" rows="3" autocomplete="off" spellcheck="false" placeholder="Вставьте токен, полученный для вашего приложения"></textarea></div>' +
+      '<div class="setup-error" id="yandex-error"></div>' +
+      '<div class="modal-actions">' +
+      (hasToken
+        ? '<button type="button" class="btn btn-danger" data-modal-action="yandex-token-clear">Отключить</button>'
+        : '') +
+      '<button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="yandex-token-save">💾 Сохранить токен</button>' +
+      '</div>';
+    openModal(html);
+  }
+
+  async function saveYandexTokenFromModal(btn) {
+    const clientEl = modalRoot.querySelector('#yandex-client-id');
+    const tokenEl = modalRoot.querySelector('#yandex-token');
+    const errEl = modalRoot.querySelector('#yandex-error');
+    saveYandexClientId(clientEl ? clientEl.value : '');
+    const token = tokenEl ? String(tokenEl.value || '').trim() : '';
+    if (errEl) errEl.textContent = '';
+    if (!token) {
+      if (errEl) errEl.textContent = 'Вставьте OAuth-токен Яндекс Диска';
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.sync.setToken({ token: token, validate: true });
+      closeModal();
+      haptic('success');
+      toast('☁️ Яндекс Диск подключён');
+      await refreshSyncState();
+      render();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err && (err.message || err.description) ? err.message || err.description : 'Не удалось проверить токен';
+      }
+      if (btn) btn.disabled = false;
+      haptic('error');
+    }
+  }
+
+  async function clearYandexToken(btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.sync.clearToken();
+      closeModal();
+      haptic('selection');
+      toast('☁️ Яндекс Диск отключён');
+      await refreshSyncState();
+      render();
+    } catch (err) {
+      const errEl = modalRoot.querySelector('#yandex-error');
+      if (errEl) errEl.textContent = err && err.message ? err.message : 'Не удалось отключить';
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function formatBackupSize(size) {
+    const n = Number(size);
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' КБ';
+    return (n / (1024 * 1024)).toFixed(1) + ' МБ';
+  }
+
+  async function handleEncryptedImport(filename, content, passphrase) {
+    if (
+      !vaultSupport() ||
+      typeof window.CardMinderBackend.vault.importEncrypted !== 'function'
+    ) {
+      toast('⚠️ Импорт зашифрованного сейфа недоступен', 'error');
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const input = { content: content };
+      if (passphrase) input.passphrase = passphrase;
+      const res = await window.CardMinderBackend.vault.importEncrypted(input);
+      if (res && res.key_changed) {
+        await refreshDeviceUnlockState();
+        if (hadDevice) await ensureDeviceUnlockEnabled();
+      }
+      await syncLocalNotifications();
+      haptic('success');
+      toast('🔐 Сейф восстановлен из файла: ' + filename);
+      await refresh();
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = {
+          __importEncrypted: content,
+          __importName: filename,
+        };
+        openSyncPassphraseModal();
+        return;
+      }
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      await refreshSyncState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function openYandexBackupsModal() {
+    if (!hasSyncSupport() || state.busy) return;
+    state.busy = true;
+    try {
+      const items = await window.CardMinderBackend.sync.listBackups({});
+      const rows = Array.isArray(items) && items.length
+        ? items
+            .map(function (it) {
+              const name = it.name || String(it.path || '').split('/').pop();
+              const when = it.created ? formatDateTimeMsk(it.created) + ' МСК' : '';
+              const size = formatBackupSize(it.size);
+              const path = it.path || 'app:/backups/' + name;
+              return (
+                '<button type="button" class="btn btn-ghost" style="justify-content:flex-start;text-align:left" data-modal-action="sync-restore-backup" data-path="' +
+                esc(path) +
+                '">📦 <b>' +
+                esc(name) +
+                '</b>' +
+                (when ? ' · ' + esc(when) : '') +
+                (size ? ' · ' + esc(size) : '') +
+                '</button>'
+              );
+            })
+            .join('')
+        : '<div class="field-hint">На Яндекс Диске пока нет резервных копий в app:/backups/.</div>';
+      const html =
+        '<div class="modal-header"><div class="modal-title">🗂 Восстановить из бэкапа</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="error-box">Восстановление заменит локальные данные версией из выбранного бэкапа. Текущий облачный <b>app:/vault.enc</b> не изменится до следующей синхронизации (перед загрузкой будет создана ещё одна копия).</div>' +
+        '<div class="field-hint">Если бэкап создан с другой парольной фразой, приложение запросит её.</div>' +
+        rows +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+      openModal(html);
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось получить список бэкапов'), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function runYandexRestore(path, passphrase) {
+    if (!hasSyncSupport() || state.busy) return;
+    state.busy = true;
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const input = { path: path };
+      if (passphrase) input.passphrase = passphrase;
+      const res = await window.CardMinderBackend.sync.restoreBackup(input);
+      if (res && res.key_changed) {
+        await refreshDeviceUnlockState();
+        if (hadDevice) await ensureDeviceUnlockEnabled();
+      }
+      await syncLocalNotifications();
+      haptic('success');
+      toast('🗂 Сейф восстановлен из бэкапа — нажмите «Синхронизировать», чтобы обновить облако');
+      await refresh();
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = { __restorePath: path };
+        openSyncPassphraseModal();
+        return;
+      }
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      await refreshSyncState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function logoutYandexFromUi(btn) {
+    if (state.busy) return;
+    if (
+      !window.confirm(
+        'Выйти из аккаунта Яндекс Диска? Токен и данные синхронизации будут удалены с этого устройства, синхронизация остановится. Локальный сейф и файл в облаке останутся.',
+      )
+    ) {
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.sync.clearToken();
+      state.sync = null;
+      haptic('success');
+      toast('🚪 Вы вышли из аккаунта Яндекса');
+      await refreshSyncState();
+      if (!state.vaultGate) render();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось выйти из аккаунта'), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function isVaultUnlockedLocal() {
+    return Boolean(
+      vaultSupport() &&
+        !state.vaultGate &&
+        state.data &&
+        window.CardMinderBackend &&
+        window.CardMinderBackend.vault &&
+        typeof window.CardMinderBackend.vault.isUnlocked === 'function' &&
+        window.CardMinderBackend.vault.isUnlocked(),
+    );
+  }
+
+  async function autoLockNow(reason) {
+    if (!vaultSupport() || state.vaultGate) return;
+    try {
+      await window.CardMinderBackend.vault.lock();
+    } catch (err) {
+      debugLog('autoLockNow', err);
+    }
+    closeModal();
+    state.data = null;
+    state.deviceUnlock = null;
+    state.sync = null;
+    state.loading = false;
+    state.error = null;
+    state.busy = false;
+    state.lastActivity = Date.now();
+    await openVaultGate();
+    toast(
+      reason === 'idle'
+        ? '🔒 Сейф заблокирован по неактивности'
+        : '🔒 Сейф заблокирован (приложение было в фоне)',
+    );
+  }
+
+  function setupAutoLock() {
+    if (state.autoLockBound) return;
+    state.autoLockBound = true;
+    state.lastActivity = Date.now();
+    const touch = function () {
+      state.lastActivity = Date.now();
+    };
+    ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
+      document.addEventListener(ev, touch, { passive: true });
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        state.hiddenAt = Date.now();
+        return;
+      }
+      const away = state.hiddenAt ? Date.now() - state.hiddenAt : 0;
+      state.hiddenAt = null;
+      state.lastActivity = Date.now();
+      if (!isVaultUnlockedLocal()) return;
+      if (away >= AUTO_LOCK_BG_MS) {
+        autoLockNow('background');
+      } else {
+        maybeAutoSync();
+      }
+    });
+    setInterval(function () {
+      if (!isVaultUnlockedLocal()) return;
+      if (state.lastActivity && Date.now() - state.lastActivity >= AUTO_LOCK_IDLE_MS) {
+        autoLockNow('idle');
+      }
+    }, 30000);
+  }
+
+  async function maybeAutoSync() {
+    if (!hasSyncSupport() || state.busy || state.vaultGate) return;
+    if (!isVaultUnlockedLocal()) return;
+    if (modalRoot && modalRoot.innerHTML.trim()) return;
+    const info = state.sync || (await refreshSyncState());
+    if (!info || !info.hasToken) return;
+    const now = Date.now();
+    if (state.lastAutoSyncAt && now - state.lastAutoSyncAt < 60000) return;
+    state.lastAutoSyncAt = now;
+    await runYandexSync({}, { auto: true });
+  }
+
+  function openSyncConflictModal(res) {
+    const remote = (res && res.remote) || {};
+    const local = (res && res.local) || {};
+    const fmtOpt = function (v) {
+      return v ? formatDateTimeMsk(v) + ' МСК' : '—';
+    };
+    const localCards = local.cards != null ? local.cards : '?';
+    const remoteCards = remote.cards != null ? remote.cards : '?';
+    const localDate = fmtOpt(local.updated_at || local.last_synced_at);
+    const remoteDate = fmtOpt(remote.updated_at || remote.modified);
+    const remoteSize = remote.size != null ? formatBackupSize(remote.size) : '—';
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚠️ Конфликт синхронизации</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">Данные изменились и на этом устройстве, и в облаке. Выберите, какую версию оставить. Перед перезаписью облака автоматически создаётся резервная копия в <b>app:/backups/</b>.</div>' +
+      '<div class="modal-info">' +
+      '<div><b>Локальная версия:</b> карт ' +
+      esc(String(localCards)) +
+      ' · изменена ' +
+      esc(localDate) +
+      (local.last_synced_at ? ' · последняя синхронизация ' + esc(fmtOpt(local.last_synced_at)) : '') +
+      '</div>' +
+      '<div><b>Облачная версия:</b> карт ' +
+      esc(String(remoteCards)) +
+      ' · изменена ' +
+      esc(remoteDate) +
+      ' · размер ' +
+      esc(remoteSize) +
+      (remote.md5 ? ' · md5 ' + esc(String(remote.md5).slice(0, 8)) : '') +
+      '</div></div>' +
+      '<div class="modal-actions" style="flex-direction:column;align-items:stretch">' +
+      '<button type="button" class="btn btn-primary" data-modal-action="sync-conflict-download">⬇️ Скачать из облака (заменить локальные)</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="sync-conflict-upload">⬆️ Загрузить мои данные (с бэкапом облака)</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '</div>';
+    openModal(html);
+  }
+
+  function openSyncPassphraseModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔑 Парольная фраза облачного сейфа</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Облачный сейф создан на другом устройстве с другой солью. Введите парольную фразу этого сейфа, чтобы расшифровать его и принять данные.</div>' +
+      '<div class="field"><label for="sync-passphrase">Парольная фраза</label><input id="sync-passphrase" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="setup-error" id="sync-passphrase-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="sync-passphrase-submit">🔓 Расшифровать и синхронизировать</button></div>';
+    openModal(html);
+  }
+
+  async function submitSyncPassphrase(btn) {
+    const passEl = modalRoot.querySelector('#sync-passphrase');
+    const errEl = modalRoot.querySelector('#sync-passphrase-error');
+    const pass = passEl ? String(passEl.value || '') : '';
+    if (!pass) {
+      if (errEl) errEl.textContent = 'Введите парольную фразу';
+      return;
+    }
+    const baseInput = state.pendingSyncInput || {};
+    if (baseInput.__restorePath) {
+      const restorePath = baseInput.__restorePath;
+      state.pendingSyncInput = null;
+      closeModal();
+      await runYandexRestore(restorePath, pass);
+      return;
+    }
+    if (baseInput.__importEncrypted) {
+      const content = baseInput.__importEncrypted;
+      const name = baseInput.__importName || 'backup.enc';
+      state.pendingSyncInput = null;
+      closeModal();
+      await handleEncryptedImport(name, content, pass);
+      return;
+    }
+    const input = Object.assign({}, baseInput, { passphrase: pass });
+    state.pendingSyncInput = null;
+    closeModal();
+    await runYandexSync(input);
+  }
+
+  async function runYandexSync(input, opts) {
+    if (!hasSyncSupport()) return;
+    if (state.busy) return;
+    state.busy = true;
+    state.syncBusy = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const res = await window.CardMinderBackend.sync.now(input || {});
+      if (res && res.status === 'conflict') {
+        openSyncConflictModal(res);
+        return;
+      }
+      haptic('success');
+      await syncLocalNotifications();
+      if (res && (res.status === 'downloaded' || res.status === 'conflict_resolved_download')) {
+        if (res.key_changed) {
+          await refreshDeviceUnlockState();
+          if (hadDevice) await ensureDeviceUnlockEnabled();
+        }
+        toast('☁️ Сейф обновлён из облака');
+        await refresh();
+      } else if (res && (res.status === 'uploaded' || res.status === 'conflict_resolved_upload')) {
+        toast(
+          res.backup
+            ? '☁️ Загружено в Яндекс Диск · бэкап облака создан'
+            : '☁️ Загружено в Яндекс Диск',
+        );
+      } else {
+        toast('☁️ Синхронизировано: изменений нет');
+      }
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = input || {};
+        openSyncPassphraseModal();
+        return;
+      }
+      if (err && err.code === 'AUTH') {
+        haptic('error');
+        toast('⚠️ Токен Яндекс Диска недействителен — переподключите аккаунт', 'error');
+        if (!modalRoot || !modalRoot.innerHTML.trim()) openYandexTokenModal();
+        return;
+      }
+      if (
+        opts &&
+        opts.auto &&
+        err &&
+        (err.code === 'NETWORK' || err.code === 'SERVER' || err.code === 'RATE_LIMIT')
+      ) {
+        console.warn('auto sync failed', err);
+        return;
+      }
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      state.syncBusy = false;
+      await refreshSyncState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  function syncBadgeInfo(info, busy) {
+    if (busy) {
+      return { state: 'busy', label: '⏳ Синхронизация…', detail: 'идёт обмен с Яндекс Диском' };
+    }
+    if (!info || !info.hasToken) {
+      return { state: 'idle', label: '☁️ Не подключено', detail: 'войдите через Яндекс или введите токен' };
+    }
+    const meta = info.meta || {};
+    const when = meta.last_synced_at
+      ? formatDateTimeMsk(meta.last_synced_at) + ' МСК'
+      : '';
+    if (!info.synced_once && !meta.last_synced_at) {
+      return { state: 'pending', label: '○ Ожидает первой синхронизации', detail: 'нажмите «Синхронизировать»' };
+    }
+    if (info.local_changed) {
+      return {
+        state: 'dirty',
+        label: '● Есть локальные изменения',
+        detail: 'не отправлены в облако' + (when ? ' · последняя синхронизация ' + when : ''),
+      };
+    }
+    return {
+      state: 'ok',
+      label: '✓ Синхронизировано',
+      detail: when ? 'последняя синхронизация ' + when : 'изменений нет',
+    };
+  }
+
+  function renderYandexSyncHtml() {
+    if (!hasSyncSupport()) return '';
+    const info = state.sync || {};
+    const meta = info.meta || {};
+    const hasToken = Boolean(info.hasToken);
+    const lastSync = meta.last_synced_at
+      ? formatDateTimeMsk(meta.last_synced_at) + ' МСК'
+      : 'ещё не синхронизировалось';
+    const badge = syncBadgeInfo(info, state.syncBusy);
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">☁️ Яндекс Диск</div>' +
+      '<div class="field-hint">Синхронизация напрямую с вашим Яндекс Диском: <b>app:/vault.enc</b>, резервные копии — <b>app:/backups/</b>. Токен хранится только на устройстве в зашифрованном виде.</div>' +
+      '<div class="sync-status sync-' +
+      esc(badge.state) +
+      '" role="status" aria-live="polite"><span class="sync-dot" aria-hidden="true"></span><span><b>' +
+      esc(badge.label) +
+      '</b>' +
+      (badge.detail ? ' <span class="sync-detail">· ' + esc(badge.detail) + '</span>' : '') +
+      '</span></div>' +
+      (hasToken
+        ? '<div class="field-hint">Статус: <b>подключено</b><br>Последняя синхронизация: ' +
+          esc(lastSync) +
+          '</div>' +
+          '<button type="button" class="btn btn-primary" data-action="yandex-sync-now"' +
+          (state.syncBusy ? ' disabled' : '') +
+          '>' +
+          (state.syncBusy ? '⏳ Синхронизация…' : '🔄 Синхронизировать') +
+          '</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="yandex-backups"' +
+          (state.syncBusy ? ' disabled' : '') +
+          '>🗂 Восстановить из бэкапа</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">⚙️ Токен / настройки</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="yandex-logout">🚪 Выйти из аккаунта Яндекса</button>'
+        : '<div class="field-hint">Статус: <b>не подключено</b></div>' +
+          '<button type="button" class="btn btn-primary" data-action="yandex-oauth">🔐 Войти через Яндекс</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="yandex-token-modal">✏️ Ввести токен вручную</button>') +
+      '</div>'
+    );
+  }
+
+  function activateMode() {
+    state.setup = false;
+    state.loading = true;
+    state.error = null;
+    state.data = null;
+    state.offline = false;
+    state.cachedAt = null;
+    state.deepLinkHandled = false;
+    state.pendingImport = null;
+    setAppModeUi();
+    closeModal();
+    if (vaultSupport()) {
+      openVaultGate();
+    } else {
+      refresh();
+    }
+  }
+
+  function chooseLocalMode() {
+    if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
+      try {
+        ANDROID_BRIDGE.saveConfig('local', '', '');
+      } catch (err) {
+        debugLog('chooseLocalMode', err);
+      }
+    }
+    APP_MODE = 'local';
+    activateMode();
+  }
+
+  function connectServerTo(urlInput, tokenInput, errorEl, btn) {
+    const url = String(urlInput || '').trim().replace(/\/+$/, '');
+    const token = String(tokenInput || '').trim();
+    if (errorEl) errorEl.textContent = '';
+    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+      if (errorEl) errorEl.textContent = 'Адрес должен начинаться с http:// или https://';
+      return Promise.resolve(false);
+    }
+    if (!token) {
+      if (errorEl) errorEl.textContent = 'Введите токен сервера';
+      return Promise.resolve(false);
+    }
+    if (btn) btn.disabled = true;
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
+    return fetch(url + '/api/health', { method: 'GET' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('Сервер недоступен (HTTP ' + res.status + ')');
+        return res.json();
+      })
+      .then(function (health) {
+        if (!health || health.app !== 'cardminder') throw new Error('Это не сервер CardMinder');
+        return fetch(url + '/api/getState', { method: 'POST', headers: headers, body: '{}' });
+      })
+      .then(function (res) {
+        if (res.status === 401 || res.status === 403) throw new Error('Неверный токен сервера');
+        if (!res.ok) throw new Error('Ошибка сервера (HTTP ' + res.status + ')');
+        return res.json();
+      })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.cards)) throw new Error('Сервер вернул неожиданный ответ');
+        if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
+          try {
+            ANDROID_BRIDGE.saveConfig('server', url, token);
+          } catch (err) {
+            debugLog('connectServerTo', err);
+          }
+        }
+        APP_MODE = 'server';
+        APP_SERVER = { baseUrl: url, token: token };
+        return true;
+      })
+      .catch(function (err) {
+        const msg = err && err.message ? err.message : String(err);
+        const friendly = /Failed to fetch|NetworkError|Load failed/i.test(msg)
+          ? 'Не удалось подключиться к серверу — проверьте адрес и сеть'
+          : msg;
+        if (errorEl) errorEl.textContent = friendly;
+        return false;
+      })
+      .then(function (ok) {
+        if (btn) btn.disabled = false;
+        return ok;
+      });
+  }
+
+  function openModeSettingsModal() {
+    const isLocal = APP_MODE === 'local';
+    const currentUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚙️ Режим и сервер</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Сейчас: <b>' +
+      (isLocal ? '📱 Локально на этом телефоне' : '🌐 Сервер ' + esc(currentUrl)) +
+      '</b></div><div class="field-hint">Данные локального и серверного режимов хранятся отдельно и не синхронизируются автоматически. Для переноса используйте JSON-бэкап.</div></div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">📱 Локально</div>' +
+      '<div class="field-hint">Данные только на этом устройстве; интернет не нужен.</div>' +
+      '<button type="button" class="btn ' +
+      (isLocal ? 'btn-primary' : 'btn-ghost') +
+      '" data-modal-action="mode-local">' +
+      (isLocal ? 'Текущий локальный режим' : 'Перейти в локальный режим') +
+      '</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">🌐 Свой сервер</div>' +
+      '<div class="field"><label for="mode-url">Адрес сервера</label><input id="mode-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
+      esc(currentUrl) +
+      '"></div>' +
+      '<div class="field"><label for="mode-token">Токен</label><input id="mode-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
+      '<div class="setup-error" id="mode-error"></div>' +
+      '<button type="button" class="btn ' +
+      (!isLocal ? 'btn-primary' : 'btn-ghost') +
+      '" data-modal-action="mode-server-connect">Проверить и подключить сервер</button>' +
+      '</div>';
+    openModal(html);
+  }
+
+  function maybeOpenDeepLink() {
+    if (state.deepLinkHandled || !state.data) return;
+    state.deepLinkHandled = true;
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      let cardId = Number(params.get('card'));
+      let mode = params.get('pay') === 'partial' ? 'partial' : 'full';
+      if (!Number.isFinite(cardId) || cardId <= 0) {
+        const start = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+        const m = /^pay_(\d+)(_partial)?$/.exec(String(start || ''));
+        if (m) {
+          cardId = Number(m[1]);
+          if (m[2]) mode = 'partial';
+        }
+      }
+      if (Number.isFinite(cardId) && cardId > 0 && getCard(cardId)) {
+        openPayModal(cardId, { mode: mode });
+      }
+    } catch (err) {
+      console.warn('deep link warning', err);
+    }
+  }
+
+  function switchTab(tab) {
+    if (state.tab === tab) return;
+    state.tab = tab;
+    haptic('selection');
+    closeModal();
+    render();
+    if (viewEl) viewEl.scrollTop = 0;
+  }
+
+  /* ---------------- Рендер ---------------- */
+
+  function render() {
+    if (!viewEl || state.setup) return;
+    Array.prototype.forEach.call(tabbarEl.querySelectorAll('[data-tab]'), function (btn) {
+      btn.classList.toggle('active', btn.dataset.tab === state.tab);
+    });
+    updateBackButton();
+
+    if (state.loading && !state.data) {
+      viewEl.innerHTML =
+        '<div class="loader"><div class="spinner"></div><div>Загрузка…</div></div>';
+      return;
+    }
+    if (state.error && !state.data) {
+      viewEl.innerHTML =
+        '<div class="error-box">Не удалось загрузить данные: ' +
+        esc(state.error) +
+        '<br><br><button type="button" class="btn btn-primary" data-action="refresh">Повторить</button></div>';
+      return;
+    }
+    if (!state.data) return;
+
+    let html;
+    if (state.tab === 'payments') html = renderPaymentsHtml();
+    else if (state.tab === 'debt') html = renderDebtHtml();
+    else if (state.tab === 'timeline') html = renderTimelineHtml();
+    else html = renderBackupHtml();
+
+    if (state.offline) {
+      const when = state.cachedAt
+        ? ' от ' + formatDateTimeMsk(new Date(state.cachedAt).toISOString())
+        : '';
+      html =
+        '<div class="offline-banner">📴 Офлайн-режим: показаны последние сохранённые данные' +
+        esc(when) +
+        '. Изменения не сохранятся, пока нет связи.</div>' +
+        html;
+    }
+    viewEl.innerHTML = html;
+
+    if (state.tab === 'debt') updateSavingsPreview();
+  }
+
+  function sumForFilter(filter) {
+    const cards = state.data.cards || [];
+    return cards.reduce(function (sum, c) {
+      if (filter !== 'all' && c.owner !== filter) return sum;
+      const debt = Number(c.debt) || 0;
+      return sum + (debt > 0 ? debt : 0);
+    }, 0);
+  }
+
+  function renderPaymentsHtml() {
+    const d = state.data;
+    const cards = d.cards || [];
+    const query = state.searchQuery.trim().toLowerCase();
+    let filtered =
+      state.ownerFilter === 'all'
+        ? cards.slice()
+        : cards.filter(function (c) {
+            return c.owner === state.ownerFilter;
+          });
+    if (state.urgentOnly) {
+      filtered = filtered.filter(function (c) {
+        return c.active && c.days_left != null && c.days_left <= 2;
+      });
+    }
+    if (query) {
+      filtered = filtered.filter(function (c) {
+        const hay = [c.name, c.type_label, c.owner_label, c.note || '', c.type]
+          .join(' ')
+          .toLowerCase();
+        return hay.indexOf(query) >= 0;
+      });
+    }
+    const filterSum = round2(
+      filtered.reduce(function (sum, c) {
+        const debt = Number(c.debt) || 0;
+        return sum + (debt > 0 ? debt : 0);
+      }, 0),
+    );
+    const activeCount = filtered.filter(function (c) {
+      return c.active;
+    }).length;
+
+    const chips = [{ key: 'all', label: 'Все' }]
+      .concat(ownersList())
+      .map(function (o) {
+        const sum = sumForFilter(o.key);
+        const active = state.ownerFilter === o.key ? ' active' : '';
+        return (
+          '<button type="button" class="owner-chip' +
+          active +
+          '" data-action="set-owner" data-owner="' +
+          o.key +
+          '" aria-pressed="' +
+          (state.ownerFilter === o.key ? 'true' : 'false') +
+          '"><span>' +
+          esc(o.label) +
+          '</span><span class="chip-sum">' +
+          fmtMoney(sum) +
+          '</span></button>'
+        );
+      })
+      .join('');
+
+    const activeCards = filtered.filter(function (c) {
+      return c.active;
+    });
+    const inactiveCards = filtered.filter(function (c) {
+      return !c.active;
+    });
+    let cardsHtml = '';
+    if (!filtered.length) {
+      cardsHtml =
+        '<div class="section-card"><div class="section-subtitle" style="margin:0">Карт пока нет. Нажмите «+ Добавить карту» — можно выбрать шаблон (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или создать пустую карту.</div></div>';
+    } else {
+      if (activeCards.length) {
+        cardsHtml += activeCards.map(renderCardHtml).join('');
+      } else {
+        cardsHtml +=
+          '<div class="section-card"><div class="section-subtitle" style="margin:0">Активных карт по фильтру нет.</div></div>';
+      }
+      if (inactiveCards.length) {
+        cardsHtml +=
+          '<details class="inactive-section"><summary>Неактивные / без долга (' +
+          inactiveCards.length +
+          ')</summary><div class="inactive-list">' +
+          inactiveCards.map(renderCardHtml).join('') +
+          '</div></details>';
+      }
+    }
+
+    return (
+      '<div class="payments-tools">' +
+      '<input id="card-search" class="search-input" type="search" autocomplete="off" aria-label="Поиск карты, банка, владельца" placeholder="Поиск карты, банка, владельца…" value="' +
+      esc(state.searchQuery) +
+      '">' +
+      '<button type="button" class="urgent-toggle' +
+      (state.urgentOnly ? ' active' : '') +
+      '" data-action="toggle-urgent" aria-pressed="' +
+      (state.urgentOnly ? 'true' : 'false') +
+      '">🔥 ≤2 дн.</button>' +
+      '</div>' +
+      '<div class="owner-filter">' +
+      chips +
+      '</div>' +
+      '<div class="filter-summary"><span>Сумма по фильтру · ' +
+      activeCount +
+      ' активн.</span><b>' +
+      fmtMoney(filterSum) +
+      '</b></div>' +
+      '<div class="cards-grid">' +
+      cardsHtml +
+      '<button type="button" class="btn btn-add" data-action="add-card">+ Добавить карту</button>' +
+      '</div>'
+    );
+  }
+
+  function renderItemsDetails(card) {
+    if (!Array.isArray(card.next_items) || !card.next_items.length) return '';
+    const label = card.type === 'tranche_grace' ? 'Транши' : 'График списаний';
+    const rows = card.next_items
+      .map(function (item) {
+        return (
+          '<li><span>' +
+          formatDateRu(item.date) +
+          '</span><b>' +
+          fmtMoney(item.amount) +
+          '</b></li>'
+        );
+      })
+      .join('');
+    return (
+      '<details><summary>' +
+      label +
+      ' · ' +
+      card.next_items.length +
+      '</summary><ul class="items-list">' +
+      rows +
+      '</ul></details>'
+    );
+  }
+
+  function renderCardHtml(c) {
+    const dueText = c.due_date_effective
+      ? formatDateRu(c.due_date_effective)
+      : 'Нет даты';
+    const actualLine = c.actual_due_date
+      ? '<div class="actual-due">Факт. срок банка: ' +
+        esc(c.actual_due_date_label || formatDateRu(c.actual_due_date)) +
+        '</div>'
+      : '';
+    const debtSub =
+      c.amount_due !== c.debt
+        ? '<small>остаток ' + fmtMoney(c.debt) + '</small>'
+        : '';
+    const noteLine = c.note
+      ? '<div class="card-note">' + esc(c.note) + '</div>'
+      : '';
+    const scheduleDiffLine =
+      c.type === 'installment_schedule' &&
+      c.schedule_total != null &&
+      Math.abs(Number(c.off_schedule) || 0) >= 0.01
+        ? '<div class="card-note">По графику: ' +
+          fmtMoney(c.schedule_total) +
+          ' · вне графика' +
+          (c.off_schedule_explained && c.off_schedule_note
+            ? ' (' + esc(c.off_schedule_note) + ')'
+            : '') +
+          ': ' +
+          fmtMoney(c.off_schedule) +
+          '</div>'
+        : '';
+    const splitActions =
+      c.type === 'installment_schedule' &&
+      Math.abs(Number(c.off_schedule) || 0) >= 0.01
+        ? '<div class="card-inline-actions">' +
+          '<button type="button" class="inline-edit" data-action="split-distribute" data-id="' +
+          c.id +
+          '">🔀 Распределить по графику</button>' +
+          (c.off_schedule_explained
+            ? ''
+            : '<button type="button" class="inline-edit" data-action="split-separate" data-id="' +
+              c.id +
+              '">💼 Вне графика</button>') +
+          '</div>'
+        : '';
+    const fixedSplitLine =
+      c.type === 'fixed_cycle' && c.statement_amount != null
+        ? '<div class="card-note">Выписка: ' +
+          fmtMoney(c.statement_amount) +
+          ' · текущий долг вне выписки: ' +
+          fmtMoney(c.current_amount || 0) +
+          '</div>'
+        : '';
+    const minPayLine =
+      c.type === 'tranche_grace' && c.min_payment_amount != null
+        ? '<div class="card-note">Мин. платёж ~ ' +
+          fmtMoney(c.min_payment_amount) +
+          ' (' +
+          esc(c.min_payment_percent) +
+          '% от долга)</div>'
+        : '';
+    const limitLine =
+      Number(c.credit_limit) > 0
+        ? '<div class="card-note">Лимит: ' +
+          fmtMoney(c.credit_limit) +
+          (c.credit_utilization != null
+            ? ' · использовано ' + esc(c.credit_utilization) + '%'
+            : '') +
+          '</div>'
+        : '';
+    const isKub = c.type === 'kubyshka';
+    let kubHint = '';
+    if (isKub && !c.active) {
+      kubHint =
+        '<div class="card-note">Нажмите «Взять на ' +
+        (Number(c.default_days) || 6) +
+        ' дн.» или «Изменить / Взять» и выберите дату возврата.</div>';
+    }
+
+    const buttons = [];
+    if (c.active) {
+      buttons.push(
+        '<button type="button" class="btn btn-success" data-action="pay" data-id="' +
+          c.id +
+          '">✅ Погашено</button>',
+      );
+    } else if (isKub) {
+      buttons.push(
+        '<button type="button" class="btn btn-primary" data-action="kubyshka-quick" data-id="' +
+          c.id +
+          '">⚡ Взять на ' +
+          (Number(c.default_days) || 6) +
+          ' дн.</button>',
+      );
+    }
+    buttons.push(
+      '<button type="button" class="btn btn-ghost" data-action="edit-card" data-id="' +
+        c.id +
+        '">✏️ Изменить / Взять</button>',
+    );
+
+    let typeLine = esc(c.type_label);
+    if (c.type === 'floating_grace') {
+      typeLine +=
+        ' · <span class="grace-pill">' +
+        (Number(c.grace_days) || 0) +
+        ' дн.</span>' +
+        '<button type="button" class="inline-edit" data-action="edit-grace" data-id="' +
+        c.id +
+        '">✎ изменить</button>';
+    }
+
+    return (
+      '<article class="card urgency-' +
+      esc(c.urgency) +
+      '">' +
+      '<div class="card-top">' +
+      '<div>' +
+      '<div class="card-name">' +
+      h`${c.name}<span class="card-owner">${c.owner_label}</span>` +
+      '</div>' +
+      '<div class="card-type">' +
+      typeLine +
+      '</div>' +
+      '</div>' +
+      '<div class="card-amount">' +
+      fmtMoney(c.amount_due) +
+      debtSub +
+      '</div>' +
+      '</div>' +
+      '<div class="card-meta">' +
+      '<div class="card-meta-row"><span>📅 <span class="due-date">' +
+      esc(dueText) +
+      '</span></span><span class="status-badge status-' +
+      esc(c.urgency) +
+      '">' +
+      esc(c.status_text) +
+      '</span></div>' +
+      actualLine +
+      '</div>' +
+      noteLine +
+      limitLine +
+      fixedSplitLine +
+      minPayLine +
+      scheduleDiffLine +
+      splitActions +
+      '<div class="card-inline-actions">' +
+      '<button type="button" class="inline-edit" data-action="add-spend" data-id="' +
+      c.id +
+      '">➕ Трата / увеличить долг</button>' +
+      '<button type="button" class="inline-edit" data-action="quick-edit" data-id="' +
+      c.id +
+      '">⚡ Долг / дата</button>' +
+      '</div>' +
+      kubHint +
+      renderItemsDetails(c) +
+      '<div class="card-actions' +
+      (buttons.length === 1 ? ' single' : '') +
+      '">' +
+      buttons.join('') +
+      '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderDebtHtml() {
+    const d = state.data;
+    const totals = d.totals;
+    const s = d.savings;
+    const breakdown = ownersList()
+      .map(function (owner) {
+        const key = owner.key;
+        return (
+          '<div class="breakdown-item"><span class="breakdown-owner">' +
+          esc(owner.label) +
+          '</span><span class="breakdown-sum">' +
+          fmtMoney(totals.by_owner[key] || 0) +
+          '</span><span class="breakdown-count">' +
+          (totals.active_counts[key] || 0) +
+          ' карт</span></div>'
+        );
+      })
+      .join('');
+
+    const history = Array.isArray(d.history) ? d.history : [];
+    const historyHtml = history.length
+      ? '<div class="history-list">' +
+        history
+          .slice(0, 12)
+          .map(function (h) {
+            const modeLabel =
+              h.mode === 'partial' ? 'частично' : 'полностью';
+            const undoBtn = h.before
+              ? '<button type="button" class="h-undo" data-action="undo-payment" data-history-id="' +
+                esc(h.id) +
+                '">↩ Отменить</button>'
+              : '';
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(h.card_name) +
+              '</div><div class="h-meta">' +
+              esc(formatDateTimeMsk(h.created_at || '')) +
+              ' · ' +
+              modeLabel +
+              '</div></div><div class="h-right"><div class="h-amount">' +
+              fmtMoney(h.amount) +
+              '</div>' +
+              undoBtn +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<div class="field-hint">Платежей пока нет — история появится после первого погашения.</div>';
+
+    const calendar = Array.isArray(d.payment_calendar) ? d.payment_calendar : [];
+    const calendarHtml = calendar.length
+      ? '<div class="calendar-grid">' +
+        calendar
+          .map(function (m) {
+            const itemsHtml = m.items.length
+              ? m.items
+                  .slice(0, 8)
+                  .map(function (it) {
+                    return (
+                      '<div class="calendar-item"><span>' +
+                      formatDateRu(it.date) +
+                      ' · ' +
+                      esc(it.card_name) +
+                      '</span><b>' +
+                      fmtMoney(it.amount) +
+                      '</b></div>'
+                    );
+                  })
+                  .join('') +
+                (m.items.length > 8
+                  ? '<div class="field-hint">и ещё ' + (m.items.length - 8) + '…</div>'
+                  : '')
+              : '<div class="field-hint">Платежей нет</div>';
+            return (
+              '<div class="calendar-month"><div class="calendar-head"><span class="calendar-title">' +
+              esc(formatMonthRu(m.month)) +
+              '</span><b>' +
+              fmtMoney(m.total) +
+              '</b></div>' +
+              itemsHtml +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '';
+
+    const savingsHistory = Array.isArray(d.savings_history) ? d.savings_history : [];
+    const savingsHistoryHtml = savingsHistory.length
+      ? '<div class="history-list">' +
+        savingsHistory
+          .slice(0, 24)
+          .map(function (h) {
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(formatMonthRu(h.month)) +
+              '</div><div class="h-meta">Сумма ' +
+              fmtMoney(h.amount) +
+              ' · ' +
+              esc(h.rate) +
+              '%' +
+              (h.final ? ' · ставка зафиксирована' : ' · текущий месяц') +
+              ' · прогноз ' +
+              fmtMoney(h.monthly) +
+              (h.updated_at
+                ? ' · обновлено ' + esc(formatDateTimeMsk(h.updated_at))
+                : '') +
+              '</div></div><div class="h-amount">' +
+              fmtMoney(h.accumulated) +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<div class="field-hint">История появится после сохранения ставки или ежедневной cron-проверки.</div>';
+
+    const year = String(d.today || '').slice(0, 4);
+    const chartEntries = savingsHistory.slice(0, 12).slice().reverse();
+    const maxAccum = Math.max(
+      1,
+      ...chartEntries.map(function (h) {
+        return Number(h.accumulated) || 0;
+      }),
+    );
+    const ytdTotal = savingsHistory
+      .filter(function (h) {
+        return String(h.month || '').slice(0, 4) === year;
+      })
+      .reduce(function (sum, h) {
+        return sum + (Number(h.accumulated) || 0);
+      }, 0);
+    const savingsChartHtml = chartEntries.length
+      ? '<div class="chart-card"><div class="savings-row"><span>Итого за ' +
+        esc(year) +
+        ' год</span><b>' +
+        fmtMoney(ytdTotal) +
+        '</b></div><div class="savings-chart">' +
+        chartEntries
+          .map(function (h) {
+            const val = Number(h.accumulated) || 0;
+            const pct = Math.max(6, Math.round((val / maxAccum) * 100));
+            return (
+              '<div class="chart-col" title="' +
+              esc(formatMonthRu(h.month)) +
+              ': ' +
+              fmtMoney(val) +
+              '"><div class="chart-bar" style="height:' +
+              pct +
+              '%"></div><div class="chart-label">' +
+              esc(String(h.month || '').slice(5, 7)) +
+              '</div></div>'
+            );
+          })
+          .join('') +
+        '</div></div>'
+      : '';
+
+    const gap = d.cash_gap_forecast;
+    const gapHtml = gap
+      ? '<div class="section-card">' +
+        '<div class="section-title">Прогноз кассового разрыва (7 дней)</div>' +
+        '<div class="section-subtitle">С ' +
+        formatDateRu(gap.from) +
+        ' по ' +
+        formatDateRu(gap.to) +
+        '</div>' +
+        '<div class="savings-results">' +
+        '<div class="savings-row"><span>Нужно оплатить</span><b>' +
+        fmtMoney(gap.need) +
+        '</b></div>' +
+        '<div class="savings-row"><span>Доход по накопительному счёту за ' +
+        esc(gap.days) +
+        ' дн.</span><b>' +
+        fmtMoney(gap.income) +
+        '</b></div>' +
+        '<div class="savings-row main"><span>' +
+        (gap.covered ? 'Запас' : 'Разрыв') +
+        '</span><b' +
+        (gap.covered ? '' : ' class="gap-negative"') +
+        '>' +
+        fmtMoney(Math.abs(gap.gap)) +
+        '</b></div>' +
+        '</div>' +
+        (gap.items && gap.items.length
+          ? '<div class="calendar-month">' +
+            gap.items
+              .map(function (it) {
+                return (
+                  '<div class="calendar-item"><span>' +
+                  formatDateRu(it.date) +
+                  ' · ' +
+                  esc(it.card_name) +
+                  '</span><b>' +
+                  fmtMoney(it.amount) +
+                  '</b></div>'
+                );
+              })
+              .join('') +
+            '</div>'
+          : '<div class="field-hint">На ближайшие 7 дней платежей нет.</div>') +
+        '</div>'
+      : '';
+
+    return (
+      '<div class="hero-card">' +
+      '<div class="hero-label">Общий долг по кредиткам</div>' +
+      '<div class="hero-value">' +
+      fmtMoney(totals.total) +
+      '</div>' +
+      '<div class="hero-sub">Активных карт: ' +
+      (totals.active_counts.me +
+        totals.active_counts.wife +
+        totals.active_counts.father) +
+      ' · ' +
+      formatDateRu(d.today) +
+      '</div>' +
+      '</div>' +
+      '<div class="breakdown-grid">' +
+      breakdown +
+      '</div>' +
+      gapHtml +
+      (calendarHtml
+        ? '<div class="section-card"><div class="section-title">Календарь платежей</div>' +
+          '<div class="section-subtitle">Ближайшие 4 месяца по графикам, траншам и дедлайнам.</div>' +
+          calendarHtml +
+          '</div>'
+        : '') +
+      '<div class="section-card">' +
+      '<div class="section-title">Накопительный счёт (Профит карусели)</div>' +
+      '<div class="section-subtitle">Ставка сохраняется в базе. Сумма по умолчанию = общий долг.</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label for="savings-rate">Ставка, % годовых</label>' +
+      '<input id="savings-rate" type="number" step="0.01" inputmode="decimal" value="' +
+      esc(s.rate) +
+      '"></div>' +
+      '<div class="field"><label for="savings-override">Сумма на счёте, ₽</label>' +
+      '<input id="savings-override" type="number" step="0.01" inputmode="decimal" placeholder="' +
+      esc(round2(totals.total)) +
+      '" value="' +
+      (s.savings_override == null ? '' : esc(s.savings_override)) +
+      '"></div>' +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="save-savings">💾 Сохранить ставку</button>' +
+      '<div class="savings-results">' +
+      '<div class="savings-row"><span>Сумма для расчёта</span><b id="sv-amount">' +
+      fmtMoney(s.amount) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Доход в день</span><b id="sv-daily">' +
+      fmtMoney(s.daily) +
+      '</b></div>' +
+      '<div class="savings-row main"><span>Доход за месяц (' +
+      esc(s.days_in_month) +
+      ' дн.)</span><b id="sv-monthly">' +
+      fmtMoney(s.monthly) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Накоплено к сегодня (' +
+      esc(s.day_of_month) +
+      '-е число)</span><b id="sv-accumulated">' +
+      fmtMoney(s.accumulated) +
+      '</b></div>' +
+      '<div class="savings-formula">Формула: Сумма × (Ставка / 100) × (Дней_в_месяце / 365). ' +
+      'Дней в текущем месяце: ' +
+      esc(s.days_in_month) +
+      '.</div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">История по месяцам (Профит карусели)</div>' +
+      '<div class="section-subtitle">Ставка месяца фиксируется за 2 дня до его конца; изменение ставки не пересчитывает прошлые месяцы.</div>' +
+      savingsChartHtml +
+      savingsHistoryHtml +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">История платежей</div>' +
+      historyHtml +
+      '</div>'
+    );
+  }
+
+  function updateSavingsPreview() {
+    const d = state.data;
+    if (!d) return;
+    const rateEl = document.getElementById('savings-rate');
+    const overrideEl = document.getElementById('savings-override');
+    if (!rateEl || !overrideEl) return;
+    const rate = parseDecimal(rateEl.value);
+    const safeRate = Number.isFinite(rate) && rate >= 0 ? rate : 0;
+    const overrideRaw = overrideEl.value.trim();
+    let amount = round2(d.totals.total);
+    if (overrideRaw !== '') {
+      const parsed = parseDecimal(overrideRaw);
+      if (Number.isFinite(parsed) && parsed >= 0) amount = round2(parsed);
+    }
+    const dim = Number(d.savings.days_in_month) || 30;
+    const dom = Number(d.savings.day_of_month) || 1;
+    const daily = round2((amount * (safeRate / 100)) / 365);
+    const monthly = round2(amount * (safeRate / 100) * (dim / 365));
+    const accumulated = round2(amount * (safeRate / 100) * (dom / 365));
+    const set = function (id, text) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    set('sv-amount', fmtMoney(amount));
+    set('sv-daily', fmtMoney(daily));
+    set('sv-monthly', fmtMoney(monthly));
+    set('sv-accumulated', fmtMoney(accumulated));
+  }
+
+  function timelineRelativeLabel(dateStr) {
+    const diff = daysBetweenClient(todayStr(), dateStr);
+    if (diff === null) return '';
+    if (diff === 0) return 'Сегодня';
+    if (diff === 1) return 'Завтра';
+    if (diff > 1) return 'Через ' + diff + ' дн.';
+    return 'Просрочено';
+  }
+
+  function renderTimelineHtml() {
+    const d = state.data;
+    const horizon = [30, 90, 180].includes(Number(state.timelineHorizon))
+      ? Number(state.timelineHorizon)
+      : 90;
+    const timelines = d.notification_timelines || {};
+    const timelineKey = 'd' + horizon;
+    const events = Array.isArray(timelines[timelineKey])
+      ? timelines[timelineKey]
+      : horizon === 90 && Array.isArray(d.notification_timeline)
+        ? d.notification_timeline
+        : [];
+    const hourRaw = Number(d.settings && d.settings.notification_hour_msk);
+    const notifyHour =
+      Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23
+        ? String(hourRaw).padStart(2, '0')
+        : '10';
+    const horizonButtons = [30, 90, 180]
+      .map(function (days) {
+        return (
+          '<button type="button" class="horizon-btn' +
+          (horizon === days ? ' active' : '') +
+          '" data-action="set-horizon" data-days="' +
+          days +
+          '" aria-pressed="' +
+          (horizon === days ? 'true' : 'false') +
+          '">' +
+          days +
+          ' дн.</button>'
+        );
+      })
+      .join('');
+    const horizonSwitch =
+      '<div class="horizon-switch">' +
+      horizonButtons +
+      '<button type="button" class="horizon-btn" data-action="export-ics">📅 .ics</button>' +
+      '</div>';
+    const log = Array.isArray(d.notification_log) ? d.notification_log : [];
+    const kindLabels = {
+      payment: 'Платёж',
+      limit: 'Лимит',
+      min_payment: 'Мин. платёж',
+      report: 'Отчёт',
+    };
+    const logByKey = {};
+    log.forEach(function (entry) {
+      if (entry && entry.date && entry.tag) {
+        const key = entry.date + '|' + entry.tag;
+        if (!logByKey[key]) logByKey[key] = entry;
+      }
+    });
+    const icons = {
+      payment: '💰',
+      limit: '💳',
+      min_payment: '🧮',
+      report: '📊',
+    };
+    const logHtml = log.length
+      ? '<div class="section-card"><div class="section-title">Журнал отправок</div>' +
+        '<div class="section-subtitle">Фактические отправки: дата, тип, карта, статус и message_id.</div>' +
+        '<div class="history-list">' +
+        log
+          .slice(0, 30)
+          .map(function (entry) {
+            const isSent = entry.status === 'sent';
+            const metaParts = [
+              formatDateTimeMsk(entry.created_at || ''),
+              isSent ? 'отправлено' : 'ошибка',
+            ];
+            if (entry.message_id != null) metaParts.push('msg ' + entry.message_id);
+            if (entry.error) metaParts.push(entry.error);
+            return (
+              '<div class="history-item"><div><div class="h-name">' +
+              esc(kindLabels[entry.kind] || entry.kind || 'Уведомление') +
+              (entry.card_name ? ' · ' + esc(entry.card_name) : '') +
+              '</div><div class="h-meta">' +
+              esc(metaParts.join(' · ')) +
+              '</div></div><span class="log-status ' +
+              (isSent ? 'sent' : 'error') +
+              '">' +
+              (isSent ? '✓' : '⚠') +
+              '</span></div>'
+            );
+          })
+          .join('') +
+        '</div></div>'
+      : '';
+    if (!events.length) {
+      return (
+        horizonSwitch +
+        '<div class="section-card">' +
+        '<div class="section-title">Уведомления</div>' +
+        '<div class="field-hint">На ближайшие ' +
+        horizon +
+        ' дней уведомлений нет.</div>' +
+        '</div>' +
+        logHtml
+      );
+    }
+    const groups = [];
+    let current = null;
+    events.forEach(function (ev) {
+      if (!current || current.date !== ev.date) {
+        current = { date: ev.date, items: [] };
+        groups.push(current);
+      }
+      current.items.push(ev);
+    });
+    const paymentsCount = events.filter(function (e) {
+      return e.kind === 'payment';
+    }).length;
+    const groupsHtml = groups
+      .map(function (g) {
+        const rel = timelineRelativeLabel(g.date);
+        const isToday = rel === 'Сегодня';
+        const itemsHtml = g.items
+          .map(function (ev) {
+            const icon = icons[ev.kind] || '🔔';
+            const parts = [];
+            if (ev.card_name) {
+              parts.push(esc(ev.card_name));
+              if (ev.owner_label) parts.push(esc(ev.owner_label));
+            }
+            if (ev.amount != null) parts.push(fmtMoney(ev.amount));
+            const sub = parts.join(' · ');
+            const logEntry = ev.tag ? logByKey[ev.date + '|' + ev.tag] : null;
+            const sentBadge = logEntry
+              ? '<div class="timeline-sent ' +
+                (logEntry.status === 'sent' ? 'sent' : 'error') +
+                '">' +
+                (logEntry.status === 'sent' ? '✓ отправлено' : '⚠ ошибка') +
+                (logEntry.message_id != null ? ' · msg ' + esc(logEntry.message_id) : '') +
+                '</div>'
+              : '';
+            return (
+              '<div class="timeline-item kind-' +
+              esc(ev.kind) +
+              '"><div class="timeline-ico">' +
+              icon +
+              '</div><div class="timeline-body"><div class="timeline-title">' +
+              esc(ev.title) +
+              '</div>' +
+              (sub ? '<div class="timeline-sub">' + sub + '</div>' : '') +
+              sentBadge +
+              '</div><div class="timeline-time">' +
+              esc(ev.time_msk || '10:00') +
+              ' МСК</div></div>'
+            );
+          })
+          .join('');
+        return (
+          '<div class="timeline-group"><div class="timeline-day"><span class="timeline-date">' +
+          formatDateRu(g.date) +
+          '</span><span class="timeline-rel' +
+          (isToday ? ' today' : '') +
+          '">' +
+          esc(rel) +
+          '</span></div><div class="timeline-items">' +
+          itemsHtml +
+          '</div></div>'
+        );
+      })
+      .join('');
+    return (
+      horizonSwitch +
+      '<div class="timeline-summary"><span><b>' +
+      events.length +
+      '</b> уведомлений на ' +
+      horizon +
+      ' дн.</span><span>платежи: ' +
+      paymentsCount +
+      '</span></div>' +
+      '<button type="button" class="btn btn-ghost" data-action="export-ics">📅 ' +
+      (STANDALONE
+        ? isIosDevice()
+          ? 'Добавить в Календарь'
+          : 'Сохранить .ics для календаря'
+        : 'Экспорт в .ics для календаря iPhone') +
+      ' (' +
+      horizon +
+      ' дн.)</button>' +
+      '<div class="field-hint">Время отправки — ' +
+      notifyHour +
+      ':00 МСК (настраивается в «Бэкап»). Платежи: за 3/2/1 день и в день платежа; Яндекс Сплит — за 2/1 день и в день платежа; Кубышка — за 1 день и в день возврата. Лимиты Т-Банка, минимальный платёж, отчёт за 2 дня до конца месяца.</div>' +
+      groupsHtml +
+      logHtml
+    );
+  }
+
+  function renderBackupHtml() {
+    const d = state.data;
+    const cardsCount = (d.cards || []).length;
+    const activeCount = (d.cards || []).filter(function (c) {
+      return c.active;
+    }).length;
+    const historyCount = (d.history || []).length;
+    const s = d.settings || {};
+    const lastBackupText = s.last_backup_at
+      ? formatDateTimeMsk(s.last_backup_at) + ' МСК'
+      : 'ещё не делался';
+    const hourRaw = Number(s.notification_hour_msk);
+    const notifyHour =
+      Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23 ? hourRaw : 10;
+    const reportEnabled = s.report_enabled !== false;
+    const hourOptions = [9, 10, 12]
+      .map(function (h) {
+        return (
+          '<option value="' +
+          h +
+          '"' +
+          (notifyHour === h ? ' selected' : '') +
+          '>' +
+          String(h).padStart(2, '0') +
+          ':00 МСК</option>'
+        );
+      })
+      .join('');
+    const lastRun = s.last_daily_run;
+    let lastRunText = 'ещё не запускался';
+    if (lastRun && lastRun.at) {
+      lastRunText =
+        formatDateTimeMsk(lastRun.at) +
+        ' МСК — ' +
+        (lastRun.ok ? 'OK' : 'ОШИБКА') +
+        (lastRun.ok
+          ? ', сообщений: ' + (lastRun.sent != null ? lastRun.sent : 0)
+          : lastRun.error
+            ? ': ' + lastRun.error
+            : '');
+    }
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">Данные CardMinder</div>' +
+      '<div class="backup-counts">' +
+      '<div class="mini-stat"><b>' +
+      cardsCount +
+      '</b><span>всего карт</span></div>' +
+      '<div class="mini-stat"><b>' +
+      activeCount +
+      '</b><span>активных</span></div>' +
+      '<div class="mini-stat"><b>' +
+      historyCount +
+      '</b><span>в истории</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">👥 Владельцы карт</div>' +
+      '<div class="field-hint">' +
+      esc(
+        ownersList()
+          .map(function (o) {
+            return o.label;
+          })
+          .join(', '),
+      ) +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="open-owners-editor">✏️ Редактировать владельцев</button>' +
+      '</div>' +
+      renderYandexSyncHtml() +
+      '<div class="section-card">' +
+      '<div class="section-title">Экспорт / импорт бэкапа</div>' +
+      '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории' +
+      (STANDALONE ? ' в «Загрузки» (JSON или зашифрованный .enc).' : ' документом прямо в чат с ботом (как команда /export).') +
+      ' Автобэкап — каждый понедельник в 11:00 МСК. Импорт полностью заменит текущие данные.</div>' +
+      '<div class="field-hint">Последний бэкап: ' +
+      esc(lastBackupText) +
+      (s.last_backup_error ? ' · ошибка: ' + esc(s.last_backup_error) : '') +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" data-action="download-backup">' +
+      (STANDALONE ? '💾 Скачать бэкап' : '📤 Отправить бэкап в чат') +
+      '</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Импорт из JSON / .enc</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">Уведомления</div>' +
+      '<div class="field-hint">Ежедневная проверка идёт в выбранное время МСК: напоминания за 3/2/1 день и в день платежа (Яндекс Сплит — за 2/1 день и в день платежа), для Кубышки — за 1 день и в день возврата, лимиты Т-Банка, минимальный платёж и отчёт по доходности за 2 дня до конца месяца.</div>' +
+      '<div class="field"><label for="notify-hour">Время уведомлений (МСК)</label><select id="notify-hour">' +
+      hourOptions +
+      '</select></div>' +
+      '<div class="checkbox-row"><input type="checkbox" id="notify-report"' +
+      (reportEnabled ? ' checked' : '') +
+      '><label for="notify-report">Ежемесячный отчёт по доходности</label></div>' +
+      '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить настройки уведомлений</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="send-test">🔔 Отправить тестовое уведомление</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      (vaultSupport()
+        ? '<div class="section-title">🔐 Шифрование данных</div>' +
+          '<div class="field-hint">Локальные данные зашифрованы: cardminder-vault-v1 (AES-256-GCM + PBKDF2-SHA256, 310 000 итераций). Парольная фраза на устройстве не хранится.</div>' +
+          '<div class="field-hint">Быстрый вход: <b>' +
+          (state.deviceUnlock && state.deviceUnlock.enabled
+            ? 'включён (' + esc(deviceUnlockMethodLabel(state.deviceUnlock.method)) + ')'
+            : 'выключен') +
+          '</b></div>' +
+          (state.deviceUnlock && state.deviceUnlock.enabled
+            ? '<button type="button" class="btn btn-ghost" data-action="disable-device-unlock">🔓 Выключить быстрый вход</button>'
+            : '<button type="button" class="btn btn-ghost" data-action="enable-device-unlock">🔓 Включить быстрый вход</button>') +
+          '<button type="button" class="btn btn-ghost" data-action="change-passphrase">🔑 Сменить парольную фразу</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="lock-vault">🔒 Заблокировать сейчас</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="logout-cardminder">🚪 Выйти из CardMinder (сменить пользователя)</button>' +
+          '</div>'
+        : '') +
+      '<div class="section-card">' +
+      '<div class="section-title">Режим и сервер</div>' +
+      '<div class="field-hint">' +
+      (STANDALONE
+        ? APP_MODE === 'local'
+          ? '📱 Локально на этом телефоне — данные хранятся только здесь, сервер не используется.'
+          : '🌐 Сервер: <b>' + esc(String(APP_SERVER.baseUrl || '')) + '</b>'
+        : 'Telegram Mini App') +
+      '</div>' +
+      (STANDALONE && ANDROID_BRIDGE
+        ? '<button type="button" class="btn btn-ghost" data-action="open-mode-settings">⚙️ Изменить режим / сервер</button>'
+        : '') +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">' +
+      (STANDALONE ? 'О приложении' : 'О боте') +
+      '</div>' +
+      '<div class="field-hint">' +
+      (STANDALONE
+        ? APP_MODE === 'local'
+          ? '📱 Локальный режим — данные только на этом устройстве'
+          : 'Сервер: ' + esc(String(APP_SERVER.baseUrl || ''))
+        : 'Бот: @cardminderbot<br>Владелец: ' + esc(d.owner_id)) +
+      '<br>Часовой пояс: Europe/Moscow (UTC+3)<br>Последний запуск cron: ' +
+      esc(lastRunText) +
+      '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="screen-diagnostics">🩺 Диагностика экрана</button>' +
+      '</div>'
+    );
+  }
+
+  /* ---------------- Модалки ---------------- */
+
+  function openModal(innerHtml) {
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal" role="dialog" aria-modal="true">' +
+      innerHtml +
+      '</div></div>';
+    updateBackButton();
+  }
+
+  function closeModal() {
+    if (state.pendingFileUrl) {
+      try {
+        URL.revokeObjectURL(state.pendingFileUrl);
+      } catch (err) {
+        debugLog('closeModal', err);
+      }
+      state.pendingFileUrl = null;
+    }
+    state.pendingShareFile = null;
+    if (state.newDeviceRestore) {
+      state.newDeviceRestore = null;
+      try {
+        if (
+          window.CardMinderBackend &&
+          window.CardMinderBackend.sync &&
+          typeof window.CardMinderBackend.sync.cancelNewDevice === 'function'
+        ) {
+          window.CardMinderBackend.sync.cancelNewDevice();
+        }
+      } catch (err) {
+        debugLog('closeModal', err);
+      }
+    }
+    modalRoot.innerHTML = '';
+    state.editId = null;
+    state.editOpts = null;
+    updateBackButton();
+  }
+
+  function getCard(id) {
+    if (!state.data) return null;
+    return (
+      (state.data.cards || []).find(function (c) {
+        return Number(c.id) === Number(id);
+      }) || null
+    );
+  }
+
+  function limitRowHtml(day, amount) {
+    return (
+      '<div class="dated-row">' +
+      '<input type="number" min="1" max="31" name="limit_day" placeholder="День" value="' +
+      (day == null || day === '' ? '' : esc(day)) +
+      '">' +
+      '<input type="number" step="0.01" inputmode="decimal" name="limit_amount" placeholder="Сумма лимита" value="' +
+      (amount == null || amount === '' ? '' : esc(amount)) +
+      '">' +
+      '<button type="button" class="icon-btn danger" data-modal-action="remove-row" aria-label="Удалить">✕</button>' +
+      '</div>'
+    );
+  }
+
+  function datedRowHtml(kind, date, amount) {
+    return (
+      '<div class="dated-row">' +
+      '<input type="date" name="' +
+      kind +
+      '_date" value="' +
+      esc(date || '') +
+      '">' +
+      '<input type="number" step="0.01" inputmode="decimal" name="' +
+      kind +
+      '_amount" placeholder="Сумма" value="' +
+      (amount == null || amount === '' ? '' : esc(amount)) +
+      '">' +
+      '<button type="button" class="icon-btn danger" data-modal-action="remove-row" aria-label="Удалить">✕</button>' +
+      '</div>'
+    );
+  }
+
+  function openQuickEditModal(id) {
+    const card = getCard(id);
+    if (!card) return;
+    const dateValue =
+      card.type === 'fixed_cycle'
+        ? card.next_due_date || card.due_date_effective || ''
+        : card.due_date_effective || card.due_date || '';
+    const dateLabel =
+      card.type === 'fixed_cycle'
+        ? 'Ближайший дедлайн'
+        : card.type === 'kubyshka'
+          ? 'Дата возврата'
+          : card.type === 'tranche_grace'
+            ? 'Дата ближайшего транша'
+            : card.type === 'installment_schedule'
+              ? 'Дата ближайшего списания'
+              : 'Дедлайн';
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚡ Быстрое редактирование</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Сейчас: долг <b>' +
+      fmtMoney(card.debt) +
+      '</b>, дедлайн <b>' +
+      (card.due_date_effective ? formatDateRu(card.due_date_effective) : '—') +
+      '</b></div></div>' +
+      '<form id="quick-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="field"><label>Долг, ₽</label><input name="debt" type="number" step="0.01" inputmode="decimal" min="0" value="' +
+      esc(card.debt) +
+      '"></div>' +
+      '<div class="field"><label>' +
+      esc(dateLabel) +
+      '</label><input name="due_date" type="date" value="' +
+      esc(dateValue) +
+      '"></div>' +
+      '<div class="field-hint">Можно изменить только долг или только дату. Для смены типа, траншей/графика и грейса — «✏️ Изменить / Взять».</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">💾 Сохранить</button></div>' +
+      '</form>';
+    openModal(html);
+  }
+
+  function openSpendModal(id) {
+    const card = getCard(id);
+    if (!card || !state.data) return;
+    let extra = '';
+    if (card.type === 'floating_grace') {
+      extra =
+        '<div class="field"><label>Дата траты</label><input name="spend_date" type="date" value="' +
+        esc(todayStr()) +
+        '"><div class="field-hint">Если карта ждёт новую трату или указана дата — дедлайн = дата траты + ' +
+        (Number(card.grace_days) || 100) +
+        ' дн.</div></div>';
+    } else if (card.type === 'tranche_grace') {
+      extra =
+        '<div class="field"><label>Дата транша (опционально)</label><input name="tranche_date" type="date"><div class="field-hint">Если не указать — транш попадёт на ближайшее 25-е число.</div></div>';
+    } else if (card.type === 'fixed_cycle') {
+      extra =
+        '<div class="field-hint">Трата увеличит текущий долг вне выписки; в день выписки (раз в месяц) он автоматически перейдёт в новую выписку к оплате.</div>';
+    }
+    const html =
+      '<div class="modal-header"><div class="modal-title">+ Трата / увеличить долг</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Текущий долг: <b>' +
+      fmtMoney(card.debt) +
+      '</b></div></div>' +
+      '<form id="spend-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="field"><label>Сумма траты, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" required placeholder="например 5000"></div>' +
+      extra +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">➕ Добавить</button></div>' +
+      '</form>';
+    openModal(html);
+  }
+
+  function openPayModal(id, opts) {
+    const card = getCard(id);
+    if (!card) return;
+    const initialMode = opts && opts.mode === 'partial' ? 'partial' : 'full';
+    let targetHtml = '';
+    if (
+      (card.type === 'tranche_grace' || card.type === 'installment_schedule') &&
+      Array.isArray(card.next_items) &&
+      card.next_items.length
+    ) {
+      const options = card.next_items
+        .map(function (it) {
+          return (
+            '<option value="' +
+            esc(it.date) +
+            '">' +
+            formatDateRu(it.date) +
+            ' — ' +
+            fmtMoney(it.amount) +
+            '</option>'
+          );
+        })
+        .join('');
+      targetHtml =
+        '<div class="field"><label>Куда направить частичный платёж</label>' +
+        '<select name="target_date"><option value="">Автоматически (ближайший)</option>' +
+        options +
+        '</select><div class="field-hint">При частичном погашении выбранный транш/списание закроется первым.</div></div>';
+    }
+    const html =
+      '<div class="modal-header"><div class="modal-title">Погашение</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div><b>' +
+      esc(card.name) +
+      '</b> · ' +
+      esc(card.owner_label) +
+      '</div><div>Долг: <b>' +
+      fmtMoney(card.debt) +
+      '</b></div><div>Дедлайн: <b>' +
+      (card.due_date_effective ? formatDateRu(card.due_date_effective) : '—') +
+      '</b></div></div>' +
+      '<form id="pay-form" class="modal-form" data-id="' +
+      card.id +
+      '">' +
+      '<div class="choice-list">' +
+      '<label class="choice"><input type="radio" name="mode" value="full"' +
+      (initialMode === 'full' ? ' checked' : '') +
+      '><span>✅ Погасить полностью — ' +
+      fmtMoney(card.debt) +
+      '</span></label>' +
+      '<label class="choice"><input type="radio" name="mode" value="partial"' +
+      (initialMode === 'partial' ? ' checked' : '') +
+      '><span>Частично (с автопереносом даты)</span></label>' +
+      '</div>' +
+      '<div id="partial-fields" class="' +
+      (initialMode === 'partial' ? '' : 'hidden') +
+      '">' +
+      '<div class="field"><label>Сумма платежа, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" placeholder="например 5000"></div>' +
+      '<div class="field-hint" style="margin-top:6px">Для фиксированного цикла и «конца месяца − запас» дата автоматически перенесётся на следующий период.</div>' +
+      '</div>' +
+      targetHtml +
+      '<div class="field"><label>Перенести дедлайн на (опционально)</label><input name="next_date" type="date"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-success">✅ Подтвердить</button></div>' +
+      '</form>';
+    openModal(html);
+    if (initialMode === 'partial') {
+      const amountInput = modalRoot.querySelector('input[name="amount"]');
+      if (amountInput) amountInput.focus();
+    }
+  }
+
+  function renderTypeFields(type, card, opts) {
+    const c = card || {};
+    if (type === 'fixed_cycle') {
+      const reminders = Array.isArray(c.limit_reminders) ? c.limit_reminders : [];
+      const stDay = Number(c.statement_day) || 10;
+      const limitRows = reminders.length
+        ? reminders
+            .map(function (r) {
+              return limitRowHtml(r.day, r.amount);
+            })
+            .join('')
+        : limitRowHtml('', '');
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>День выписки</label><input name="statement_day" type="number" min="1" max="31" value="' +
+        stDay +
+        '"></div>' +
+        '<div class="field"><label>День платежа</label><input name="due_day" type="number" min="1" max="31" value="' +
+        (Number(c.due_day) || 3) +
+        '"></div></div>' +
+        '<div class="field"><label>Ближайший дедлайн</label><input name="next_due_date" type="date" value="' +
+        esc(c.next_due_date || '') +
+        '"></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Сумма выписки, ₽</label><input name="statement_amount" type="number" step="0.01" inputmode="decimal" value="' +
+        esc(c.statement_amount != null ? c.statement_amount : c.debt != null ? c.debt : '') +
+        '"></div>' +
+        '<div class="field"><label>Текущий долг вне выписки, ₽</label><input name="current_amount" type="number" step="0.01" inputmode="decimal" value="' +
+        esc(c.current_amount != null ? c.current_amount : 0) +
+        '"></div></div>' +
+        '<div class="field-hint">Общий долг = выписка + текущий долг вне выписки. В день выписки текущий долг автоматически переходит в новую выписку.</div>' +
+        '<div class="section-heading">Напоминания об обновлении лимита переводов</div>' +
+        '<div class="field-hint">В день выписки уведомление приходит всегда (строка с этим днём добавляется автоматически). Дополнительные строки — день месяца и сумма лимита для доп. снятий; сумму можно не указывать.</div>' +
+        '<div class="dated-rows" data-kind="limit">' +
+        limitRows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="limit">+ Добавить напоминание о лимите</button>'
+      );
+    }
+    if (type === 'end_of_month_offset') {
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>Запас дней до конца месяца</label><input name="offset_days" type="number" min="0" max="30" value="' +
+        (c.offset_days == null ? 1 : Number(c.offset_days)) +
+        '"></div>' +
+        '<div class="field"><label>Текущий дедлайн</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Дедлайн = последний день месяца − запас (28/29/30/31). Фактический срок банка — последний день месяца. При смене запаса дедлайн пересчитается, если не менять дату вручную.</div>'
+      );
+    }
+    if (type === 'floating_grace') {
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>Грейс, дней</label><input name="grace_days" type="number" min="1" max="3650" value="' +
+        (Number(c.grace_days) || 100) +
+        '"></div>' +
+        '<div class="field"><label>Дедлайн</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field"><label>Новая дата снятия (опционально)</label><input name="spend_date" type="date" value=""><div class="field-hint">Если указать — дедлайн автоматически = дата снятия + грейс. При полном погашении карта переходит в «Ожидает новой траты».</div></div>' +
+        (Number(c.debt) <= 0.005
+          ? '<div class="field-hint">Сейчас карта ожидает новой траты: укажите сумму долга и дату снятия.</div>'
+          : '')
+      );
+    }
+    if (type === 'tranche_grace') {
+      const tranches = Array.isArray(c.tranches) ? c.tranches : [];
+      const rows = tranches.length
+        ? tranches.map(function (t) {
+            return datedRowHtml('tranches', t.date, t.amount);
+          }).join('')
+        : datedRowHtml('tranches', '', '');
+      return (
+        '<div class="field-row">' +
+        '<div class="field"><label>День напоминания о мин. платеже</label><input name="min_payment_reminder_day" type="number" min="1" max="31" value="' +
+        (Number(c.min_payment_reminder_day) || 27) +
+        '"></div>' +
+        '<div class="field"><label>Мин. платёж, % от долга</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" value="' +
+        esc(c.min_payment_percent != null ? c.min_payment_percent : 5) +
+        '"></div></div>' +
+        '<div class="field"><label>Минимальная сумма платежа, ₽ (опц.)</label><input name="min_payment_min" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
+        (Number(c.min_payment_min) > 0 ? esc(c.min_payment_min) : '') +
+        '"></div>' +
+        '<div class="section-heading">Активные транши (дата — сумма)</div>' +
+        '<div class="dated-rows" data-kind="tranches">' +
+        rows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="tranches">+ Добавить транш</button>' +
+        '<div class="field-hint">Дедлайны траншей обычно 25-го числа каждого месяца. После 26-го числа бот напомнит проверить минимальный платёж.</div>'
+      );
+    }
+    if (type === 'kubyshka') {
+      const defaultDays = Number(c.default_days) || 6;
+      return (
+        '<div class="quick-buttons">' +
+        '<button type="button" class="btn btn-primary" data-modal-action="kubyshka-6">⚡ Взять на ' +
+        defaultDays +
+        ' дн.</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="focus-due">📅 Выбрать дату</button>' +
+        '</div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Срок по умолчанию, дней</label><input name="default_days" type="number" min="1" max="365" value="' +
+        defaultDays +
+        '"></div>' +
+        '<div class="field"><label>Дата возврата</label><input name="due_date" type="date" value="' +
+        esc(c.due_date || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Пустая дата — Кубышка не активна. Кнопка «Взять на N дн.» ставит дату от сегодня; можно выбрать любую дату вручную.</div>'
+      );
+    }
+    if (type === 'installment_schedule') {
+      const schedule = Array.isArray(c.schedule) ? c.schedule : [];
+      const rows = schedule.length
+        ? schedule.map(function (s) {
+            return datedRowHtml('schedule', s.date, s.amount);
+          }).join('')
+        : datedRowHtml('schedule', '', '');
+      return (
+        '<div class="section-heading">График списаний (дата — сумма)</div>' +
+        '<div class="dated-rows" data-kind="schedule">' +
+        rows +
+        '</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="schedule">+ Добавить списание</button>' +
+        '<div class="quick-buttons">' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="sync-schedule-debt">🔄 Долг по графику</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="distribute-schedule-local">🔀 Распределить разницу</button>' +
+        '</div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Вне графика (проценты/комиссия), ₽</label><input name="off_schedule_amount" type="number" step="0.01" inputmode="decimal" placeholder="если выделено отдельно" value="' +
+        (Number(c.off_schedule_amount) > 0 ? esc(c.off_schedule_amount) : '') +
+        '"></div>' +
+        '<div class="field"><label>Комментарий вне графика</label><input name="off_schedule_note" type="text" maxlength="200" placeholder="проценты/комиссия" value="' +
+        esc(c.off_schedule_note || '') +
+        '"></div></div>' +
+        '<div class="field-hint">Например, 1-е и 16-е числа месяца. Ближайшее списание определяет дедлайн и сумму к оплате. Разницу между долгом и графиком можно распределить по будущим платежам или выделить отдельной строкой «вне графика».</div>'
+      );
+    }
+    return '';
+  }
+
+  function newCardDefaults(owner) {
+    const list = ownersList();
+    const filterOwner = state.ownerFilter;
+    const validFilter = list.some(function (o) {
+      return o.key === filterOwner;
+    });
+    const chosenOwner =
+      owner || (validFilter ? filterOwner : (list[0] && list[0].key) || 'me');
+    return {
+      owner: chosenOwner,
+      name: '',
+      type: 'floating_grace',
+      debt: '',
+      credit_limit: '',
+      reminder_days: '',
+      note: '',
+      due_date: '',
+      grace_days: 100,
+      statement_day: 10,
+      due_day: 3,
+      next_due_date: '',
+      offset_days: 1,
+      limit_reminders: [],
+      tranches: [],
+      min_payment_reminder_day: 27,
+      default_days: 6,
+      schedule: [],
+    };
+  }
+
+  function updateTypeFields() {
+    const typeEl = modalRoot.querySelector('#card-type');
+    const container = modalRoot.querySelector('#type-fields');
+    if (!typeEl || !container) return;
+    const original = state.editId ? getCard(state.editId) : null;
+    container.innerHTML = renderTypeFields(typeEl.value, original, state.editOpts || {});
+  }
+
+  function openTemplatePickerModal() {
+    const items = CARD_TEMPLATES.map(function (tpl) {
+      return (
+        '<button type="button" class="template-item" data-modal-action="pick-template" data-key="' +
+        tpl.key +
+        '"><b>' +
+        esc(tpl.label) +
+        '</b><span>' +
+        esc(tpl.hint) +
+        '</span></button>'
+      );
+    }).join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">➕ Добавить карту</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Выберите шаблон карты или начните с пустой карты. Все поля (название, долг, даты) можно изменить перед сохранением.</div>' +
+      '<div class="template-list">' +
+      items +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="pick-template" data-key="blank">Пустая карта</button></div>';
+    openModal(html);
+  }
+
+  function openEditModal(id, opts) {
+    const existing = id ? getCard(id) : null;
+    if (id && !existing) return;
+    const card = existing || newCardDefaults(opts && opts.owner);
+    if (!existing && opts && opts.template) {
+      Object.assign(card, JSON.parse(JSON.stringify(opts.template)));
+    }
+    state.editId = id || null;
+    state.editOpts = opts || {};
+
+    const ownerOptions = ownersList()
+      .map(function (owner) {
+        const key = owner.key;
+        const label = owner.label || key;
+        return (
+          '<option value="' +
+          esc(key) +
+          '"' +
+          (card.owner === key ? ' selected' : '') +
+          '>' +
+          esc(label) +
+          '</option>'
+        );
+      })
+      .join('');
+
+    const typeOptions = TYPE_OPTIONS.map(function (o) {
+      return (
+        '<option value="' +
+        o.value +
+        '"' +
+        (card.type === o.value ? ' selected' : '') +
+        '>' +
+        esc(o.label) +
+        '</option>'
+      );
+    }).join('');
+
+    const title = id ? 'Редактировать карту' : 'Новая карта';
+    const submitLabel = id ? '💾 Сохранить' : '➕ Добавить';
+    const deleteBtn = id
+      ? '<button type="button" class="btn btn-danger" data-modal-action="delete-card" data-id="' +
+        id +
+        '">🗑 Удалить карту</button>'
+      : '';
+
+    const html =
+      '<div class="modal-header"><div class="modal-title">' +
+      title +
+      '</div><button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<form id="card-form" class="modal-form" data-id="' +
+      (id || '') +
+      '">' +
+      '<div class="field"><label>Название</label><input name="name" type="text" maxlength="120" required placeholder="например Альфа-Банк *0000" value="' +
+      esc(card.name || '') +
+      '"></div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Владелец</label><select name="owner">' +
+      ownerOptions +
+      '</select></div>' +
+      '<div class="field"><label>Долг, ₽</label><input name="debt" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
+      (card.debt === '' || card.debt == null ? '' : esc(card.debt)) +
+      '"></div>' +
+      '</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Кредитный лимит, ₽ (опц.)</label><input name="credit_limit" type="number" step="0.01" inputmode="decimal" placeholder="например 250000" value="' +
+      (Number(card.credit_limit) > 0 ? esc(card.credit_limit) : '') +
+      '"></div>' +
+      '<div class="field"><label>Дни напоминаний</label><input name="reminder_days" type="text" placeholder="3,2,1,0" value="' +
+      esc(
+        Array.isArray(card.reminder_days) && card.reminder_days.length
+          ? card.reminder_days.join(',')
+          : '',
+      ) +
+      '"></div>' +
+      '</div>' +
+      '<div class="field-hint">Дни напоминаний через запятую (например 3,2,1,0 или 1,0). Пусто — по умолчанию: обычные 3,2,1,0, Сплит 2,1,0, Кубышка 1,0.</div>' +
+      '<div class="field"><label>Тип правила</label><select id="card-type" name="type">' +
+      typeOptions +
+      '</select></div>' +
+      '<div id="type-fields">' +
+      renderTypeFields(card.type, card, state.editOpts) +
+      '</div>' +
+      '<div class="field"><label>Заметка (опционально)</label><input name="note" type="text" maxlength="300" value="' +
+      esc(card.note || '') +
+      '"></div>' +
+      deleteBtn +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">' +
+      submitLabel +
+      '</button></div>' +
+      '</form>';
+    openModal(html);
+    if (opts && opts.quickKubyshka) {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      if (dueInput && !dueInput.value) {
+        dueInput.value = addDaysClient(todayStr(), Number(card.default_days) || 6);
+      }
+    }
+    if (opts && opts.focusField) {
+      const field = modalRoot.querySelector('[name="' + opts.focusField + '"]');
+      if (field) {
+        field.focus();
+        try {
+          field.select && field.select();
+          field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } catch (err) {
+          debugLog('openEditModal', err);
+        }
+      }
+    }
+  }
+
+  function collectLimitRows(form) {
+    const rows = form.querySelectorAll('.dated-rows[data-kind="limit"] .dated-row');
+    const result = [];
+    Array.prototype.forEach.call(rows, function (row) {
+      const dayEl = row.querySelector('input[name="limit_day"]');
+      const amountEl = row.querySelector('input[name="limit_amount"]');
+      const day = Number(dayEl ? dayEl.value : '');
+      if (!Number.isInteger(day) || day < 1 || day > 31) return;
+      const rawAmount = amountEl ? amountEl.value.trim() : '';
+      let amount = null;
+      if (rawAmount !== '') {
+        const parsed = parseDecimal(rawAmount);
+        if (Number.isFinite(parsed) && parsed > 0) amount = round2(parsed);
+      }
+      result.push({ day: day, amount: amount });
+    });
+    return result;
+  }
+
+  function collectDatedRows(form, kind) {
+    const rows = form.querySelectorAll('.dated-rows[data-kind="' + kind + '"] .dated-row');
+    const result = [];
+    Array.prototype.forEach.call(rows, function (row) {
+      const dateEl = row.querySelector('input[name="' + kind + '_date"]');
+      const amountEl = row.querySelector('input[name="' + kind + '_amount"]');
+      const date = dateEl ? dateEl.value.trim() : '';
+      const amount = amountEl ? parseDecimal(amountEl.value) : NaN;
+      if (date && Number.isFinite(amount) && amount > 0) {
+        result.push({ date: date, amount: round2(amount) });
+      }
+    });
+    return result;
+  }
+
+  async function submitPayForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const mode = fd.get('mode') === 'partial' ? 'partial' : 'full';
+    const payload = { id: id, mode: mode };
+    if (mode === 'partial') {
+      const amount = parseDecimal(fd.get('amount'));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        toast('Укажите сумму частичного платежа', 'error');
+        return;
+      }
+      payload.amount = round2(amount);
+    }
+    const nextDate = String(fd.get('next_date') || '').trim();
+    if (nextDate) payload.next_date = nextDate;
+    const targetDate = String(fd.get('target_date') || '').trim();
+    if (targetDate) payload.target_date = targetDate;
+
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('payCard', payload);
+      closeModal();
+      haptic('success');
+      toast(
+        mode === 'full'
+          ? '✅ Погашено полностью: ' + fmtMoney(res.paid)
+          : '✅ Частичный платёж: ' + fmtMoney(res.paid),
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitCardForm(form) {
+    if (state.busy) return;
+    const id = form.dataset.id ? Number(form.dataset.id) : null;
+    const fd = new FormData(form);
+    const type = String(fd.get('type') || '');
+    const rawDebt = String(fd.get('debt') == null ? '' : fd.get('debt')).trim();
+    const debt = rawDebt === '' ? 0 : parseDecimal(rawDebt);
+    if (!Number.isFinite(debt) || debt < 0) {
+      toast('Некорректная сумма долга', 'error');
+      return;
+    }
+    const rawLimit = String(fd.get('credit_limit') == null ? '' : fd.get('credit_limit')).trim();
+    let creditLimit = 0;
+    if (rawLimit !== '') {
+      creditLimit = parseDecimal(rawLimit);
+      if (!Number.isFinite(creditLimit) || creditLimit < 0) {
+        toast('Некорректный кредитный лимит', 'error');
+        return;
+      }
+      creditLimit = round2(creditLimit);
+    }
+    const payload = {
+      name: String(fd.get('name') || '').trim(),
+      owner: String(fd.get('owner') || (ownersList()[0] && ownersList()[0].key) || 'me'),
+      type: type,
+      credit_limit: creditLimit,
+      reminder_days: String(fd.get('reminder_days') || '').trim(),
+      note: String(fd.get('note') || '').trim(),
+    };
+    if (rawDebt !== '' || (type !== 'tranche_grace' && type !== 'installment_schedule')) {
+      payload.debt = round2(debt);
+    }
+    if (id) payload.id = id;
+
+    if (type === 'fixed_cycle') {
+      payload.statement_day = Number(fd.get('statement_day'));
+      payload.due_day = Number(fd.get('due_day'));
+      const nextDue = String(fd.get('next_due_date') || '').trim();
+      if (nextDue) payload.next_due_date = nextDue;
+      const stRaw = String(fd.get('statement_amount') || '').trim();
+      const curRaw = String(fd.get('current_amount') || '').trim();
+      let stVal = stRaw === '' ? 0 : parseDecimal(stRaw);
+      let curVal = curRaw === '' ? 0 : parseDecimal(curRaw);
+      if (
+        stRaw === '' &&
+        rawDebt !== '' &&
+        (curRaw === '' || curVal === 0)
+      ) {
+        // Пользователь заполнил только верхнее поле «Долг» — считаем его суммой выписки.
+        stVal = debt;
+        curVal = 0;
+      }
+      if (
+        !Number.isFinite(stVal) ||
+        stVal < 0 ||
+        !Number.isFinite(curVal) ||
+        curVal < 0
+      ) {
+        toast('Некорректная сумма выписки или текущего долга', 'error');
+        return;
+      }
+      payload.statement_amount = round2(stVal);
+      payload.current_amount = round2(curVal);
+      payload.debt = round2(stVal + curVal);
+      payload.limit_reminders = collectLimitRows(form);
+    } else if (type === 'end_of_month_offset') {
+      payload.offset_days = Number(fd.get('offset_days'));
+      const dueVal = String(fd.get('due_date') || '').trim();
+      const orig = id ? getCard(id) : null;
+      if (dueVal && (!orig || dueVal !== orig.due_date)) payload.due_date = dueVal;
+    } else if (type === 'floating_grace') {
+      payload.grace_days = Number(fd.get('grace_days'));
+      payload.due_date = String(fd.get('due_date') || '').trim();
+      const spend = String(fd.get('spend_date') || '').trim();
+      if (spend) payload.spend_date = spend;
+    } else if (type === 'tranche_grace') {
+      payload.min_payment_reminder_day = Number(fd.get('min_payment_reminder_day'));
+      payload.min_payment_percent = String(fd.get('min_payment_percent') || '5').trim();
+      payload.min_payment_min = String(fd.get('min_payment_min') || '').trim();
+      payload.tranches = collectDatedRows(form, 'tranches');
+    } else if (type === 'kubyshka') {
+      payload.default_days = Number(fd.get('default_days'));
+      payload.due_date = String(fd.get('due_date') || '').trim();
+    } else if (type === 'installment_schedule') {
+      payload.schedule = collectDatedRows(form, 'schedule');
+      const offRaw = String(fd.get('off_schedule_amount') || '').trim();
+      payload.off_schedule_amount = offRaw === '' ? '' : round2(parseDecimal(offRaw));
+      payload.off_schedule_note = String(fd.get('off_schedule_note') || '').trim();
+    }
+
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveCard', payload);
+      closeModal();
+      haptic('success');
+      toast(id ? '✅ Карта обновлена' : '✅ Карта добавлена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitQuickEditForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const rawDebt = String(fd.get('debt') == null ? '' : fd.get('debt')).trim();
+    const debt = rawDebt === '' ? 0 : parseDecimal(rawDebt);
+    if (!Number.isFinite(debt) || debt < 0) {
+      toast('Некорректная сумма долга', 'error');
+      return;
+    }
+    const dueDate = String(fd.get('due_date') || '').trim();
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('quickEdit', {
+        id: id,
+        debt: round2(debt),
+        due_date: dueDate,
+      });
+      closeModal();
+      haptic('success');
+      toast('✅ Долг и дата обновлены');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitSpendForm(form) {
+    if (state.busy) return;
+    const id = Number(form.dataset.id);
+    const fd = new FormData(form);
+    const amount = parseDecimal(fd.get('amount'));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast('Укажите сумму траты больше нуля', 'error');
+      return;
+    }
+    const payload = { id: id, amount: round2(amount) };
+    const spendDate = String(fd.get('spend_date') || '').trim();
+    if (spendDate) payload.spend_date = spendDate;
+    const trancheDate = String(fd.get('tranche_date') || '').trim();
+    if (trancheDate) payload.tranche_date = trancheDate;
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('addSpending', payload);
+      closeModal();
+      haptic('success');
+      toast('➕ Долг увеличен на ' + fmtMoney(res.amount) + ' · новый долг ' + fmtMoney(res.card.debt));
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function reconcileSplitAction(id, action, btn) {
+    if (state.busy) return;
+    if (
+      action === 'distribute' &&
+      !window.confirm('Распределить разницу по будущим платежам графика?')
+    ) {
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('reconcileSplit', { id: id, action: action });
+      haptic('success');
+      toast(
+        action === 'distribute'
+          ? '🔀 Разница распределена по графику'
+          : '💼 Разница выделена как «вне графика»',
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function handleDeleteCard(id) {
+    const card = getCard(id);
+    if (!card) return;
+    if (!window.confirm('Удалить карту «' + card.name + '»? Это действие нельзя отменить.')) {
+      return;
+    }
+    if (state.busy) return;
+    state.busy = true;
+    try {
+      await callEndpoint('deleteCard', { id: Number(id) });
+      closeModal();
+      haptic('success');
+      toast('🗑 Карта удалена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function quickKubyshka(id) {
+    const card = getCard(id);
+    if (!card || state.busy) return;
+    state.busy = true;
+    try {
+      await callEndpoint('saveCard', {
+        id: Number(id),
+        action: 'start_kubyshka',
+        default_days: Number(card.default_days) || 6,
+      });
+      haptic('success');
+      toast('🏦 Кубышка взята на ' + (Number(card.default_days) || 6) + ' дн.');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function saveSavings(btn) {
+    if (state.busy) return;
+    const rateEl = document.getElementById('savings-rate');
+    const overrideEl = document.getElementById('savings-override');
+    const rate = parseDecimal(rateEl ? rateEl.value : '');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      toast('Ставка должна быть от 0 до 100%', 'error');
+      return;
+    }
+    const overrideRaw = overrideEl ? overrideEl.value.trim() : '';
+    let savingsOverride = null;
+    if (overrideRaw !== '') {
+      const val = parseDecimal(overrideRaw);
+      if (!Number.isFinite(val) || val < 0) {
+        toast('Некорректная сумма на счёте', 'error');
+        return;
+      }
+      savingsOverride = round2(val);
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSettings', {
+        rate: rate,
+        savings_override: savingsOverride,
+      });
+      haptic('success');
+      toast('💾 Ставка сохранена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function openBackupExportModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">💾 Экспорт бэкапа</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">JSON-файл содержит все карты, суммы и историю <b>в открытом виде</b>. Не пересылайте его в мессенджерах и не храните в облаке без защиты. Для хранения и переноса лучше скачать зашифрованный сейф.</div>' +
+      '<div class="field-hint">Зашифрованный файл <b>.enc</b> — это конверт <b>cardminder-vault-v1</b>; для его открытия понадобится ваша парольная фраза.</div>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="export-backup-encrypted">🔐 Скачать зашифрованный сейф (.enc)</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="export-backup-json">📄 Скачать JSON (не зашифрован)</button>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button></div>';
+    openModal(html);
+  }
+
+  async function exportJsonBackupStandalone(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('exportBackupFile', {});
+      const saved = await deliverFile(
+        res.filename || 'cardminder-backup.json',
+        res.mime || 'application/json',
+        res.content || '',
+      );
+      if (saved.cancelled) return;
+      if (saved.fallback) {
+        openFileShareModal(
+          saved.filename || res.filename || 'cardminder-backup.json',
+          saved.mime || res.mime || 'application/json',
+          saved.content || res.content || '',
+          'Файл бэкапа готов. Нажмите «Скачать / открыть» или «Поделиться», чтобы сохранить JSON.',
+        );
+        return;
+      }
+      if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+      haptic('success');
+      toast(
+        (saved.shared ? '📤 Бэкап передан: ' : '💾 Бэкап сохранён: ') +
+          (res.filename || 'cardminder-backup.json') +
+          ' (' +
+          (res.cards != null ? res.cards : 15) +
+          ' карт)',
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function downloadEncryptedBackup(btn) {
+    if (state.busy) return;
+    if (
+      !vaultSupport() ||
+      typeof window.CardMinderBackend.vault.exportEncrypted !== 'function'
+    ) {
+      toast('⚠️ Зашифрованный экспорт недоступен', 'error');
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await window.CardMinderBackend.vault.exportEncrypted();
+      const saved = await deliverFile(
+        res.filename || 'cardminder-vault.enc',
+        res.mime || 'application/octet-stream',
+        res.content || '',
+      );
+      if (saved.cancelled) return;
+      if (saved.fallback) {
+        openFileShareModal(
+          saved.filename || res.filename || 'cardminder-vault.enc',
+          saved.mime || res.mime || 'application/octet-stream',
+          saved.content || res.content || '',
+          'Зашифрованный сейф готов. Нажмите «Скачать / открыть» или «Поделиться».',
+        );
+        return;
+      }
+      if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+      haptic('success');
+      toast(
+        (saved.shared ? '🔐 Зашифрованный сейф передан: ' : '🔐 Зашифрованный сейф сохранён: ') +
+          (res.filename || 'cardminder-vault.enc'),
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function downloadBackup(btn) {
+    if (state.busy) return;
+    if (STANDALONE && vaultSupport()) {
+      openBackupExportModal();
+      return;
+    }
+    if (STANDALONE) {
+      await exportJsonBackupStandalone(btn);
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const data = await callEndpoint('exportData', {});
+      haptic('success');
+      toast(
+        '📤 Бэкап отправлен в чат с ботом (' +
+          (data.cards != null ? data.cards : 15) +
+          ' карт)',
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function exportIcs(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      if (STANDALONE) {
+        const res = await callEndpoint('exportIcsFile', { horizon: state.timelineHorizon });
+        const saved = await deliverFile(
+          res.filename || 'cardminder-notifications.ics',
+          res.mime || 'text/calendar',
+          res.content || '',
+          { iosCalendar: true, allowShare: false },
+        );
+        if (saved.cancelled) return;
+        if (saved.calendarOpened) {
+          haptic('success');
+          toast('📅 Открываем добавление в Календарь…');
+          return;
+        }
+        if (saved.fallback) {
+          openFileShareModal(
+            saved.filename || res.filename || 'cardminder-notifications.ics',
+            saved.mime || res.mime || 'text/calendar',
+            saved.content || res.content || '',
+            'Файл .ics готов. Нажмите «Скачать / открыть» или «Поделиться» и выберите «Календарь» / «Файлы».',
+          );
+          return;
+        }
+        if (!saved.saved) throw new Error(saved.message || 'Не удалось сохранить файл');
+        haptic('success');
+        toast(
+          (saved.shared ? '📅 .ics передан (' : '📅 .ics сохранён (') +
+            (res.events != null ? res.events : 0) +
+            ' событий на ' +
+            (res.horizon || state.timelineHorizon) +
+            ' дн.)',
+        );
+      } else {
+        const res = await callEndpoint('exportIcs', { horizon: state.timelineHorizon });
+        haptic('success');
+        toast(
+          '📅 .ics отправлен в чат (' +
+            (res.events != null ? res.events : 0) +
+            ' событий на ' +
+            (res.horizon || state.timelineHorizon) +
+            ' дн.)',
+        );
+      }
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveNotifySettings(btn) {
+    if (state.busy) return;
+    const hourEl = document.getElementById('notify-hour');
+    const reportEl = document.getElementById('notify-report');
+    const hour = hourEl ? Number(hourEl.value) : 10;
+    const reportEnabled = reportEl ? Boolean(reportEl.checked) : true;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSettings', {
+        notification_hour_msk: hour,
+        report_enabled: reportEnabled,
+      });
+      haptic('success');
+      toast('💾 Настройки уведомлений сохранены');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function sendTest(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('testNotify', {});
+      haptic('success');
+      toast(
+        APP_MODE === 'local'
+          ? '🔔 Тестовое уведомление показано'
+          : '🔔 Тестовое уведомление отправлено',
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  /* ---------------- События ---------------- */
+
+  function handleViewClick(e) {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === 'refresh') {
+      refresh();
+    } else if (action === 'set-owner') {
+      state.ownerFilter = btn.dataset.owner || 'all';
+      try {
+        localStorage.setItem('cardminder_owner_filter', state.ownerFilter);
+      } catch (err) {
+        debugLog('handleViewClick', err);
+      }
+      haptic('selection');
+      render();
+    } else if (action === 'set-horizon') {
+      state.timelineHorizon = Number(btn.dataset.days) || 90;
+      haptic('selection');
+      render();
+    } else if (action === 'export-ics') {
+      exportIcs(btn);
+    } else if (action === 'save-notify-settings') {
+      saveNotifySettings(btn);
+    } else if (action === 'undo-payment') {
+      undoLastPayment(btn.dataset.historyId, btn);
+    } else if (action === 'add-spend') {
+      openSpendModal(Number(btn.dataset.id));
+    } else if (action === 'quick-edit') {
+      openQuickEditModal(Number(btn.dataset.id));
+    } else if (action === 'toggle-urgent') {
+      state.urgentOnly = !state.urgentOnly;
+      haptic('selection');
+      render();
+    } else if (action === 'show-onboarding') {
+      openOnboardingModal();
+    } else if (action === 'split-distribute') {
+      reconcileSplitAction(Number(btn.dataset.id), 'distribute', btn);
+    } else if (action === 'split-separate') {
+      reconcileSplitAction(Number(btn.dataset.id), 'separate', btn);
+    } else if (action === 'pay') {
+      openPayModal(Number(btn.dataset.id));
+    } else if (action === 'edit-card') {
+      openEditModal(Number(btn.dataset.id));
+    } else if (action === 'edit-grace') {
+      openEditModal(Number(btn.dataset.id), { focusField: 'grace_days' });
+    } else if (action === 'add-card') {
+      openTemplatePickerModal();
+    } else if (action === 'setup-local') {
+      chooseLocalMode();
+    } else if (action === 'setup-server-connect') {
+      const urlEl = document.getElementById('setup-url');
+      const tokenEl = document.getElementById('setup-token');
+      const errEl = document.getElementById('setup-error');
+      connectServerTo(
+        urlEl ? urlEl.value : '',
+        tokenEl ? tokenEl.value : '',
+        errEl,
+        btn,
+      ).then(function (ok) {
+        if (ok) activateMode();
+      });
+    } else if (action === 'open-mode-settings') {
+      openModeSettingsModal();
+    } else if (action === 'kubyshka-quick') {
+      quickKubyshka(Number(btn.dataset.id));
+    } else if (action === 'save-savings') {
+      saveSavings(btn);
+    } else if (action === 'download-backup') {
+      downloadBackup(btn);
+    } else if (action === 'pick-import') {
+      importInput.click();
+    } else if (action === 'send-test') {
+      sendTest(btn);
+    } else if (action === 'vault-create') {
+      createVaultFromUi(btn);
+    } else if (action === 'vault-new-device-restore') {
+      state.newDeviceRestore = null;
+      openNewDeviceRestoreModal('');
+    } else if (action === 'vault-unlock') {
+      unlockVaultFromUi(btn);
+    } else if (action === 'vault-forgot') {
+      showVaultRecoveryScreen('info');
+    } else if (action === 'vault-reset-confirm') {
+      showVaultRecoveryScreen('confirm');
+    } else if (action === 'vault-back-unlock') {
+      openVaultGate();
+    } else if (action === 'vault-reset-do') {
+      resetVaultFromUi(btn);
+    } else if (action === 'vault-device-unlock') {
+      vaultUnlockWithDeviceFromUi(btn);
+    } else if (action === 'enable-device-unlock') {
+      enableDeviceUnlockFromUi(btn);
+    } else if (action === 'disable-device-unlock') {
+      disableDeviceUnlockFromUi(btn);
+    } else if (action === 'vault-reload') {
+      window.location.reload();
+    } else if (action === 'change-passphrase') {
+      openChangePassModal();
+    } else if (action === 'lock-vault') {
+      lockVaultNow();
+    } else if (action === 'logout-cardminder') {
+      openLogoutCardMinderModal();
+    } else if (action === 'open-owners-editor') {
+      openOwnersEditorModal();
+    } else if (action === 'yandex-oauth') {
+      startYandexOAuth();
+    } else if (action === 'yandex-token-modal') {
+      openYandexTokenModal();
+    } else if (action === 'yandex-sync-now') {
+      runYandexSync({});
+    } else if (action === 'yandex-backups') {
+      openYandexBackupsModal();
+    } else if (action === 'yandex-logout') {
+      logoutYandexFromUi(btn);
+    } else if (action === 'screen-diagnostics') {
+      openScreenDiagnosticsModal();
+    }
+  }
+
+  function handleModalClick(e) {
+    const el = e.target.closest('[data-modal-action]');
+    if (!el) return;
+    const action = el.dataset.modalAction;
+    if (action === 'backdrop') {
+      if (e.target === el) closeModal();
+    } else if (action === 'close') {
+      closeModal();
+    } else if (action === 'close-onboarding') {
+      markOnboardingSeen();
+      closeModal();
+    } else if (action === 'remove-row') {
+      const row = el.closest('.dated-row');
+      if (row) row.remove();
+    } else if (action === 'add-row') {
+      const kind = el.dataset.kind;
+      const container = modalRoot.querySelector('.dated-rows[data-kind="' + kind + '"]');
+      if (container) {
+        container.insertAdjacentHTML(
+          'beforeend',
+          kind === 'limit' ? limitRowHtml('', '') : datedRowHtml(kind, '', ''),
+        );
+        haptic('selection');
+      }
+    } else if (action === 'pick-template') {
+      const key = el.dataset.key;
+      const tpl = key && key !== 'blank' ? findCardTemplate(key) : null;
+      openEditModal(null, tpl ? { template: tpl.card } : {});
+    } else if (action === 'mode-local') {
+      if (!window.confirm('Перейти в локальный режим? Данные сервера останутся на сервере, локальные данные хранятся отдельно.')) return;
+      chooseLocalMode();
+    } else if (action === 'mode-server-connect') {
+      const urlEl = modalRoot.querySelector('#mode-url');
+      const tokenEl = modalRoot.querySelector('#mode-token');
+      const errEl = modalRoot.querySelector('#mode-error');
+      connectServerTo(
+        urlEl ? urlEl.value : '',
+        tokenEl ? tokenEl.value : '',
+        errEl,
+        el,
+      ).then(function (ok) {
+        if (ok) activateMode();
+      });
+    } else if (action === 'kubyshka-6') {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      const daysInput = modalRoot.querySelector('input[name="default_days"]');
+      const days = Number(daysInput && daysInput.value) || 6;
+      if (dueInput) {
+        dueInput.value = addDaysClient(todayStr(), days);
+        haptic('success');
+      }
+    } else if (action === 'focus-due') {
+      const dueInput = modalRoot.querySelector('input[name="due_date"]');
+      if (dueInput) {
+        dueInput.focus();
+        try {
+          dueInput.showPicker && dueInput.showPicker();
+        } catch (err) {
+          debugLog('handleModalClick', err);
+        }
+      }
+    } else if (action === 'sync-schedule-debt') {
+      const form = modalRoot.querySelector('#card-form');
+      if (!form) return;
+      const rows = collectDatedRows(form, 'schedule');
+      const sum = round2(
+        rows.reduce(function (acc, row) {
+          return acc + row.amount;
+        }, 0),
+      );
+      const debtInput = form.querySelector('input[name="debt"]');
+      if (debtInput) {
+        debtInput.value = String(sum);
+        const offInput = form.querySelector('input[name="off_schedule_amount"]');
+        if (offInput) offInput.value = '';
+        haptic('success');
+        toast('Долг по графику: ' + fmtMoney(sum));
+      }
+    } else if (action === 'distribute-schedule-local') {
+      const form = modalRoot.querySelector('#card-form');
+      if (!form) return;
+      const rows = form.querySelectorAll('.dated-rows[data-kind="schedule"] .dated-row');
+      const items = [];
+      Array.prototype.forEach.call(rows, function (row) {
+        const dateEl = row.querySelector('input[name="schedule_date"]');
+        const amountEl = row.querySelector('input[name="schedule_amount"]');
+        const amount = amountEl ? parseDecimal(amountEl.value) : NaN;
+        if (dateEl && dateEl.value && Number.isFinite(amount) && amount > 0) {
+          items.push({ amountEl: amountEl, amount: amount });
+        }
+      });
+      const debtInput = form.querySelector('input[name="debt"]');
+      const debtVal = debtInput ? parseDecimal(debtInput.value) : NaN;
+      if (!items.length) {
+        toast('Добавьте хотя бы одно списание в график', 'error');
+        return;
+      }
+      if (!Number.isFinite(debtVal) || debtVal <= 0) {
+        toast('Укажите долг больше нуля', 'error');
+        return;
+      }
+      const sum = items.reduce(function (acc, it) {
+        return acc + it.amount;
+      }, 0);
+      const factor = debtVal / sum;
+      let newSum = 0;
+      items.forEach(function (it, idx) {
+        let val = round2(it.amount * factor);
+        if (idx === items.length - 1) val = round2(debtVal - newSum);
+        else newSum = round2(newSum + val);
+        it.amountEl.value = String(val);
+      });
+      const offInput = form.querySelector('input[name="off_schedule_amount"]');
+      if (offInput) offInput.value = '';
+      haptic('success');
+      toast('Разница распределена по графику — нажмите «Сохранить»');
+    } else if (action === 'confirm-import') {
+      runImport();
+    } else if (action === 'delete-card') {
+      handleDeleteCard(el.dataset.id);
+    } else if (action === 'vault-change-submit') {
+      changePassFromModal(el);
+    } else if (action === 'vault-change-no-old') {
+      openSetNewPassModal();
+    } else if (action === 'vault-set-new-submit') {
+      setNewPassFromModal(el);
+    } else if (action === 'add-owner-row') {
+      addOwnerRow();
+    } else if (action === 'remove-owner-row') {
+      removeOwnerRow(el);
+    } else if (action === 'save-owners') {
+      saveOwnersFromModal(el);
+    } else if (action === 'owner-reassign-back') {
+      const draft = state.pendingOwnersSave;
+      state.pendingOwnersSave = null;
+      openOwnersEditorModal(draft, 'Выберите категорию для переноса карт удаляемых владельцев или верните владельца.');
+    } else if (action === 'confirm-owner-reassign') {
+      confirmOwnerReassign(el);
+    } else if (action === 'yandex-token-save') {
+      saveYandexTokenFromModal(el);
+    } else if (action === 'yandex-token-clear') {
+      clearYandexToken(el);
+    } else if (action === 'new-device-oauth') {
+      try {
+        sessionStorage.setItem(NEW_DEVICE_OAUTH_FLAG, '1');
+      } catch (err) {
+        debugLog('handleModalClick', err);
+      }
+      startYandexOAuth();
+    } else if (action === 'new-device-download') {
+      const tokenEl = modalRoot.querySelector('#new-device-token');
+      runNewDeviceDownload(tokenEl ? tokenEl.value : '', el);
+    } else if (action === 'new-device-restore') {
+      runNewDeviceRestore(el);
+    } else if (action === 'new-device-cancel') {
+      try {
+        if (
+          window.CardMinderBackend &&
+          window.CardMinderBackend.sync &&
+          typeof window.CardMinderBackend.sync.cancelNewDevice === 'function'
+        ) {
+          window.CardMinderBackend.sync.cancelNewDevice();
+        }
+      } catch (err) {
+        debugLog('handleModalClick', err);
+      }
+      state.newDeviceRestore = null;
+      closeModal();
+    } else if (action === 'sync-conflict-download') {
+      closeModal();
+      runYandexSync({ conflictChoice: 'download' });
+    } else if (action === 'sync-conflict-upload') {
+      closeModal();
+      runYandexSync({ conflictChoice: 'upload' });
+    } else if (action === 'sync-passphrase-submit') {
+      submitSyncPassphrase(el);
+    } else if (action === 'logout-cardminder-confirm') {
+      performLogoutCardMinder(el);
+    } else if (action === 'sync-restore-backup') {
+      const path = el.dataset.path || '';
+      closeModal();
+      if (path) runYandexRestore(path);
+    } else if (action === 'export-backup-encrypted') {
+      closeModal();
+      downloadEncryptedBackup();
+    } else if (action === 'export-backup-json') {
+      closeModal();
+      exportJsonBackupStandalone();
+    } else if (action === 'share-pending-file') {
+      const pending = state.pendingShareFile;
+      if (!pending || !pending.file || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+        toast('⚠️ «Поделиться» недоступно на этом устройстве', 'error');
+        return;
+      }
+      if (el) el.disabled = true;
+      navigator
+        .share({ files: [pending.file], title: pending.filename })
+        .then(function () {
+          haptic('success');
+          closeModal();
+          toast('📤 Файл передан');
+        })
+        .catch(function (err) {
+          if (el) el.disabled = false;
+          if (err && err.name === 'AbortError') return;
+          toast('⚠️ Не удалось открыть «Поделиться»', 'error');
+        });
+    }
+  }
+
+  function handleModalChange(e) {
+    const target = e.target;
+    if (target && target.name === 'mode') {
+      const partial = modalRoot.querySelector('#partial-fields');
+      if (partial) partial.classList.toggle('hidden', target.value !== 'partial');
+    }
+    if (target && target.id === 'card-type') {
+      updateTypeFields();
+    }
+  }
+
+  function handleModalSubmit(e) {
+    const form = e.target;
+    if (!form || !form.id) return;
+    if (form.id === 'pay-form') {
+      e.preventDefault();
+      submitPayForm(form);
+    } else if (form.id === 'spend-form') {
+      e.preventDefault();
+      submitSpendForm(form);
+    } else if (form.id === 'quick-form') {
+      e.preventDefault();
+      submitQuickEditForm(form);
+    } else if (form.id === 'card-form') {
+      e.preventDefault();
+      submitCardForm(form);
+    }
+  }
+
+  function init() {
+    initTelegram();
+    setupAutoLock();
+    const brandEl = document.querySelector('.brand');
+    if (brandEl) {
+      brandEl.addEventListener('click', function () {
+        if (IS_PWA) openScreenDiagnosticsModal();
+      });
+    }
+    window.CardMinderHandleBack = function () {
+      if (modalRoot.innerHTML.trim()) {
+        closeModal();
+        return true;
+      }
+      if (state.tab !== 'payments') {
+        switchTab('payments');
+        return true;
+      }
+      return false;
+    };
+    document.getElementById('refresh-btn').addEventListener('click', function () {
+      refresh();
+    });
+    tabbarEl.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-tab]');
+      if (btn) switchTab(btn.dataset.tab);
+    });
+    viewEl.addEventListener('click', handleViewClick);
+    viewEl.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'card-search') {
+        const val = e.target.value || '';
+        const len = val.length;
+        state.searchQuery = val;
+        const scroll = viewEl.scrollTop;
+        render();
+        const input = document.getElementById('card-search');
+        if (input) {
+          input.focus();
+          try {
+            input.setSelectionRange(len, len);
+          } catch (err) {
+            debugLog('init', err);
+          }
+        }
+        viewEl.scrollTop = scroll;
+        return;
+      }
+      if (e.target && (e.target.id === 'savings-rate' || e.target.id === 'savings-override')) {
+        updateSavingsPreview();
+      }
+    });
+    modalRoot.addEventListener('click', handleModalClick);
+    modalRoot.addEventListener('change', handleModalChange);
+    modalRoot.addEventListener('submit', handleModalSubmit);
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && modalRoot.innerHTML.trim()) closeModal();
+    });
+
+    // Pull-to-refresh (мобильные Telegram WebView)
+    let pullStartY = null;
+    let pullDelta = 0;
+    let pulling = false;
+    const resetPull = function () {
+      if (!pullEl) return;
+      pullEl.classList.remove('visible', 'ready');
+      pullEl.style.transform = '';
+      pullEl.textContent = 'Потяните для обновления';
+    };
+    viewEl.addEventListener(
+      'touchstart',
+      function (e) {
+        if (state.setup || modalRoot.innerHTML.trim()) return;
+        if (viewEl.scrollTop <= 0 && e.touches && e.touches.length === 1) {
+          pullStartY = e.touches[0].clientY;
+          pullDelta = 0;
+          pulling = false;
+        } else {
+          pullStartY = null;
+        }
+      },
+      { passive: true },
+    );
+    viewEl.addEventListener(
+      'touchmove',
+      function (e) {
+        if (pullStartY == null || !e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - pullStartY;
+        if (dy > 0 && viewEl.scrollTop <= 0) {
+          pullDelta = dy;
+          if (dy > 8) {
+            pulling = true;
+            if (e.cancelable) e.preventDefault();
+            if (pullEl) {
+              const offset = Math.min(84, dy * 0.55);
+              pullEl.classList.add('visible');
+              pullEl.classList.toggle('ready', dy >= 70);
+              pullEl.style.transform =
+                'translateX(-50%) translateY(' + (offset - 60) + 'px)';
+              pullEl.textContent =
+                dy >= 70 ? 'Отпустите для обновления' : 'Потяните для обновления';
+            }
+          }
+        } else if (dy < 0) {
+          pullStartY = null;
+        }
+      },
+      { passive: false },
+    );
+    viewEl.addEventListener(
+      'touchend',
+      function () {
+        if (pullStartY != null && pulling && pullDelta >= 70) {
+          if (pullEl) pullEl.textContent = 'Обновление…';
+          haptic('selection');
+          refresh().finally(function () {
+            resetPull();
+          });
+        } else {
+          resetPull();
+        }
+        pullStartY = null;
+        pullDelta = 0;
+        pulling = false;
+      },
+      { passive: true },
+    );
+
+    importInput.addEventListener('change', async function () {
+      const file = importInput.files && importInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch (err) {
+          toast('Файл не является корректным JSON', 'error');
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object') {
+          toast('Файл не похож на бэкап CardMinder', 'error');
+          return;
+        }
+        if (parsed.format === 'cardminder-vault-v1') {
+          await handleEncryptedImport(file.name || 'backup.enc', text);
+          return;
+        }
+        openImportPreviewModal(parsed, file.name || 'backup.json');
+      } catch (err) {
+        haptic('error');
+        toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      } finally {
+        importInput.value = '';
+      }
+    });
+
+    if (ANDROID_BRIDGE && !APP_MODE) {
+      showSetupScreen();
+    } else {
+      setAppModeUi();
+      if (vaultSupport()) openVaultGate();
+      else refresh();
+    }
+  }
+
+  const ONBOARDING_KEY = 'cardminder_onboarding_seen_v1';
+
+  function isOnboardingSeen() {
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) === '1';
+    } catch (err) {
+      return true;
+    }
+  }
+
+  function markOnboardingSeen() {
+    try {
+      localStorage.setItem(ONBOARDING_KEY, '1');
+    } catch (err) {
+      debugLog('markOnboardingSeen', err);
+    }
+  }
+
+  function maybeShowOnboarding() {
+    if (state.onboardingChecked) return;
+    state.onboardingChecked = true;
+    if (isOnboardingSeen()) return;
+    if (modalRoot.innerHTML.trim()) return;
+    openOnboardingModal();
+  }
+
+  function openOnboardingModal() {
+    const rules = [
+      ['📅 Фиксированный цикл', 'день выписки и день платежа в следующем месяце; выписка и текущий долг вне выписки хранятся отдельно, в день выписки текущий долг сам становится новой выпиской.'],
+      ['📆 Конец месяца − запас', 'дедлайн за N дней до последнего дня месяца (учитываются 28/29/30/31).'],
+      ['💳 Плавающий грейс', 'дата снятия + грейс (обычно 100 или 110 дней); после полного погашения карта ждёт новую трату.'],
+      ['🧩 Траншевый грейс (Сбер 120 дней)', 'список траншей со своими датами (обычно 25-е) и расчёт минимального платежа по проценту/минимуму.'],
+      ['🏦 Кубышка (Т-Банк)', 'возврат через 6 дней по умолчанию или любая своя дата; запускается в один тап.'],
+      ['🗓 График списаний (Яндекс Сплит)', 'даты и суммы платежей (1-е и 16-е); разницу с долгом можно распределить по графику или выделить как «вне графика».'],
+    ];
+    const rulesHtml = rules
+      .map(function (r) {
+        return '<div class="rule-item"><b>' + r[0] + '</b> — ' + r[1] + '</div>';
+      })
+      .join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">👋 Как работает CardMinder</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close-onboarding" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Коротко о типах карт:</div>' +
+      '<div class="rules-list">' +
+      rulesHtml +
+      '</div>' +
+      '<div class="section-heading">Уведомления</div>' +
+      '<div class="rules-list">' +
+      '<div class="rule-item">🔔 Один <b>дневной дайджест</b> в 10:00 МСК (время 09:00 / 10:00 / 12:00 настраивается в «Бэкап»).</div>' +
+      '<div class="rule-item">💰 Платежи: за <b>3/2/1 день и в день платежа</b>; Сплит — 2/1/0; Кубышка — 1/0; просрочка — ежедневно.</div>' +
+      '<div class="rule-item">💳 Лимиты Т-Банка — в день выписки и в ваши доп. дни; минимальный платёж Сбера — в выбранный день; отчёт по доходности — за 2 дня до конца месяца (можно отключить).</div>' +
+      '<div class="rule-item">' +
+      (STANDALONE
+        ? 'В приложении: кнопки <b>✅ Погасил полностью</b> / <b>✏️ Частично</b> на карточке и в форме оплаты.'
+        : 'Кнопки в уведомлении: <b>✅ Погасил полностью</b>, <b>✏️ Частично</b> (откроет нужную карту), <b>⏰ Отложить на завтра</b>.') +
+      '</div>' +
+      '<div class="rule-item">Во вкладке <b>«Уведомления»</b> — таймлайн на 30/90/180 дней и экспорт <b>.ics</b>' +
+      (STANDALONE ? ' в «Загрузки» (откроется в календаре).' : ' для календаря iPhone.') +
+      '</div>' +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="close-onboarding">Понятно, начать</button></div>';
+    openModal(html);
+  }
+
+  function openImportPreviewModal(parsed, filename) {
+    const data = parsed && parsed.backup && !Array.isArray(parsed.cards) ? parsed.backup : parsed;
+    if (!data || !Array.isArray(data.cards)) {
+      toast('В файле нет массива cards — это не бэкап CardMinder', 'error');
+      return;
+    }
+    const cardsCount = Array.isArray(data && data.cards) ? data.cards.length : 0;
+    const historyCount = Array.isArray(data && data.history) ? data.history.length : 0;
+    const savingsCount = Array.isArray(data && data.savings_history)
+      ? data.savings_history.length
+      : 0;
+    const rate =
+      data && data.settings && Number.isFinite(Number(data.settings.rate))
+        ? Number(data.settings.rate)
+        : null;
+    const names = Array.isArray(data && data.cards)
+      ? data.cards
+          .slice(0, 8)
+          .map(function (c) {
+            return '<li>' + esc((c && c.name) || '—') + '</li>';
+          })
+          .join('')
+      : '';
+    state.pendingImport = parsed;
+    state.pendingImportName = filename;
+    const html =
+      '<div class="modal-header"><div class="modal-title">Импорт из JSON</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="modal-info"><div>Файл: <b>' +
+      h`${filename}` +
+      '</b></div><div>Карт: <b>' +
+      cardsCount +
+      '</b> · история: <b>' +
+      historyCount +
+      '</b> · месяцев доходности: <b>' +
+      savingsCount +
+      '</b></div>' +
+      (rate != null ? '<div>Ставка в бэкапе: <b>' + esc(rate) + '%</b></div>' : '') +
+      (names ? '<div>Карты: <ul class="items-list">' + names + '</ul></div>' : '') +
+      '</div>' +
+      '<div class="error-box">Импорт полностью заменит текущие карты, настройки, историю платежей и доходности. При ошибке данные автоматически вернутся как были.</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="confirm-import">📥 Импортировать</button></div>';
+    openModal(html);
+  }
+
+  async function runImport() {
+    if (state.busy || state.pendingImport == null) return;
+    const parsed = state.pendingImport;
+    state.busy = true;
+    const btn = modalRoot.querySelector('[data-modal-action="confirm-import"]');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('importData', { backup: parsed });
+      state.pendingImport = null;
+      closeModal();
+      haptic('success');
+      toast('✅ Импортировано карт: ' + (res.cards || 0));
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function undoLastPayment(historyId, btn) {
+    if (state.busy) return;
+    if (!window.confirm('Отменить платёж и вернуть прежние долг/дату/график карты?')) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('undoPayment', { history_id: historyId || undefined });
+      haptic('success');
+      toast('↩ Платёж отменён');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  init();
