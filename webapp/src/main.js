@@ -1337,7 +1337,8 @@ import { debugLog } from './debug.js';
     }
   }
 
-  async function openVaultGate() {
+  async function openVaultGate(autoDeviceUnlock) {
+    if (autoDeviceUnlock === undefined) autoDeviceUnlock = true;
     if (!vaultSupport()) return false;
     state.vaultGate = true;
     state.setup = true;
@@ -1360,6 +1361,7 @@ import { debugLog } from './debug.js';
       await refreshDeviceUnlockState();
       const deviceInfo = state.deviceUnlock;
       if (
+        autoDeviceUnlock &&
         deviceInfo &&
         deviceInfo.enabled &&
         (deviceInfo.method === 'indexeddb-key' || deviceInfo.method === 'android-keystore')
@@ -1619,7 +1621,7 @@ import { debugLog } from './debug.js';
     state.error = null;
     state.busy = false;
     haptic('selection');
-    await openVaultGate();
+    await openVaultGate(false);
     toast('🔒 Сейф заблокирован');
   }
 

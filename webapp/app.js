@@ -1284,7 +1284,8 @@
       state.busy = false;
     }
   }
-  async function openVaultGate() {
+  async function openVaultGate(autoDeviceUnlock) {
+    if (autoDeviceUnlock === void 0) autoDeviceUnlock = true;
     if (!vaultSupport()) return false;
     state.vaultGate = true;
     state.setup = true;
@@ -1306,7 +1307,7 @@
     else if (status === "locked") {
       await refreshDeviceUnlockState();
       const deviceInfo = state.deviceUnlock;
-      if (deviceInfo && deviceInfo.enabled && (deviceInfo.method === "indexeddb-key" || deviceInfo.method === "android-keystore")) {
+      if (autoDeviceUnlock && deviceInfo && deviceInfo.enabled && (deviceInfo.method === "indexeddb-key" || deviceInfo.method === "android-keystore")) {
         try {
           const res = await window.CardMinderBackend.vault.unlockWithDevice();
           if (res && res.ok) {
@@ -1546,7 +1547,7 @@
     state.error = null;
     state.busy = false;
     haptic("selection");
-    await openVaultGate();
+    await openVaultGate(false);
     toast("🔒 Сейф заблокирован");
   }
   function openChangePassModal() {

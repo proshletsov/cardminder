@@ -206,6 +206,7 @@ check('Скрипты сборки и публичные тесты', () => {
   for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'vault-device-unlock', 'changePassphrase', 'lock-vault']) {
     assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
   }
+  assert(app.includes('openVaultGate(false)'), 'app.js: «Заблокировать сейчас» не отключает авто-разблокировку по устройству');
   for (const marker of [
     'navigator.share',
     'navigator.canShare',
