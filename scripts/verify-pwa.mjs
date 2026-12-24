@@ -147,10 +147,24 @@ check('SW-шаблон и PWA-регистрация', () => {
   const sw = read('webapp/sw.template.js');
   assert(sw.includes('__CACHE_VERSION__') && sw.includes('__PRECACHE__'), 'нет плейсхолдеров сборки');
   assert(sw.includes('skipWaiting') && sw.includes('clients.claim'), 'нет активации новой версии');
-  assert(sw.includes("req.mode === 'navigate'") && sw.includes('index.html'), 'нет офлайн-навигации');
+  assert(
+    sw.includes('precacheAll') &&
+      !sw.includes('cache.addAll(') &&
+      sw.includes('new URL(url, base)') &&
+      sw.includes('cache.put(new Request(absolute)'),
+    'SW: precache должен быть по абсолютным URL и без all-or-nothing cache.addAll',
+  );
+  assert(
+    sw.includes("req.mode === 'navigate'") &&
+      sw.includes("req.destination === 'document'") &&
+      sw.includes('ignoreSearch: true') &&
+      sw.includes('Response.error()'),
+    'SW: нет cache-first офлайн-навигации/ассетов',
+  );
   const reg = read('webapp/pwa-register.js');
   assert(reg.includes("register('./sw.js'") && reg.includes("scope: './'"), 'SW регистрируется не относительно');
   assert(reg.includes('updateViaCache') && reg.includes('controllerchange'), 'нет авто-обновления SW');
+  assert(reg.includes('startRegistration') && reg.includes('navigator.onLine'), 'SW регистрация не ранняя/без онлайн-проверки');
   const html = read('webapp/index.html');
   assert(html.includes('viewport-fit=cover'), 'index.html: нет viewport-fit=cover для iOS');
   assert(html.includes('!window.CARDMINDER_PWA'), 'index.html: Telegram-скрипт не отключён для PWA');

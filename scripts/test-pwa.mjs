@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -140,6 +141,262 @@ try {
   );
   const swCheck = spawnSync(process.execPath, ['--check', path.join(outA, 'sw.js')], { encoding: 'utf8' });
   eq(swCheck.status, 0, 'sw.js синтаксическая ошибка');
+  ok(
+    !swA.includes('cache.addAll(') &&
+      swA.includes('new URL(url, base)') &&
+      swA.includes('cache.put(new Request(absolute)') &&
+      swA.includes("destination === 'document'") &&
+      swA.includes('ignoreSearch: true'),
+    'sw.js: precache/навигация не устойчивы к офлайну на iOS',
+  );
+
+  /* 4b. Симуляция Service Worker: install → activate → офлайн-запуск */
+  const SW_URL = 'https://proshletsov.github.io/cardminder/sw.js';
+  const SCOPE = 'https://proshletsov.github.io/cardminder/';
+  function resolveUrl(input) {
+    if (input && typeof input === 'object' && input.url) return input.url;
+    return new URL(String(input), SW_URL).href;
+  }
+  class FakeRequest {
+    constructor(input, init) {
+      const opts = init || {};
+      this.url = resolveUrl(input);
+      this.method = (opts.method || (input && input.method) || 'GET').toUpperCase();
+      this.mode = opts.mode || (input && input.mode) || 'cors';
+      this.destination = opts.destination || (input && input.destination) || '';
+      this.cache = opts.cache || (input && input.cache) || 'default';
+    }
+    clone() {
+      return new FakeRequest(this.url, {
+        method: this.method,
+        mode: this.mode,
+        destination: this.destination,
+        cache: this.cache,
+      });
+    }
+  }
+  class FakeResponse {
+    constructor(body, init) {
+      const o = init || {};
+      this.body = String(body == null ? '' : body);
+      this.status = o.status == null ? 200 : o.status;
+      this.ok = this.status >= 200 && this.status < 300;
+      this.type = o.type || 'basic';
+      this.url = o.url || '';
+    }
+    async text() {
+      return this.body;
+    }
+    clone() {
+      return new FakeResponse(this.body, { status: this.status, type: this.type, url: this.url });
+    }
+    static error() {
+      return new FakeResponse('', { status: 0, type: 'error' });
+    }
+  }
+  function cleanUrl(url, ignoreSearch) {
+    return ignoreSearch ? String(url).split('?')[0] : String(url);
+  }
+  function makeSwEnv(swSource, options = {}) {
+    const missing = options.missing || [];
+    const cacheStores = new Map();
+    function makeCache(name) {
+      const store = new Map();
+      return {
+        store,
+        async put(req, res) {
+          store.set(resolveUrl(req), res.clone());
+        },
+        async match(req, opts) {
+          const target = cleanUrl(resolveUrl(req), opts && opts.ignoreSearch);
+          for (const [k, v] of store) {
+            if (cleanUrl(k, opts && opts.ignoreSearch) === target) return v.clone();
+          }
+          return undefined;
+        },
+      };
+    }
+    const cachesApi = {
+      async open(name) {
+        if (!cacheStores.has(name)) cacheStores.set(name, makeCache(name));
+        return cacheStores.get(name);
+      },
+      async keys() {
+        return [...cacheStores.keys()];
+      },
+      async delete(name) {
+        return cacheStores.delete(name);
+      },
+      async match(req, opts) {
+        for (const c of cacheStores.values()) {
+          const r = await c.match(req, opts);
+          if (r) return r;
+        }
+        return undefined;
+      },
+    };
+    let online = true;
+    const fetchCalls = [];
+    async function swFetch(input, init) {
+      const req = input instanceof FakeRequest ? input : new FakeRequest(input, init);
+      fetchCalls.push(req.url);
+      if (!online) throw new TypeError('Failed to fetch');
+      const u = new URL(req.url);
+      if (u.origin !== 'https://proshletsov.github.io') throw new TypeError('Failed to fetch');
+      let pathname = u.pathname;
+      if (pathname === '/cardminder/' || pathname === '/cardminder') pathname = '/cardminder/index.html';
+      const rel = pathname.startsWith('/cardminder/') ? pathname.slice('/cardminder/'.length) : '';
+      if (missing.includes(rel)) return new FakeResponse('not found', { status: 404 });
+      const full = path.join(outA, rel);
+      if (!rel || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+        return new FakeResponse('not found', { status: 404 });
+      }
+      return new FakeResponse(fs.readFileSync(full, 'utf8'), { status: 200, url: req.url });
+    }
+    const listeners = {};
+    let skipWaitingCalls = 0;
+    let claimCalls = 0;
+    const warnings = [];
+    const selfObj = {
+      location: { href: SW_URL, origin: 'https://proshletsov.github.io' },
+      registration: { scope: SCOPE },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      skipWaiting() {
+        skipWaitingCalls++;
+        return Promise.resolve();
+      },
+      clients: {
+        claim() {
+          claimCalls++;
+          return Promise.resolve();
+        },
+      },
+    };
+    const sandbox = {
+      self: selfObj,
+      caches: cachesApi,
+      fetch: swFetch,
+      Request: FakeRequest,
+      Response: FakeResponse,
+      URL,
+      console: {
+        warn: (...args) => warnings.push(args.join(' ')),
+        log: () => {},
+      },
+      Promise,
+      Error,
+      JSON,
+      Map,
+      Set,
+      Array,
+      Object,
+      String,
+      Number,
+      RegExp,
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(swSource, sandbox, { filename: 'sw.js' });
+    async function lifecycle(type) {
+      const waits = [];
+      const ev = {
+        waitUntil(p) {
+          waits.push(Promise.resolve(p));
+        },
+      };
+      for (const fn of listeners[type] || []) fn(ev);
+      await Promise.all(waits);
+    }
+    async function dispatchFetch(url, init) {
+      const req = new FakeRequest(url, init);
+      let responded = null;
+      const waits = [];
+      const ev = {
+        request: req,
+        respondWith(p) {
+          responded = Promise.resolve(p);
+        },
+        waitUntil(p) {
+          waits.push(Promise.resolve(p));
+        },
+      };
+      for (const fn of listeners.fetch || []) fn(ev);
+      if (!responded) return null;
+      const res = await responded;
+      await Promise.all(waits);
+      return res;
+    }
+    return {
+      caches: cachesApi,
+      cacheStores,
+      fetchCalls,
+      warnings,
+      install: () => lifecycle('install'),
+      activate: () => lifecycle('activate'),
+      fetch: dispatchFetch,
+      setOnline(v) {
+        online = Boolean(v);
+      },
+      stats: () => ({ skipWaitingCalls, claimCalls }),
+    };
+  }
+
+  const env = makeSwEnv(swA);
+  await env.install();
+  await env.activate();
+  eq(env.stats().skipWaitingCalls, 1, 'SW: install вызвал skipWaiting');
+  eq(env.stats().claimCalls, 1, 'SW: activate забрал клиентов');
+  ok(env.cacheStores.size === 1, 'SW: остался один кэш текущей версии');
+
+  // Офлайн: cold-launch с экрана «Домой» и все ассеты из кэша.
+  env.setOnline(false);
+  const callsBeforeOffline = env.fetchCalls.length;
+  const navRoot = await env.fetch(SCOPE, { mode: 'navigate', destination: 'document' });
+  ok(navRoot && navRoot.status === 200 && navRoot.body.includes('CARDMINDER_PWA'), 'SW офлайн: /cardminder/ не открывается из кэша');
+  const navIndex = await env.fetch(SCOPE + 'index.html', { mode: 'navigate', destination: 'document' });
+  ok(navIndex && navIndex.status === 200 && navIndex.body.includes('CARDMINDER_PWA'), 'SW офлайн: /index.html не открывается из кэша');
+  const navQuery = await env.fetch(SCOPE + '?source=pwa', { mode: 'navigate', destination: 'document' });
+  ok(navQuery && navQuery.status === 200 && navQuery.body.includes('CARDMINDER_PWA'), 'SW офлайн: /?source=pwa не открывается из кэша');
+  const cssOffline = await env.fetch(SCOPE + styleFile);
+  eq(cssOffline.status, 200, 'SW офлайн: CSS не отдан');
+  ok(cssOffline.body.includes('--toast-text'), 'SW офлайн: CSS из кэша неверный');
+  const appOffline = await env.fetch(SCOPE + appFile);
+  ok(appOffline.status === 200 && appOffline.body.includes('CARDMINDER_PWA'), 'SW офлайн: app.js не отдан');
+  const backendOffline = await env.fetch(SCOPE + backendFile);
+  ok(backendOffline.status === 200 && backendOffline.body.includes('CardMinderBackend'), 'SW офлайн: backend.js не отдан');
+  const iconOffline = await env.fetch(SCOPE + 'icons/icon-192.png');
+  eq(iconOffline.status, 200, 'SW офлайн: иконка не отдана');
+  eq(env.fetchCalls.length, callsBeforeOffline, 'SW офлайн: не должно быть сетевых запросов для кэшированных URL');
+  const unknownOffline = await env.fetch(SCOPE + 'missing-file.js');
+  eq(unknownOffline.status, 0, 'SW офлайн: неизвестный файл должен вернуть Response.error()');
+
+  // Онлайн: version.json идёт из сети, при офлайне — из кэша (если есть).
+  env.setOnline(true);
+  const versionOnline = await env.fetch(SCOPE + 'version.json');
+  eq(versionOnline.status, 200, 'SW онлайн: version.json из сети');
+
+  // Необязательный файл (иконка) не ломает install: ядро кэшируется, офлайн работает.
+  const optionalEnv = makeSwEnv(swA, { missing: ['icons/icon-maskable-512.png'] });
+  await optionalEnv.install();
+  await optionalEnv.activate();
+  ok(optionalEnv.warnings.length > 0, 'SW: пропуск необязательного файла не залогирован');
+  optionalEnv.setOnline(false);
+  const optNav = await optionalEnv.fetch(SCOPE, { mode: 'navigate', destination: 'document' });
+  ok(optNav && optNav.status === 200, 'SW: при пропуске иконки офлайн-запуск должен работать');
+
+  // Потеря обязательного ассета отменяет install (старый рабочий кэш не удаляется).
+  const coreEnv = makeSwEnv(swA, { missing: [appFile] });
+  await coreEnv.caches.open('cardminder-old-version');
+  let coreInstallErr = null;
+  try {
+    await coreEnv.install();
+  } catch (err) {
+    coreInstallErr = err;
+  }
+  ok(coreInstallErr && /обязательные файлы/.test(coreInstallErr.message), 'SW: отсутствие core-ассета должно отклонять install');
+  ok(coreEnv.cacheStores.has('cardminder-old-version'), 'SW: старый кэш должен сохраняться при неудачном install');
 
   /* 5. version.json и .nojekyll */
   const verA = JSON.parse(read(outA, 'version.json'));
