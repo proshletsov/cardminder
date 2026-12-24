@@ -60,6 +60,7 @@ const PUBLIC_FILES = [
   'scripts/build-app.mjs',
   'scripts/build-offline-bundle.mjs',
   'scripts/build-apk.sh',
+  'scripts/serve-pwa.mjs',
   'scripts/test-device-unlock.mjs',
   'scripts/test-format.mjs',
   'scripts/test-ics.mjs',
@@ -69,6 +70,8 @@ const PUBLIC_FILES = [
   'scripts/test-sync.mjs',
   'scripts/test-vault.mjs',
   'scripts/verify-pwa.mjs',
+  'tests/e2e.spec.mjs',
+  'playwright.config.mjs',
   'standalone/device-unlock.js',
   'standalone/local-backend-entry.js',
   'standalone/local-config.js',
@@ -195,7 +198,7 @@ check('Модульность UI и дедупликация хелперов', 
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'lint', 'format', 'format:check']) {
+  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');

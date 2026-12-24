@@ -23,6 +23,7 @@
     "check:app": "node scripts/build-app.mjs --check",
     "build:pwa": "node scripts/build-pwa.mjs",
     "build:apk": "bash scripts/build-apk.sh",
+    "test:e2e": "npm run build:pwa && playwright test",
     "lint": "eslint webapp/src scripts standalone tgcloud/lib",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -39,6 +40,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
     "@tgcloud/cli": "^0.3.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",

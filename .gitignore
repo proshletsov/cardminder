@@ -7,6 +7,11 @@ dist/
 dist-pwa/
 android/build/
 
+# Артефакты Playwright (E2E)
+test-results/
+playwright-report/
+tests/artifacts/
+
 # Публичный репозиторий: не коммитим секреты, реальные данные и legacy-код
 *.keystore
 *.jks

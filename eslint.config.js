@@ -34,7 +34,7 @@ export default [
     rules: baseRules,
   },
   {
-    files: ['scripts/**/*.mjs', 'standalone/**/*.{js,mjs}', 'tgcloud/lib/**/*.js'],
+    files: ['scripts/**/*.mjs', 'standalone/**/*.{js,mjs}', 'tgcloud/lib/**/*.js', 'tests/**/*.mjs', 'playwright.config.mjs'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
