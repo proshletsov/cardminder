@@ -1,9 +1,51 @@
 // Регистрация Service Worker PWA CardMinder.
 // Работает в подпапке GitHub Pages: все пути относительные (./).
 // При обновлении сборки SW активируется сразу и страница перезагружается один раз.
+// В Telegram Desktop SW не регистрируем (и снимаем ранее зарегистрированный):
+// WebView Telegram Desktop нестабильно работает с Service Worker.
 (function () {
   'use strict';
   if (!('serviceWorker' in navigator)) return;
+
+  function isTelegramDesktop() {
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && String(tg.platform || '').toLowerCase() === 'tdesktop') return true;
+      var raw = String((window.location && window.location.hash) || '') +
+        '&' +
+        String((window.location && window.location.search) || '');
+      return /[?&#]tgWebAppPlatform=tdesktop(?:&|#|$)/i.test(raw);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function unregisterAll() {
+    try {
+      if (typeof navigator.serviceWorker.getRegistrations !== 'function') return;
+      navigator.serviceWorker
+        .getRegistrations()
+        .then(function (regs) {
+          return Promise.all(
+            (regs || []).map(function (reg) {
+              try {
+                return reg.unregister().catch(function () {});
+              } catch (err) {
+                return Promise.resolve(false);
+              }
+            }),
+          );
+        })
+        .catch(function () {});
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  if (isTelegramDesktop()) {
+    unregisterAll();
+    return;
+  }
 
   var hadController = Boolean(navigator.serviceWorker.controller);
   var reloading = false;
@@ -17,6 +59,11 @@
 
   function startRegistration() {
     if (started) return;
+    // Платформа могла появиться из асинхронно загруженного telegram-web-app.js.
+    if (isTelegramDesktop()) {
+      unregisterAll();
+      return;
+    }
     started = true;
     navigator.serviceWorker
       .register('./sw.js', { scope: './', updateViaCache: 'none' })

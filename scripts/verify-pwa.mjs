@@ -191,13 +191,27 @@ check('SW-шаблон и PWA-регистрация', () => {
     sw.includes("req.mode === 'navigate'") &&
       sw.includes("req.destination === 'document'") &&
       sw.includes('ignoreSearch: true') &&
+      sw.includes('matchCachedIndex') &&
+      sw.includes('redirected') &&
       sw.includes('Response.error()'),
-    'SW: нет cache-first офлайн-навигации/ассетов',
+    'SW: нет безопасного cache-first/fallback навигации при redirect/ошибке fetch',
+  );
+  const navStart = sw.indexOf('async function handleNavigate');
+  const navEnd = sw.indexOf('async function handleAsset');
+  assert(
+    navStart >= 0 && navEnd > navStart && !sw.slice(navStart, navEnd).includes('return Response.error'),
+    'SW: handleNavigate не должен пробрасывать Response.error() (ERR_FAILED)',
   );
   const reg = read('webapp/pwa-register.js');
   assert(reg.includes("register('./sw.js'") && reg.includes("scope: './'"), 'SW регистрируется не относительно');
   assert(reg.includes('updateViaCache') && reg.includes('controllerchange'), 'нет авто-обновления SW');
   assert(reg.includes('startRegistration') && reg.includes('navigator.onLine'), 'SW регистрация не ранняя/без онлайн-проверки');
+  assert(
+    reg.includes('tgWebAppPlatform=tdesktop') &&
+      reg.includes('tdesktop') &&
+      reg.includes('unregister'),
+    'pwa-register.js: нет отказа/снятия SW в Telegram Desktop',
+  );
   const html = read('webapp/index.html');
   assert(html.includes('viewport-fit=cover'), 'index.html: нет viewport-fit=cover для iOS');
   assert(
@@ -231,6 +245,13 @@ check('Telegram Mini App окружение и уведомления', () => {
       main.includes('handleTelegramBack') &&
       main.includes('queueTelegramNotifications'),
     'main.js: нет интеграции Telegram-окружения/BackButton/напоминаний',
+  );
+  assert(
+    main.includes('tgWebAppPlatform=tdesktop') &&
+      main.includes('unregisterServiceWorkersForDesktop') &&
+      main.includes('getRegistrations') &&
+      main.includes('unregister'),
+    'main.js: нет снятия Service Worker в Telegram Desktop',
   );
   assert(
     main.includes('tg-notify-toggle') &&

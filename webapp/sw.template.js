@@ -59,11 +59,61 @@ async function precacheAll() {
   }
 }
 
-async function matchIndex() {
-  const cache = await openCache();
-  return (
-    (await cache.match(absUrl(INDEX_URL), { ignoreSearch: true })) ||
-    (await cache.match(absUrl(ROOT_URL), { ignoreSearch: true }))
+async function matchCachedIndex() {
+  const candidates = [INDEX_URL, ROOT_URL, './index.html', 'index.html'];
+  try {
+    const cache = await openCache();
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const cached = await cache.match(absUrl(candidates[i]), { ignoreSearch: true });
+        if (cached) return cached;
+      } catch (err) {
+        /* пробуем следующий вариант */
+      }
+    }
+  } catch (err) {
+    /* пробуем глобальный кэш ниже */
+  }
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      // caches.match по относительному/абсолютному URL — на случай другого имени кэша.
+      const cached =
+        (await caches.match(absUrl(candidates[i]), { ignoreSearch: true })) ||
+        (await caches.match(candidates[i], { ignoreSearch: true }));
+      if (cached) return cached;
+    } catch (err) {
+      /* пробуем следующий вариант */
+    }
+  }
+  return null;
+}
+
+async function handleNavigate(req) {
+  // Навигация: пробуем сеть, но любую ошибку/редирект/не-ok всегда закрываем
+  // закэшированным index.html из precache. Никогда не пробрасываем сетевую
+  // ошибку наружу — иначе Chromium/Telegram Desktop WebView получает ERR_FAILED.
+  let networkResponse = null;
+  try {
+    networkResponse = await fetch(req);
+  } catch (err) {
+    networkResponse = null;
+  }
+  if (
+    networkResponse &&
+    networkResponse.ok &&
+    !networkResponse.redirected &&
+    networkResponse.type !== 'opaque' &&
+    networkResponse.type !== 'opaqueredirect'
+  ) {
+    return networkResponse;
+  }
+  const cached = await matchCachedIndex();
+  if (cached) return cached;
+  if (networkResponse && !networkResponse.redirected) return networkResponse;
+  // Крайний случай (кэш пуст): отдаём безопасную HTML-заглушку вместо сетевой ошибки.
+  return new Response(
+    '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>CardMinder</title></head><body><p>CardMinder: нет сети и сохранённой копии. Откройте приложение один раз с интернетом.</p></body></html>',
+    { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
   );
 }
 
@@ -99,20 +149,6 @@ self.addEventListener('message', function (event) {
     self.skipWaiting();
   }
 });
-
-async function handleNavigate(req) {
-  try {
-    const cached = await matchIndex();
-    if (cached) return cached;
-  } catch (err) {
-    /* пробуем сеть */
-  }
-  try {
-    return await fetch(req);
-  } catch (err) {
-    return Response.error();
-  }
-}
 
 async function handleAsset(req) {
   try {

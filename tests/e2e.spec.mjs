@@ -79,9 +79,37 @@ test('PWA: загрузка → сейф → карта → SW offline', async (
   });
   await context.setOffline(false);
 
-  // 7. PWA с экрана «Домой» не должна тянуть внешний telegram-web-app.js.
+  // 6b. PWA с экрана «Домой» не тянула внешний telegram-web-app.js (до Telegram Desktop шага).
   expect(telegramRequests).toEqual([]);
-  // 8. Без необработанных исключений страницы.
+
+  // 6c. Telegram Desktop + повторный переход с длинным #tgWebAppData:
+  // SW не должен отдавать ERR_FAILED (даже если navigation fetch падает),
+  // а на tdesktop SW обязан сняться (unregister).
+  const longTgData =
+    '#tgWebAppData=' +
+    encodeURIComponent(
+      'user=' +
+        encodeURIComponent(JSON.stringify({ id: 777, first_name: 'Desktop' })) +
+        '&auth_date=1&hash=' +
+        'a'.repeat(64),
+    ) +
+    '&tgWebAppPlatform=tdesktop&tgWebAppVersion=8.0';
+  await context.setOffline(true);
+  await page.goto('/?reopen=1' + longTgData, { waitUntil: 'load' });
+  await expect(page.locator('.card-name', { hasText: 'Тестовая карта' })).toBeVisible({
+    timeout: 20000,
+  });
+  await context.setOffline(false);
+  await page.waitForFunction(
+    async function () {
+      if (!navigator.serviceWorker || !navigator.serviceWorker.getRegistrations) return true;
+      return (await navigator.serviceWorker.getRegistrations()).length === 0;
+    },
+    null,
+    { timeout: 10000 },
+  );
+
+  // 7. Без необработанных исключений страницы.
   expect(pageErrors).toEqual([]);
   const jsErrors = consoleErrors.filter(function (m) {
     return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);

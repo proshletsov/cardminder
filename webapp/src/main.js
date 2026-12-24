@@ -429,7 +429,47 @@ import {
     else if (state.tab !== 'payments') switchTab('payments');
   }
 
+  function isTelegramDesktopEnv() {
+    try {
+      if (tg && String(tg.platform || '').toLowerCase() === 'tdesktop') return true;
+      const raw =
+        String((window.location && window.location.hash) || '') +
+        '&' +
+        String((window.location && window.location.search) || '');
+      return /[?&#]tgWebAppPlatform=tdesktop(?:&|#|$)/i.test(raw);
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function unregisterServiceWorkersForDesktop() {
+    if (!isTelegramDesktopEnv()) return false;
+    try {
+      if (
+        navigator.serviceWorker &&
+        typeof navigator.serviceWorker.getRegistrations === 'function'
+      ) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then(function (regs) {
+            (regs || []).forEach(function (reg) {
+              try {
+                reg.unregister().catch(function () {});
+              } catch (err) {
+                /* ignore */
+              }
+            });
+          })
+          .catch(function () {});
+      }
+    } catch (err) {
+      debugLog('unregisterServiceWorkersForDesktop', err);
+    }
+    return true;
+  }
+
   function initTelegram() {
+    unregisterServiceWorkersForDesktop();
     tg = getTg();
     if (!tg) {
       if (STANDALONE) initStandaloneTheme();

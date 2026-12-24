@@ -172,6 +172,16 @@ try {
       swA.includes('ignoreSearch: true'),
     'sw.js: precache/навигация не устойчивы к офлайну на iOS',
   );
+  ok(
+    swA.includes('matchCachedIndex') &&
+      swA.includes('networkResponse.redirected') &&
+      swA.includes("networkResponse.type !== 'opaqueredirect'"),
+    'sw.js: navigation не проверяет redirect/падение fetch',
+  );
+  const navBlockStart = swA.indexOf('async function handleNavigate');
+  const navBlockEnd = swA.indexOf('async function handleAsset');
+  const navBlock = navBlockStart >= 0 && navBlockEnd > navBlockStart ? swA.slice(navBlockStart, navBlockEnd) : '';
+  ok(navBlock && !navBlock.includes('return Response.error'), 'sw.js: handleNavigate не должен возвращать Response.error()');
 
   /* 4b. Симуляция Service Worker: install → activate → офлайн-запуск */
   const SW_URL = 'https://proshletsov.github.io/cardminder/sw.js';
@@ -206,12 +216,18 @@ try {
       this.ok = this.status >= 200 && this.status < 300;
       this.type = o.type || 'basic';
       this.url = o.url || '';
+      this.redirected = Boolean(o.redirected);
     }
     async text() {
       return this.body;
     }
     clone() {
-      return new FakeResponse(this.body, { status: this.status, type: this.type, url: this.url });
+      return new FakeResponse(this.body, {
+        status: this.status,
+        type: this.type,
+        url: this.url,
+        redirected: this.redirected,
+      });
     }
     static error() {
       return new FakeResponse('', { status: 0, type: 'error' });
@@ -222,6 +238,7 @@ try {
   }
   function makeSwEnv(swSource, options = {}) {
     const missing = options.missing || [];
+    const fetchOverride = options.fetchOverride || null;
     const cacheStores = new Map();
     function makeCache(name) {
       const store = new Map();
@@ -263,6 +280,11 @@ try {
     async function swFetch(input, init) {
       const req = input instanceof FakeRequest ? input : new FakeRequest(input, init);
       fetchCalls.push(req.url);
+      if (fetchOverride) {
+        const overridden = await fetchOverride(req);
+        if (overridden === 'throw') throw new TypeError('Failed to fetch');
+        if (overridden) return overridden;
+      }
       if (!online) throw new TypeError('Failed to fetch');
       const u = new URL(req.url);
       if (u.origin !== 'https://proshletsov.github.io') throw new TypeError('Failed to fetch');
@@ -375,13 +397,14 @@ try {
 
   // Офлайн: cold-launch с экрана «Домой» и все ассеты из кэша.
   env.setOnline(false);
-  const callsBeforeOffline = env.fetchCalls.length;
   const navRoot = await env.fetch(SCOPE, { mode: 'navigate', destination: 'document' });
   ok(navRoot && navRoot.status === 200 && navRoot.body.includes('CARDMINDER_PWA'), 'SW офлайн: /cardminder/ не открывается из кэша');
   const navIndex = await env.fetch(SCOPE + 'index.html', { mode: 'navigate', destination: 'document' });
   ok(navIndex && navIndex.status === 200 && navIndex.body.includes('CARDMINDER_PWA'), 'SW офлайн: /index.html не открывается из кэша');
   const navQuery = await env.fetch(SCOPE + '?source=pwa', { mode: 'navigate', destination: 'document' });
   ok(navQuery && navQuery.status === 200 && navQuery.body.includes('CARDMINDER_PWA'), 'SW офлайн: /?source=pwa не открывается из кэша');
+  ok(env.fetchCalls.length >= 3, 'SW: навигация должна пытаться сходить в сеть перед fallback-кэшем');
+  const callsAfterNav = env.fetchCalls.length;
   const cssOffline = await env.fetch(SCOPE + styleFile);
   eq(cssOffline.status, 200, 'SW офлайн: CSS не отдан');
   ok(cssOffline.body.includes('--toast-text'), 'SW офлайн: CSS из кэша неверный');
@@ -391,9 +414,44 @@ try {
   ok(backendOffline.status === 200 && backendOffline.body.includes('CardMinderBackend'), 'SW офлайн: backend.js не отдан');
   const iconOffline = await env.fetch(SCOPE + 'icons/icon-192.png');
   eq(iconOffline.status, 200, 'SW офлайн: иконка не отдана');
-  eq(env.fetchCalls.length, callsBeforeOffline, 'SW офлайн: не должно быть сетевых запросов для кэшированных URL');
+  eq(env.fetchCalls.length, callsAfterNav, 'SW офлайн: ассеты должны браться из кэша без сети');
   const unknownOffline = await env.fetch(SCOPE + 'missing-file.js');
   eq(unknownOffline.status, 0, 'SW офлайн: неизвестный файл должен вернуть Response.error()');
+
+  // Навигация с редиректом или упавшим fetch всё равно отдаёт cached index (без ERR_FAILED).
+  const redirectEnv = makeSwEnv(swA, {
+    fetchOverride: (req) =>
+      req.mode === 'navigate'
+        ? new FakeResponse('<html>redirect</html>', {
+            status: 200,
+            redirected: true,
+            url: 'https://proshletsov.github.io/cardminder/login',
+          })
+        : undefined,
+  });
+  await redirectEnv.install();
+  await redirectEnv.activate();
+  const navRedirect = await redirectEnv.fetch(SCOPE + '?reopen=1', {
+    mode: 'navigate',
+    destination: 'document',
+  });
+  ok(
+    navRedirect && navRedirect.status === 200 && navRedirect.body.includes('CARDMINDER_PWA'),
+    'SW: redirected navigation должен отдавать cached index.html',
+  );
+  const throwEnv = makeSwEnv(swA, {
+    fetchOverride: (req) => (req.mode === 'navigate' ? 'throw' : undefined),
+  });
+  await throwEnv.install();
+  await throwEnv.activate();
+  const navThrow = await throwEnv.fetch(SCOPE + '?reopen=1', {
+    mode: 'navigate',
+    destination: 'document',
+  });
+  ok(
+    navThrow && navThrow.status === 200 && navThrow.body.includes('CARDMINDER_PWA'),
+    'SW: упавший navigation fetch должен отдавать cached index.html',
+  );
 
   // Онлайн: version.json идёт из сети, при офлайне — из кэша (если есть).
   env.setOnline(true);
