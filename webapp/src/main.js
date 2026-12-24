@@ -238,6 +238,14 @@ import {
     return 'all';
   }
 
+  function isEndOfMonthCardType(type) {
+    return type === 'end_of_month_offset' || type === 'end_of_month';
+  }
+
+  function isTrancheCardType(type) {
+    return type === 'tranche_grace' || type === 'tranche_monthly';
+  }
+
   function findCardTemplate(key) {
     for (let i = 0; i < CARD_TEMPLATES.length; i++) {
       if (CARD_TEMPLATES[i].key === key) return CARD_TEMPLATES[i];
@@ -3003,7 +3011,7 @@ import {
 
   function renderItemsDetails(card) {
     if (!Array.isArray(card.next_items) || !card.next_items.length) return '';
-    const label = card.type === 'tranche_grace' ? 'Транши' : 'График списаний';
+    const label = isTrancheCardType(card.type) ? 'Транши' : 'График списаний';
     const rows = card.next_items
       .map(function (item) {
         return (
@@ -3079,7 +3087,7 @@ import {
           '</div>'
         : '';
     const minPayLine =
-      c.type === 'tranche_grace' && c.min_payment_amount != null
+      c.min_payment_amount != null
         ? '<div class="card-note">Мин. платёж ~ ' +
           fmtMoney(c.min_payment_amount) +
           ' (' +
@@ -3095,6 +3103,46 @@ import {
             : '') +
           '</div>'
         : '';
+    const cashCfg = c.cash_allowance && typeof c.cash_allowance === 'object' ? c.cash_allowance : {};
+    const cashLimit = Number(
+      c.cash_allowance_limit != null
+        ? c.cash_allowance_limit
+        : c.cash_allowance_is_first_month && Number(cashCfg.first_month_limit) > 0
+          ? cashCfg.first_month_limit
+          : cashCfg.monthly_limit,
+    );
+    let cashLine = '';
+    if (Number.isFinite(cashLimit) && cashLimit > 0) {
+      const cashRemain =
+        c.cash_allowance_remaining != null
+          ? Number(c.cash_allowance_remaining)
+          : Math.max(0, cashLimit - (Number(c.cash_allowance_used) || 0));
+      const channelsText =
+        cashCfg.allowed_channels === 'atm'
+          ? 'снятие наличных'
+          : cashCfg.allowed_channels === 'transfer'
+            ? 'переводы'
+            : 'снятие и переводы';
+      const resetText =
+        cashCfg.reset_type === 'billing'
+          ? 'сброс в день выписки'
+          : 'сброс 1-го числа';
+      cashLine =
+        '<div class="card-note cash-allowance-note' +
+        (c.cash_allowance_exceeded ? ' danger' : '') +
+        '">💸 Вывод в грейс (' +
+        channelsText +
+        '): осталось ' +
+        fmtMoney(cashRemain) +
+        ' из ' +
+        fmtMoney(cashLimit) +
+        ' · ' +
+        resetText +
+        (c.cash_allowance_is_first_month && Number(cashCfg.first_month_limit) > 0
+          ? ' · лимит 1-го месяца'
+          : '') +
+        '</div>';
+    }
     const isKub = c.type === 'kubyshka';
     let kubHint = '';
     if (isKub && !c.active) {
@@ -3167,6 +3215,7 @@ import {
       '</div>' +
       noteLine +
       limitLine +
+      cashLine +
       fixedSplitLine +
       minPayLine +
       scheduleDiffLine +
@@ -3958,7 +4007,7 @@ import {
         ? 'Ближайший дедлайн'
         : card.type === 'kubyshka'
           ? 'Дата возврата'
-          : card.type === 'tranche_grace'
+          : isTrancheCardType(card.type)
             ? 'Дата ближайшего транша'
             : card.type === 'installment_schedule'
               ? 'Дата ближайшего списания'
@@ -4003,14 +4052,36 @@ import {
         esc(todayStr()) +
         '"><div class="field-hint">Если карта ждёт новую трату или указана дата — дедлайн = дата траты + ' +
         (Number(card.grace_days) || 100) +
-        ' дн.</div></div>';
+        ' дн.' +
+        (Number(card.grace_start_day) > 0
+          ? ' (или ' + esc(card.grace_start_day) + '-е число месяца траты + грейс)'
+          : '') +
+        '.</div></div>';
     } else if (card.type === 'tranche_grace') {
       extra =
         '<div class="field"><label>Дата транша (опционально)</label><input name="tranche_date" type="date"><div class="field-hint">Если не указать — транш попадёт на ближайшее 25-е число.</div></div>';
+    } else if (card.type === 'tranche_monthly') {
+      extra =
+        '<div class="field"><label>Дата покупки</label><input name="spend_date" type="date" value="' +
+        esc(todayStr()) +
+        '"><div class="field-hint">Транш создастся на дату покупки + срок по правилу карты.</div></div>';
     } else if (card.type === 'fixed_cycle') {
       extra =
         '<div class="field-hint">Трата увеличит текущий долг вне выписки; в день выписки (раз в месяц) он автоматически перейдёт в новую выписку к оплате.</div>';
+    } else if (card.type === 'installment_schedule' && card.installment_rule) {
+      extra =
+        '<div class="field"><label>Дата покупки</label><input name="spend_date" type="date" value="' +
+        esc(todayStr()) +
+        '"><div class="field-hint">Для рассрочки по правилу платежи добавятся в график автоматически.</div></div>';
     }
+    const cashInfo =
+      Number(card.cash_allowance_limit) > 0
+        ? '<div>💸 Вывод в грейс: осталось <b>' +
+          fmtMoney(card.cash_allowance_remaining) +
+          '</b> из <b>' +
+          fmtMoney(card.cash_allowance_limit) +
+          '</b></div>'
+        : '';
     const html =
       '<div class="modal-header"><div class="modal-title">+ Трата / увеличить долг</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
@@ -4020,11 +4091,18 @@ import {
       esc(card.owner_label) +
       '</div><div>Текущий долг: <b>' +
       fmtMoney(card.debt) +
-      '</b></div></div>' +
+      '</b></div>' +
+      cashInfo +
+      '</div>' +
       '<form id="spend-form" class="modal-form" data-id="' +
       card.id +
       '">' +
       '<div class="field"><label>Сумма траты, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" required placeholder="например 5000"></div>' +
+      '<div class="field"><label>Тип операции</label><select name="operation_type">' +
+      '<option value="purchase">Покупка (обычная трата)</option>' +
+      '<option value="atm">Снятие наличных</option>' +
+      '<option value="transfer">Перевод</option>' +
+      '</select><div class="field-hint">Снятие наличных и переводы могут расходовать бесплатный лимит вывода в грейс.</div></div>' +
       extra +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="submit" class="btn btn-primary">➕ Добавить</button></div>' +
@@ -4038,7 +4116,7 @@ import {
     const initialMode = opts && opts.mode === 'partial' ? 'partial' : 'full';
     let targetHtml = '';
     if (
-      (card.type === 'tranche_grace' || card.type === 'installment_schedule') &&
+      (isTrancheCardType(card.type) || card.type === 'installment_schedule') &&
       Array.isArray(card.next_items) &&
       card.next_items.length
     ) {
@@ -4124,6 +4202,23 @@ import {
         '<div class="field"><label>День платежа</label><input name="due_day" type="number" min="1" max="31" value="' +
         (Number(c.due_day) || 3) +
         '"></div></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Циклов в грейсе</label><input name="grace_cycles" type="number" min="1" max="240" value="' +
+        (Number(c.grace_cycles) || 1) +
+        '"></div>' +
+        '<div class="field"><label>Доп. дней к дедлайну</label><input name="extra_days" type="number" min="0" max="3650" value="' +
+        (Number(c.extra_days) || 0) +
+        '"></div></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Доп. календарных месяцев</label><input name="grace_calendar_months" type="number" min="0" max="240" value="' +
+        (Number(c.grace_calendar_months) || 0) +
+        '"></div>' +
+        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="например 5" value="' +
+        esc(c.min_payment_percent != null ? c.min_payment_percent : '') +
+        '"></div></div>' +
+        '<div class="field"><label>День напоминания о мин. платеже (опц.)</label><input name="min_payment_reminder_day" type="number" min="1" max="31" placeholder="день месяца" value="' +
+        (Number(c.min_payment_reminder_day) || '') +
+        '"></div>' +
         '<div class="field"><label>Ближайший дедлайн</label><input name="next_due_date" type="date" value="' +
         esc(c.next_due_date || '') +
         '"></div>' +
@@ -4134,7 +4229,7 @@ import {
         '<div class="field"><label>Текущий долг вне выписки, ₽</label><input name="current_amount" type="number" step="0.01" inputmode="decimal" value="' +
         esc(c.current_amount != null ? c.current_amount : 0) +
         '"></div></div>' +
-        '<div class="field-hint">Общий долг = выписка + текущий долг вне выписки. В день выписки текущий долг автоматически переходит в новую выписку.</div>' +
+        '<div class="field-hint">Общий долг = выписка + текущий долг вне выписки. В день выписки текущий долг автоматически переходит в новую выписку. Циклы/дни задают длину грейса (1 цикл = базовый месяц).</div>' +
         '<div class="section-heading">Напоминания об обновлении лимита переводов</div>' +
         '<div class="field-hint">В день выписки уведомление приходит всегда (строка с этим днём добавляется автоматически). Дополнительные строки — день месяца и сумма лимита для доп. снятий; сумму можно не указывать.</div>' +
         '<div class="dated-rows" data-kind="limit">' +
@@ -4143,7 +4238,7 @@ import {
         '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="limit">+ Добавить напоминание о лимите</button>'
       );
     }
-    if (type === 'end_of_month_offset') {
+    if (isEndOfMonthCardType(type)) {
       return (
         '<div class="field-row">' +
         '<div class="field"><label>Запас дней до конца месяца</label><input name="offset_days" type="number" min="0" max="30" value="' +
@@ -4164,20 +4259,58 @@ import {
         '<div class="field"><label>Дедлайн</label><input name="due_date" type="date" value="' +
         esc(c.due_date || '') +
         '"></div></div>' +
-        '<div class="field"><label>Новая дата снятия (опционально)</label><input name="spend_date" type="date" value=""><div class="field-hint">Если указать — дедлайн автоматически = дата снятия + грейс. При полном погашении карта переходит в «Ожидает новой траты».</div></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Старт грейса, день месяца (опц.)</label><input name="grace_start_day" type="number" min="1" max="31" placeholder="от даты покупки" value="' +
+        (Number(c.grace_start_day) || '') +
+        '"></div>' +
+        '<div class="field"><label>День мин. платежа (опц.)</label><input name="min_payment_day" type="number" min="1" max="31" placeholder="день месяца" value="' +
+        (Number(c.min_payment_day) || '') +
+        '"></div></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="например 5" value="' +
+        esc(c.min_payment_percent != null ? c.min_payment_percent : '') +
+        '"></div>' +
+        '<div class="field"><label>Мин. сумма платежа, ₽ (опц.)</label><input name="min_payment_min" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
+        (Number(c.min_payment_min) > 0 ? esc(c.min_payment_min) : '') +
+        '"></div></div>' +
+        '<div class="field"><label>Новая дата снятия (опционально)</label><input name="spend_date" type="date" value=""><div class="field-hint">Если указать — дедлайн автоматически = дата снятия + грейс (или 1-е число месяца снятия + грейс для ВТБ). При полном погашении карта переходит в «Ожидает новой траты».</div></div>' +
         (Number(c.debt) <= 0.005
           ? '<div class="field-hint">Сейчас карта ожидает новой траты: укажите сумму долга и дату снятия.</div>'
           : '')
       );
     }
-    if (type === 'tranche_grace') {
+    if (isTrancheCardType(type)) {
       const tranches = Array.isArray(c.tranches) ? c.tranches : [];
       const rows = tranches.length
-        ? tranches.map(function (t) {
-            return datedRowHtml('tranches', t.date, t.amount);
-          }).join('')
+        ? tranches
+            .map(function (t) {
+              return datedRowHtml('tranches', t.date, t.amount);
+            })
+            .join('')
         : datedRowHtml('tranches', '', '');
+      const isMonthly = type === 'tranche_monthly';
+      const monthlyRule = isMonthly
+        ? '<div class="section-heading">Правило помесячного транша</div>' +
+          '<div class="field-row">' +
+          '<div class="field"><label>Месяцев трат</label><input name="spend_window_months" type="number" min="0" max="24" value="' +
+          (c.spend_window_months != null ? Number(c.spend_window_months) : 1) +
+          '"></div>' +
+          '<div class="field"><label>Месяцев на погашение</label><input name="repay_months" type="number" min="0" max="120" value="' +
+          (c.repay_months != null ? Number(c.repay_months) : 3) +
+          '"></div></div>' +
+          '<div class="field-row">' +
+          '<div class="field"><label>Дней трат (для 30+90)</label><input name="spend_window_days" type="number" min="0" max="365" value="' +
+          (Number(c.spend_window_days) || 0) +
+          '"></div>' +
+          '<div class="field"><label>Дней на погашение</label><input name="repay_days" type="number" min="0" max="3650" value="' +
+          (Number(c.repay_days) || 0) +
+          '"></div></div>' +
+          '<div class="checkbox-row"><input type="checkbox" name="calendar_months" id="tranche-calendar-months"' +
+          (c.calendar_months === false ? '' : ' checked') +
+          '><label for="tranche-calendar-months">Календарные месяцы</label></div>'
+        : '';
       return (
+        monthlyRule +
         '<div class="field-row">' +
         '<div class="field"><label>День напоминания о мин. платеже</label><input name="min_payment_reminder_day" type="number" min="1" max="31" value="' +
         (Number(c.min_payment_reminder_day) || 27) +
@@ -4193,7 +4326,11 @@ import {
         rows +
         '</div>' +
         '<button type="button" class="btn btn-ghost" data-modal-action="add-row" data-kind="tranches">+ Добавить транш</button>' +
-        '<div class="field-hint">Дедлайны траншей обычно 25-го числа каждого месяца. После 26-го числа бот напомнит проверить минимальный платёж.</div>'
+        '<div class="field-hint">' +
+        (isMonthly
+          ? 'Дата транша = дата покупки + месяцев трат + месяцев на погашение (или дней). Транши можно добавлять и вручную.'
+          : 'Дедлайны траншей обычно 25-го числа каждого месяца. После 26-го числа бот напомнит проверить минимальный платёж.') +
+        '</div>'
       );
     }
     if (type === 'kubyshka') {
@@ -4217,12 +4354,41 @@ import {
     }
     if (type === 'installment_schedule') {
       const schedule = Array.isArray(c.schedule) ? c.schedule : [];
+      const rule = c.installment_rule && typeof c.installment_rule === 'object' ? c.installment_rule : {};
       const rows = schedule.length
         ? schedule.map(function (s) {
             return datedRowHtml('schedule', s.date, s.amount);
           }).join('')
         : datedRowHtml('schedule', '', '');
+      const makeRuleHtml =
+        '<div class="section-heading">Правило рассрочки (опционально)</div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Интервал</label><select name="installment_interval">' +
+        '<option value=""' +
+        (!rule.interval ? ' selected' : '') +
+        '>Вручную по графику</option>' +
+        '<option value="monthly"' +
+        (rule.interval === 'monthly' ? ' selected' : '') +
+        '>Раз в месяц</option>' +
+        '<option value="days14"' +
+        (rule.interval === 'days14' ? ' selected' : '') +
+        '>Каждые 14 дней</option>' +
+        '</select></div>' +
+        '<div class="field"><label>Платежей</label><input name="installment_count" type="number" min="1" max="60" value="' +
+        (Number(rule.count) || 6) +
+        '"></div></div>' +
+        '<div class="field-row">' +
+        '<div class="field"><label>Первый взнос, %</label><input name="installment_first_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" value="' +
+        (Number(rule.first_payment_percent) || 0) +
+        '"></div>' +
+        '<div class="field"><label>Дата первой покупки (опц.)</label><input name="installment_start_date" type="date" value="' +
+        esc(rule.start_date || '') +
+        '"></div></div>' +
+        '<div class="field"><label>Сдвиг каждого платежа, дней (опц.)</label><input name="installment_due_offset_days" type="number" min="0" max="365" value="' +
+        (Number(rule.due_offset_days) || 0) +
+        '"><div class="field-hint">Например 15 для Халвы. Если график пуст, он сгенерируется из суммы долга по правилу; новые траты добавляют платежи по этому же правилу.</div></div>';
       return (
+        makeRuleHtml +
         '<div class="section-heading">График списаний (дата — сумма)</div>' +
         '<div class="dated-rows" data-kind="schedule">' +
         rows +
@@ -4243,6 +4409,55 @@ import {
       );
     }
     return '';
+  }
+
+  function renderCashAllowanceFields(card) {
+    const ca =
+      card && card.cash_allowance && typeof card.cash_allowance === 'object'
+        ? card.cash_allowance
+        : {};
+    const resetType = ca.reset_type === 'billing' ? 'billing' : 'calendar';
+    const channels =
+      ca.allowed_channels === 'atm' || ca.allowed_channels === 'transfer'
+        ? ca.allowed_channels
+        : 'both';
+    const monthlyVal =
+      ca.monthly_limit != null && Number(ca.monthly_limit) > 0 ? ca.monthly_limit : '';
+    const firstVal =
+      ca.first_month_limit != null && Number(ca.first_month_limit) > 0
+        ? ca.first_month_limit
+        : '';
+    return (
+      '<div class="section-heading">💸 Бесплатный вывод в грейс</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Лимит в месяц, ₽ (0 — нет)</label><input name="cash_monthly_limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="например 50000" value="' +
+      esc(monthlyVal) +
+      '"></div>' +
+      '<div class="field"><label>Лимит 1-го месяца, ₽ (опц.)</label><input name="cash_first_month_limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="например 100000" value="' +
+      esc(firstVal) +
+      '"></div></div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Сброс лимита</label><select name="cash_reset_type">' +
+      '<option value="calendar"' +
+      (resetType === 'calendar' ? ' selected' : '') +
+      '>1-го числа месяца</option>' +
+      '<option value="billing"' +
+      (resetType === 'billing' ? ' selected' : '') +
+      '>В день выписки</option>' +
+      '</select></div>' +
+      '<div class="field"><label>Каналы</label><select name="cash_allowed_channels">' +
+      '<option value="both"' +
+      (channels === 'both' ? ' selected' : '') +
+      '>Снятие + переводы</option>' +
+      '<option value="atm"' +
+      (channels === 'atm' ? ' selected' : '') +
+      '>Только снятие наличных</option>' +
+      '<option value="transfer"' +
+      (channels === 'transfer' ? ' selected' : '') +
+      '>Только переводы</option>' +
+      '</select></div></div>' +
+      '<div class="field-hint">Лимит списывается при добавлении расхода типа «Снятие наличных» или «Перевод» (если канал разрешён) и автоматически сбрасывается по выбранному периоду. Превышение не блокирует операцию — показывается предупреждение.</div>'
+    );
   }
 
   function newCardDefaults(owner) {
@@ -4272,6 +4487,25 @@ import {
       min_payment_reminder_day: 27,
       default_days: 6,
       schedule: [],
+      grace_cycles: 1,
+      extra_days: 0,
+      grace_calendar_months: 0,
+      grace_start_day: '',
+      min_payment_day: '',
+      min_payment_percent: '',
+      min_payment_min: '',
+      spend_window_months: 1,
+      repay_months: 3,
+      spend_window_days: 0,
+      repay_days: 0,
+      calendar_months: true,
+      installment_rule: null,
+      cash_allowance: {
+        monthly_limit: 0,
+        reset_type: 'calendar',
+        allowed_channels: 'both',
+        first_month_limit: null,
+      },
     };
   }
 
@@ -4389,6 +4623,7 @@ import {
       '<div id="type-fields">' +
       renderTypeFields(card.type, card, state.editOpts) +
       '</div>' +
+      renderCashAllowanceFields(card) +
       '<div class="field"><label>Заметка (опционально)</label><input name="note" type="text" maxlength="300" value="' +
       esc(card.note || '') +
       '"></div>' +
@@ -4523,7 +4758,12 @@ import {
       reminder_days: String(fd.get('reminder_days') || '').trim(),
       note: String(fd.get('note') || '').trim(),
     };
-    if (rawDebt !== '' || (type !== 'tranche_grace' && type !== 'installment_schedule')) {
+    if (
+      rawDebt !== '' ||
+      (type !== 'tranche_grace' &&
+        type !== 'tranche_monthly' &&
+        type !== 'installment_schedule')
+    ) {
       payload.debt = round2(debt);
     }
     if (id) payload.id = id;
@@ -4559,7 +4799,12 @@ import {
       payload.current_amount = round2(curVal);
       payload.debt = round2(stVal + curVal);
       payload.limit_reminders = collectLimitRows(form);
-    } else if (type === 'end_of_month_offset') {
+      payload.grace_cycles = String(fd.get('grace_cycles') || '1').trim();
+      payload.extra_days = String(fd.get('extra_days') || '0').trim();
+      payload.grace_calendar_months = String(fd.get('grace_calendar_months') || '0').trim();
+      payload.min_payment_percent = String(fd.get('min_payment_percent') || '').trim();
+      payload.min_payment_reminder_day = String(fd.get('min_payment_reminder_day') || '').trim();
+    } else if (isEndOfMonthCardType(type)) {
       payload.offset_days = Number(fd.get('offset_days'));
       const dueVal = String(fd.get('due_date') || '').trim();
       const orig = id ? getCard(id) : null;
@@ -4567,13 +4812,24 @@ import {
     } else if (type === 'floating_grace') {
       payload.grace_days = Number(fd.get('grace_days'));
       payload.due_date = String(fd.get('due_date') || '').trim();
+      payload.grace_start_day = String(fd.get('grace_start_day') || '').trim();
+      payload.min_payment_day = String(fd.get('min_payment_day') || '').trim();
+      payload.min_payment_percent = String(fd.get('min_payment_percent') || '').trim();
+      payload.min_payment_min = String(fd.get('min_payment_min') || '').trim();
       const spend = String(fd.get('spend_date') || '').trim();
       if (spend) payload.spend_date = spend;
-    } else if (type === 'tranche_grace') {
+    } else if (isTrancheCardType(type)) {
       payload.min_payment_reminder_day = Number(fd.get('min_payment_reminder_day'));
       payload.min_payment_percent = String(fd.get('min_payment_percent') || '5').trim();
       payload.min_payment_min = String(fd.get('min_payment_min') || '').trim();
       payload.tranches = collectDatedRows(form, 'tranches');
+      if (type === 'tranche_monthly') {
+        payload.spend_window_months = String(fd.get('spend_window_months') ?? '0').trim() || '0';
+        payload.repay_months = String(fd.get('repay_months') ?? '0').trim() || '0';
+        payload.spend_window_days = String(fd.get('spend_window_days') ?? '0').trim() || '0';
+        payload.repay_days = String(fd.get('repay_days') ?? '0').trim() || '0';
+        payload.calendar_months = Boolean(fd.get('calendar_months'));
+      }
     } else if (type === 'kubyshka') {
       payload.default_days = Number(fd.get('default_days'));
       payload.due_date = String(fd.get('due_date') || '').trim();
@@ -4582,6 +4838,28 @@ import {
       const offRaw = String(fd.get('off_schedule_amount') || '').trim();
       payload.off_schedule_amount = offRaw === '' ? '' : round2(parseDecimal(offRaw));
       payload.off_schedule_note = String(fd.get('off_schedule_note') || '').trim();
+      const interval = String(fd.get('installment_interval') || '').trim();
+      if (interval) {
+        payload.installment_rule = {
+          interval: interval,
+          count: Number(fd.get('installment_count') || 6),
+          first_payment_percent: Number(fd.get('installment_first_percent') || 0),
+          start_date: String(fd.get('installment_start_date') || '').trim(),
+          due_offset_days: Number(fd.get('installment_due_offset_days') || 0),
+        };
+      } else {
+        payload.installment_rule = null;
+      }
+    }
+
+    if (fd.has('cash_monthly_limit')) {
+      const cashFirstRaw = String(fd.get('cash_first_month_limit') || '').trim();
+      payload.cash_allowance = {
+        monthly_limit: String(fd.get('cash_monthly_limit') || '').trim() || '0',
+        reset_type: String(fd.get('cash_reset_type') || 'calendar').trim(),
+        allowed_channels: String(fd.get('cash_allowed_channels') || 'both').trim(),
+        first_month_limit: cashFirstRaw === '' ? null : cashFirstRaw,
+      };
     }
 
     state.busy = true;
@@ -4649,14 +4927,29 @@ import {
     if (spendDate) payload.spend_date = spendDate;
     const trancheDate = String(fd.get('tranche_date') || '').trim();
     if (trancheDate) payload.tranche_date = trancheDate;
+    const operationType = String(fd.get('operation_type') || 'purchase').trim();
+    if (operationType) payload.operation_type = operationType;
     state.busy = true;
     const btn = form.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
     try {
       const res = await callEndpoint('addSpending', payload);
       closeModal();
-      haptic('success');
-      toast('➕ Долг увеличен на ' + fmtMoney(res.amount) + ' · новый долг ' + fmtMoney(res.card.debt));
+      haptic(res && res.cash_allowance_exceeded ? 'warning' : 'success');
+      const baseMsg =
+        '➕ Долг увеличен на ' + fmtMoney(res.amount) + ' · новый долг ' + fmtMoney(res.card.debt);
+      if (res && res.cash_allowance_exceeded) {
+        toast(
+          '⚠️ ' +
+            baseMsg +
+            ' · бесплатный лимит вывода в грейс превышен (осталось ' +
+            fmtMoney(res.cash_allowance_remaining || 0) +
+            ')',
+          'error',
+        );
+      } else {
+        toast(baseMsg);
+      }
       await refresh();
     } catch (err) {
       haptic('error');

@@ -116,3 +116,37 @@ test('PWA: загрузка → сейф → карта → SW offline', async (
   });
   expect(jsErrors).toEqual([]);
 });
+
+test('Шаблон ВТБ и списание лимита вывода в грейс', async ({ page }) => {
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  await expect(page.locator('[data-action="add-card"]')).toBeVisible({ timeout: 15000 });
+  await page.click('[data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="vtb110"]');
+  await expect(page.locator('#card-form')).toBeVisible();
+  await expect(page.locator('#card-form input[name="name"]')).toHaveValue('ВТБ');
+  await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('50000');
+  await expect(page.locator('#card-form input[name="cash_first_month_limit"]')).toHaveValue('100000');
+  await page.fill('#card-form input[name="debt"]', '10000');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('body')).toContainText('ВТБ', { timeout: 15000 });
+  const cashNote = page.locator('.cash-allowance-note').first();
+  await expect(cashNote).toBeVisible();
+  await expect(cashNote).toContainText('100 000');
+
+  await page.click('[data-action="add-spend"]');
+  await expect(page.locator('#spend-form')).toBeVisible();
+  await page.fill('#spend-form input[name="amount"]', '80000');
+  await page.selectOption('#spend-form select[name="operation_type"]', 'atm');
+  await page.click('#spend-form button[type="submit"]');
+  await expect(page.locator('.cash-allowance-note').first()).toContainText('20 000', {
+    timeout: 15000,
+  });
+});

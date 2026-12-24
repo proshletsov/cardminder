@@ -13,8 +13,10 @@ export const OWNER_LABELS = {
 export const CARD_TYPE_LABELS = {
   fixed_cycle: 'Фиксированный цикл',
   end_of_month_offset: 'Конец месяца − запас',
+  end_of_month: 'Погашение до конца месяца',
   floating_grace: 'Плавающий грейс',
   tranche_grace: 'Траншевый грейс',
+  tranche_monthly: 'Траншевый помесячный грейс',
   kubyshka: 'Кубышка',
   installment_schedule: 'График списаний',
 };

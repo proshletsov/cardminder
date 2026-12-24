@@ -552,6 +552,15 @@ button {
   color: var(--hint);
 }
 
+.cash-allowance-note {
+  color: var(--muted);
+}
+
+.cash-allowance-note.danger {
+  color: var(--red-text);
+  font-weight: 600;
+}
+
 .card-inline-actions {
   display: flex;
   flex-wrap: wrap;

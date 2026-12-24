@@ -228,6 +228,72 @@ check('SW-шаблон и PWA-регистрация', () => {
   return 'шаблон SW, регистрация, viewport-fit=cover и безопасный Telegram-загрузчик на месте';
 });
 
+check('Шаблоны карт, унифицированные типы и cash_allowance', () => {
+  const constants = read('webapp/src/constants.js');
+  for (const label of [
+    'Альфа-Банк · 100 дней',
+    'ВТБ · 110 дней',
+    'Сбер · 120 дней',
+    'Газпромбанк · 180 дней',
+    'Райффайзенбанк · 110 дней',
+    'Росбанк · 120 на ВСЁ',
+    'ОТП Банк · 120 дней',
+    'Почта Банк · Вездедоход',
+    'МКБ · Можно больше',
+    'МТС Банк · МТС Деньги',
+    'Совкомбанк · Халва',
+    'Ozon · Рассрочка',
+    'Порублю · М.Видео / Эльдорадо',
+    'WB Кошелёк / Сбер Фикс',
+  ]) {
+    assert(constants.includes(label), `constants.js: нет шаблона ${label}`);
+  }
+  for (const marker of [
+    'tranche_monthly',
+    'end_of_month',
+    'cash_allowance',
+    'first_month_limit',
+    'reset_type',
+    'allowed_channels',
+    'installment_rule',
+    'grace_cycles',
+    'grace_start_day',
+  ]) {
+    assert(constants.includes(marker), `constants.js: нет поля/типа ${marker}`);
+  }
+  const cards = read('tgcloud/lib/cards.js');
+  for (const marker of [
+    'tranche_monthly',
+    'end_of_month',
+    'fixedCycleGraceDue',
+    'floatingGraceDueFrom',
+    'monthlyTrancheDueDate',
+    'buildInstallmentSchedule',
+    'cashAllowanceView',
+    'cash_allowance_remaining',
+    'cash_allowance_exceeded',
+    'operation_type',
+  ]) {
+    assert(cards.includes(marker), `cards.js: нет логики ${marker}`);
+  }
+  const main = readAppSrc();
+  for (const marker of [
+    'renderCashAllowanceFields',
+    'cash_monthly_limit',
+    'cash_first_month_limit',
+    'cash_reset_type',
+    'cash_allowed_channels',
+    'operation_type',
+    'cash-allowance-note',
+    'installment_interval',
+  ]) {
+    assert(main.includes(marker), `main.js: нет UI cash_allowance/шаблонов ${marker}`);
+  }
+  const css = read('webapp/style.css');
+  assert(css.includes('.cash-allowance-note.danger'), 'style.css: нет стиля предупреждения лимита');
+  return 'шаблоны (14+), новые типы, поля и UI cash_allowance на месте';
+});
+
 check('Telegram Mini App окружение и уведомления', () => {
   const telegram = read('webapp/src/telegram.js');
   assert(

@@ -146,7 +146,11 @@ export function buildPaymentReminderText(card) {
   if (card.type === 'kubyshka' && card.note) {
     lines.push(escapeHtml(card.note));
   }
-  if (card.type === 'tranche_grace' && Array.isArray(card.next_items) && card.next_items.length) {
+  if (
+    (card.type === 'tranche_grace' || card.type === 'tranche_monthly') &&
+    Array.isArray(card.next_items) &&
+    card.next_items.length
+  ) {
     lines.push('', '<b>Транши:</b>');
     for (const t of card.next_items.slice(0, 6)) {
       lines.push(`• ${formatDateRu(t.date)} — ${formatMoney(t.amount)}`);
@@ -332,11 +336,26 @@ export async function runDailyNotifications() {
       }
     }
 
-    // Напоминание о минимальном платеже по траншевому грейсу (после 26-го).
+    // Напоминание о минимальном платеже по траншевому/плавающему/фиксированному грейсу.
+    const isTrancheLike =
+      card.type === 'tranche_grace' || card.type === 'tranche_monthly';
+    const hasMinPaymentCfg =
+      isTrancheLike ||
+      (card.min_payment_percent != null &&
+        Number.isFinite(Number(card.min_payment_percent)) &&
+        Number(card.min_payment_percent) > 0);
+    const minPayDay = Number(
+      card.min_payment_reminder_day ||
+        card.min_payment_day ||
+        card.statement_day ||
+        (isTrancheLike ? 27 : 0),
+    );
     if (
-      card.type === 'tranche_grace' &&
       card.active &&
-      parts.day === Number(card.min_payment_reminder_day || 27)
+      hasMinPaymentCfg &&
+      minPayDay >= 1 &&
+      minPayDay <= 31 &&
+      parts.day === minPayDay
     ) {
       addEvent(`minpay:${card.id}:${today}`, 'min_payment', {
         cardId: card.id,
