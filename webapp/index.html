@@ -11,18 +11,38 @@
     <title>CardMinder — беспроцентные периоды</title>
     <script src="standalone-config.js"></script>
     <script>
-      // В Android APK (мост CardMinderAndroid) и standalone-режиме внешний скрипт
-      // Telegram не нужен: синхронная загрузка с telegram.org блокирует отрисовку
-      // при недоступной сети (чёрный экран). В Telegram/веб-версии подключаем как раньше.
-      if (
-        !window.CardMinderAndroid &&
-        !window.CARDMINDER_PWA &&
-        !(window.CARDMINDER_STANDALONE && window.CARDMINDER_STANDALONE.baseUrl)
-      ) {
-        document.write(
-          '<script src="https://telegram.org/js/telegram-web-app.js"><\/script>',
+      // Безопасная загрузка telegram-web-app.js:
+      // - PWA с экрана «Домой» и Android APK без Telegram-параметров не делают
+      //   сетевой запрос (офлайн-режим и WebView не блокируются);
+      // - внутри Telegram (есть tgWebAppData) и в веб-версии скрипт грузится
+      //   асинхронно, ошибка/таймаут не мешают запуску приложения.
+      (function () {
+        var hasLaunchData = /tgWebApp(?:Data|Version|Platform|StartParam|ThemeParams)=/.test(
+          String(location.hash || '') + '&' + String(location.search || ''),
         );
-      }
+        var isPwa = Boolean(window.CARDMINDER_PWA);
+        var isAndroid = Boolean(window.CardMinderAndroid);
+        var isStandalone = Boolean(
+          window.CARDMINDER_STANDALONE && window.CARDMINDER_STANDALONE.baseUrl,
+        );
+        var needLoad = hasLaunchData || (!isPwa && !isAndroid && !isStandalone);
+        if (!needLoad) return;
+        window.CARDMINDER_TG_SCRIPT = new Promise(function (resolve) {
+          var s = document.createElement('script');
+          s.src = 'https://telegram.org/js/telegram-web-app.js';
+          s.async = true;
+          s.onload = function () {
+            resolve(true);
+          };
+          s.onerror = function () {
+            resolve(false);
+          };
+          document.head.appendChild(s);
+          setTimeout(function () {
+            resolve(false);
+          }, 2500);
+        });
+      })();
     </script>
     <link rel="stylesheet" href="style.css" />
   </head>

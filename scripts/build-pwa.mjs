@@ -80,6 +80,17 @@ function transformIndexHtml(html, assets) {
     );
   }
 
+  // URL эндпоинта обезличенных уведомлений передаётся только при сборке (env),
+  // чтобы не коммитить приватный адрес в публичный репозиторий.
+  if (!out.includes('CARDMINDER_REMINDER_URL')) {
+    const reminderUrl = String(process.env.REMINDER_ENDPOINT_URL || '').trim();
+    const safeJson = JSON.stringify(reminderUrl).replace(/</g, '\\u003c');
+    out = out.replace(
+      /(<script>window\.CARDMINDER_PWA = true;<\/script>)/,
+      `$1\n    <script>window.CARDMINDER_REMINDER_URL = ${safeJson};</script>`,
+    );
+  }
+
   // Все локальные ссылки/скрипты — явно относительные ./ для подпапки Pages.
   // Имена ассетов хешированы, чтобы старый SW/HTTP-кэш не мог отдать прежнюю версию.
   out = out.replace(/href="style\.css"/g, `href="./${assets.style}"`);

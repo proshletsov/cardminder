@@ -47,6 +47,8 @@ function readAppSrc() {
     'webapp/src/color.js',
     'webapp/src/format.js',
     'webapp/src/debug.js',
+    'webapp/src/telegram.js',
+    'webapp/src/reminders.js',
   ]
     .map((rel) => read(ROOT, rel))
     .join('\n');
@@ -105,13 +107,22 @@ try {
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
   ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
+  ok(html.includes('window.CARDMINDER_REMINDER_URL = ""'), 'не передана переменная URL уведомлений');
   const markerPos = html.indexOf('window.CARDMINDER_PWA = true');
-  const telegramPos = html.indexOf('telegram-web-app.js');
-  ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до Telegram-условия');
-  ok(html.includes('!window.CARDMINDER_PWA'), 'условие загрузки Telegram не учитывает PWA');
+  const telegramPos = html.indexOf('https://telegram.org/js/telegram-web-app.js');
+  ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до загрузчика Telegram');
+  ok(
+    html.includes('hasLaunchData') &&
+      html.includes('s.async = true') &&
+      html.includes('CARDMINDER_TG_SCRIPT') &&
+      !html.includes('document.write'),
+    'Telegram-скрипт должен грузиться асинхронно и только при Telegram-контексте',
+  );
   const appJs = readAppSrc();
   ok(appJs.includes("APP_MODE = 'local'") && appJs.includes('ensureLocalBackend'), 'app.js не умеет включать локальный режим PWA (lazy backend)');
   ok(appJs.includes('CARDMINDER_PWA') && appJs.includes('CARDMINDER_BACKEND_URL'), 'app.js не определяет PWA-режим/URL backend');
+  ok(appJs.includes('is-tg-miniapp') && appJs.includes('applyTelegramMiniAppUi') && appJs.includes('BackButton'), 'app.js: нет Telegram Mini App окружения');
+  ok(appJs.includes('text/plain') && appJs.includes('CardMinder: приближается плановая дата платежа'), 'app.js: нет обезличенной отправки уведомлений');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');

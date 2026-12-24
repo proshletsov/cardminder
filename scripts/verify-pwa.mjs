@@ -37,6 +37,8 @@ function readAppSrc() {
     'webapp/src/color.js',
     'webapp/src/format.js',
     'webapp/src/debug.js',
+    'webapp/src/telegram.js',
+    'webapp/src/reminders.js',
   ]
     .map((rel) => read(rel))
     .join('\n');
@@ -62,6 +64,8 @@ const PUBLIC_FILES = [
   'webapp/src/color.js',
   'webapp/src/format.js',
   'webapp/src/debug.js',
+  'webapp/src/telegram.js',
+  'webapp/src/reminders.js',
   'webapp/standalone-config.js',
   'webapp/manifest.webmanifest',
   'webapp/pwa-register.js',
@@ -77,6 +81,8 @@ const PUBLIC_FILES = [
   'scripts/serve-pwa.mjs',
   'scripts/test-device-unlock.mjs',
   'scripts/test-format.mjs',
+  'scripts/test-initdata.mjs',
+  'scripts/test-reminders.mjs',
   'scripts/test-ics.mjs',
   'scripts/test-offline.mjs',
   'scripts/test-owners.mjs',
@@ -99,8 +105,10 @@ const PUBLIC_FILES = [
   'tgcloud/lib/dates.js',
   'tgcloud/lib/format.js',
   'tgcloud/lib/ics.js',
+  'tgcloud/lib/initdata.js',
   'tgcloud/lib/notify.js',
   'tgcloud/lib/owners.js',
+  'tgcloud/lib/reminders-store.js',
   'tgcloud/lib/store.js',
   'tgcloud/endpoints/addSpending.js',
   'tgcloud/endpoints/deleteCard.js',
@@ -111,6 +119,7 @@ const PUBLIC_FILES = [
   'tgcloud/endpoints/payCard.js',
   'tgcloud/endpoints/quickEdit.js',
   'tgcloud/endpoints/reconcileSplit.js',
+  'tgcloud/endpoints/reminders.js',
   'tgcloud/endpoints/saveCard.js',
   'tgcloud/endpoints/saveOwners.js',
   'tgcloud/endpoints/saveSettings.js',
@@ -191,8 +200,86 @@ check('SW-шаблон и PWA-регистрация', () => {
   assert(reg.includes('startRegistration') && reg.includes('navigator.onLine'), 'SW регистрация не ранняя/без онлайн-проверки');
   const html = read('webapp/index.html');
   assert(html.includes('viewport-fit=cover'), 'index.html: нет viewport-fit=cover для iOS');
-  assert(html.includes('!window.CARDMINDER_PWA'), 'index.html: Telegram-скрипт не отключён для PWA');
-  return 'шаблон SW, регистрация, viewport-fit=cover и PWA-маркер на месте';
+  assert(
+    html.includes('hasLaunchData') &&
+      html.includes('s.async = true') &&
+      html.includes('CARDMINDER_TG_SCRIPT') &&
+      !html.includes('document.write'),
+    'index.html: telegram-web-app.js должен грузиться асинхронно и только при Telegram-контексте',
+  );
+  assert(
+    html.includes('CARDMINDER_PWA') && html.includes('CardMinderAndroid'),
+    'index.html: нет PWA/Android-исключения для офлайн-режима',
+  );
+  return 'шаблон SW, регистрация, viewport-fit=cover и безопасный Telegram-загрузчик на месте';
+});
+
+check('Telegram Mini App окружение и уведомления', () => {
+  const telegram = read('webapp/src/telegram.js');
+  assert(
+    telegram.includes('is-tg-miniapp') &&
+      telegram.includes('applyTelegramMiniAppUi') &&
+      telegram.includes('--tg-viewport-safe-area-inset-') &&
+      telegram.includes('BackButton') &&
+      telegram.includes('initData'),
+    'telegram.js: нет is-tg-miniapp/safe-area/BackButton/initData',
+  );
+  const main = readAppSrc();
+  assert(
+    main.includes('waitForTelegramScript') &&
+      main.includes('getInitData') &&
+      main.includes('handleTelegramBack') &&
+      main.includes('queueTelegramNotifications'),
+    'main.js: нет интеграции Telegram-окружения/BackButton/напоминаний',
+  );
+  assert(
+    main.includes('tg-notify-toggle') &&
+      main.includes('tg-notify-test') &&
+      main.includes('Уведомления в Telegram') &&
+      main.includes('Проверить уведомление'),
+    'main.js: нет переключателя/кнопки проверки уведомлений',
+  );
+  const reminders = read('webapp/src/reminders.js');
+  assert(
+    reminders.includes('text/plain') &&
+      reminders.includes('CardMinder: приближается плановая дата платежа') &&
+      reminders.includes('buildNeutralReminders') &&
+      reminders.includes('initData'),
+    'reminders.js: нет обезличенного текста/simple-request text/plain/initData',
+  );
+  const css = read('webapp/style.css');
+  assert(
+    css.includes('body.is-tg-miniapp') &&
+      css.includes('--tg-viewport-safe-area-inset-top') &&
+      css.includes('--tg-viewport-safe-area-inset-bottom'),
+    'style.css: нет is-tg-miniapp/safe-area переменных Telegram',
+  );
+  const initdata = read('tgcloud/lib/initdata.js');
+  assert(
+    initdata.includes('WebAppData') &&
+      initdata.includes('auth_date') &&
+      initdata.includes('bad_signature') &&
+      initdata.includes('maxAgeSec'),
+    'initdata.js: нет HMAC-SHA256 проверки initData/свежести',
+  );
+  const store = read('tgcloud/lib/reminders-store.js');
+  assert(
+    store.includes('cardminder:reminders:') &&
+      store.includes('NEUTRAL_REMINDER_TEXT') &&
+      store.includes('replaceUserReminders') &&
+      store.includes('MAX_REMINDERS_PER_USER'),
+    'reminders-store.js: нет per-user replace-all хранилища',
+  );
+  const endpoint = read('tgcloud/endpoints/reminders.js');
+  assert(
+    endpoint.includes('verifyTelegramInitData') &&
+      endpoint.includes('parseReminderInput') &&
+      endpoint.includes('replaceUserReminders') &&
+      endpoint.includes('test === true') &&
+      endpoint.includes('NOTIFY_TOKEN'),
+    'reminders endpoint: нет проверки initData/парсинга text/plain/replace-all',
+  );
+  return 'telegram.js, is-tg-miniapp, safe-area, BackButton, initData, reminders endpoint/store OK';
 });
 
 check('Модульность UI и дедупликация хелперов', () => {

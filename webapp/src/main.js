@@ -37,8 +37,25 @@ import {
 } from './format.js';
 
 import { debugLog } from './debug.js';
+import {
+  getTg,
+  waitForTelegramScript,
+  getInitData,
+  isTelegramMiniApp,
+  applyTelegramMiniAppUi,
+  setTelegramBackButtonVisible,
+} from './telegram.js';
+import {
+  getNotifyPref,
+  setNotifyPref,
+  getReminderEndpoint,
+  queueTelegramReminders,
+  sendTelegramReminders,
+  postReminders,
+  sendTestReminder,
+} from './reminders.js';
 
-  const tg = window.Telegram && window.Telegram.WebApp;
+  let tg = getTg();
   const ANDROID_BRIDGE = window.CardMinderAndroid || null;
   const STANDALONE_CFG =
     window.CARDMINDER_STANDALONE &&
@@ -407,23 +424,31 @@ import { debugLog } from './debug.js';
 
   /* ---------------- Telegram ---------------- */
 
+  function handleTelegramBack() {
+    if (modalRoot.innerHTML.trim()) closeModal();
+    else if (state.tab !== 'payments') switchTab('payments');
+  }
+
   function initTelegram() {
+    tg = getTg();
     if (!tg) {
       if (STANDALONE) initStandaloneTheme();
       else document.documentElement.dataset.theme = 'dark';
       return;
     }
     try {
-      tg.ready();
-      tg.expand();
+      tg.ready && tg.ready();
+      tg.expand && tg.expand();
       applyTelegramTheme();
       if (tg.onEvent) tg.onEvent('themeChanged', applyTelegramTheme);
       tg.disableVerticalSwipes && tg.disableVerticalSwipes();
-      if (tg.BackButton) {
-        tg.BackButton.onClick(function () {
-          if (modalRoot.innerHTML.trim()) closeModal();
-          else if (state.tab !== 'payments') switchTab('payments');
+      if (isTelegramMiniApp(tg)) {
+        applyTelegramMiniAppUi(tg, {
+          onBack: handleTelegramBack,
+          onTheme: applyTelegramTheme,
         });
+      } else if (tg.BackButton) {
+        tg.BackButton.onClick(handleTelegramBack);
       }
     } catch (err) {
       console.warn('Telegram init warning', err);
@@ -435,10 +460,87 @@ import { debugLog } from './debug.js';
     if (!tg || !tg.BackButton) return;
     try {
       const hasModal = Boolean(modalRoot.innerHTML.trim());
-      if (hasModal || state.tab !== 'payments') tg.BackButton.show();
-      else tg.BackButton.hide();
+      setTelegramBackButtonVisible(tg, hasModal || state.tab !== 'payments');
     } catch (err) {
       debugLog('updateBackButton', err);
+    }
+  }
+
+  function queueTelegramNotifications() {
+    if (!getNotifyPref() || !state.data) return;
+    const initData = getInitData(tg);
+    if (!initData) return;
+    queueTelegramReminders({
+      enabled: true,
+      webApp: tg,
+      data: state.data,
+      endpoint: getReminderEndpoint(),
+      onError: function (err) {
+        debugLog('telegramReminders', err);
+      },
+    });
+  }
+
+  async function clearTelegramReminders() {
+    const initData = getInitData(tg);
+    if (!initData) return;
+    try {
+      await postReminders(
+        { initData, reminders: [] },
+        { endpoint: getReminderEndpoint() },
+      );
+    } catch (err) {
+      debugLog('clearTelegramReminders', err);
+    }
+  }
+
+  async function setTelegramNotifyEnabled(enabled) {
+    setNotifyPref(Boolean(enabled));
+    haptic('selection');
+    if (enabled) {
+      if (!getInitData(tg)) {
+        toast('📨 Доступно внутри Telegram Mini App');
+      } else {
+        await sendTelegramReminders({
+          enabled: true,
+          webApp: tg,
+          data: state.data,
+          endpoint: getReminderEndpoint(),
+        }).catch(function (err) {
+          debugLog('telegramRemindersEnable', err);
+        });
+        toast('📨 Уведомления в Telegram включены');
+      }
+    } else {
+      await clearTelegramReminders();
+      toast('🔕 Уведомления в Telegram выключены');
+    }
+    if (state.tab === 'backup' && !state.vaultGate) render();
+  }
+
+  async function sendTelegramTest(btn) {
+    if (state.busy) return;
+    const initData = getInitData(tg);
+    if (!initData) {
+      toast('⚠️ Откройте CardMinder внутри Telegram', 'error');
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await sendTestReminder({ initData, endpoint: getReminderEndpoint() });
+      haptic('success');
+      toast('🔔 Тестовое уведомление отправлено в Telegram');
+    } catch (err) {
+      haptic('error');
+      debugLog('sendTelegramTest', err);
+      toast(
+        '⚠️ ' + (err && err.message ? err.message : 'Не удалось отправить уведомление'),
+        'error',
+      );
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -821,6 +923,7 @@ import { debugLog } from './debug.js';
       state.offline = false;
       state.cachedAt = null;
       saveStateCache(data);
+      queueTelegramNotifications();
       if (APP_MODE === 'local') {
         syncLocalNotifications();
         await refreshSyncState();
@@ -3554,6 +3657,28 @@ import { debugLog } from './debug.js';
     );
   }
 
+  function renderTelegramNotifyHtml() {
+    const enabled = getNotifyPref();
+    const inTelegram = Boolean(getInitData(tg));
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">📨 Уведомления в Telegram</div>' +
+      '<div class="field-hint">Обезличенные напоминания в чат с ботом: только «CardMinder: приближается плановая дата платежа». Названия банков, карт, суммы и остатки не передаются.</div>' +
+      '<div class="checkbox-row"><input type="checkbox" id="tg-notify-toggle"' +
+      (enabled ? ' checked' : '') +
+      '><label for="tg-notify-toggle">Уведомления в Telegram</label></div>' +
+      '<button type="button" class="btn btn-ghost" data-action="tg-notify-test"' +
+      (inTelegram ? '' : ' disabled') +
+      '>🔔 Проверить уведомление</button>' +
+      '<div class="field-hint" id="tg-notify-hint">' +
+      (inTelegram
+        ? 'При сохранении изменений ближайшие даты напоминаний отправляются в бот автоматически. Токены и Chat ID вводить не нужно.'
+        : 'Переключатель работает внутри Telegram Mini App. Сейчас приложение открыто вне Telegram — напоминания не отправляются.') +
+      '</div>' +
+      '</div>'
+    );
+  }
+
   function renderBackupHtml() {
     const d = state.data;
     const cardsCount = (d.cards || []).length;
@@ -3650,6 +3775,7 @@ import { debugLog } from './debug.js';
       '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить настройки уведомлений</button>' +
       '<button type="button" class="btn btn-ghost" data-action="send-test">🔔 Отправить тестовое уведомление</button>' +
       '</div>' +
+      renderTelegramNotifyHtml() +
       '<div class="section-card">' +
       (vaultSupport()
         ? '<div class="section-title">🔐 Шифрование данных</div>' +
@@ -4912,6 +5038,8 @@ import { debugLog } from './debug.js';
       importInput.click();
     } else if (action === 'send-test') {
       sendTest(btn);
+    } else if (action === 'tg-notify-test') {
+      sendTelegramTest(btn);
     } else if (action === 'vault-create') {
       createVaultFromUi(btn);
     } else if (action === 'vault-new-device-restore') {
@@ -5197,7 +5325,9 @@ import { debugLog } from './debug.js';
     }
   }
 
-  function init() {
+  async function init() {
+    const loadedTg = await waitForTelegramScript(2500);
+    tg = loadedTg || getTg();
     initTelegram();
     setupAutoLock();
     const brandEl = document.querySelector('.brand');
@@ -5246,6 +5376,11 @@ import { debugLog } from './debug.js';
       }
       if (e.target && (e.target.id === 'savings-rate' || e.target.id === 'savings-override')) {
         updateSavingsPreview();
+      }
+    });
+    viewEl.addEventListener('change', function (e) {
+      if (e.target && e.target.id === 'tg-notify-toggle') {
+        setTelegramNotifyEnabled(Boolean(e.target.checked));
       }
     });
     modalRoot.addEventListener('click', handleModalClick);

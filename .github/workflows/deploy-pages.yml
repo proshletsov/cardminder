@@ -37,6 +37,7 @@ jobs:
         run: node scripts/build-pwa.mjs
         env:
           PWA_VERSION: ${{ github.sha }}-${{ github.run_number }}
+          REMINDER_ENDPOINT_URL: ${{ vars.REMINDER_ENDPOINT_URL }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

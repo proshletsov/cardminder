@@ -10,11 +10,19 @@ const PASSPHRASE = 'test-passphrase-123';
 test('PWA: загрузка → сейф → карта → SW offline', async ({ page, context }) => {
   const consoleErrors = [];
   const pageErrors = [];
+  const telegramRequests = [];
   page.on('console', function (msg) {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
   page.on('pageerror', function (err) {
     pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  page.on('request', function (req) {
+    if (req.url().indexOf('telegram.org') >= 0) telegramRequests.push(req.url());
+  });
+  // Офлайн-сценарий: внешний telegram-web-app.js недоступен.
+  await context.route('https://telegram.org/**', function (route) {
+    return route.abort();
   });
 
   // 1. Загрузка: экран создания сейфа.
@@ -45,6 +53,12 @@ test('PWA: загрузка → сейф → карта → SW offline', async (
   await page.click('#card-form button[type="submit"]');
   await expect(page.locator('body')).toContainText('Тестовая карта', { timeout: 15000 });
 
+  // Вкладка «Бэкап»: блок «Уведомления в Telegram» доступен без токенов/Chat ID.
+  await page.click('[data-tab="backup"]');
+  await expect(page.locator('#tg-notify-toggle')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('body')).toContainText('Уведомления в Telegram');
+  await page.click('[data-tab="payments"]');
+
   // 5. Service Worker: готов и управляет страницей после перезагрузки.
   await page.evaluate(function () {
     return navigator.serviceWorker.ready;
@@ -65,7 +79,9 @@ test('PWA: загрузка → сейф → карта → SW offline', async (
   });
   await context.setOffline(false);
 
-  // 7. Без необработанных исключений страницы.
+  // 7. PWA с экрана «Домой» не должна тянуть внешний telegram-web-app.js.
+  expect(telegramRequests).toEqual([]);
+  // 8. Без необработанных исключений страницы.
   expect(pageErrors).toEqual([]);
   const jsErrors = consoleErrors.filter(function (m) {
     return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);

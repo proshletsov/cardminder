@@ -36,14 +36,25 @@ echo "== offline backend bundle =="
 node "$ROOT/scripts/build-offline-bundle.mjs" --out "$BUILD/assets/www/backend.bundle.js"
 
 # Офлайн-бэкенд остаётся в assets (для офлайн-запуска), но подключается лениво из app.js.
+# URL уведомлений также передаётся при сборке через REMINDER_ENDPOINT_URL.
 node - "$BUILD/assets/www/index.html" <<'NODE'
 const fs = require('fs');
 const file = process.argv[2];
 let html = fs.readFileSync(file, 'utf8');
+const injections = [];
 if (!html.includes('CARDMINDER_BACKEND_URL')) {
+  injections.push('<script>window.CARDMINDER_BACKEND_URL = "backend.bundle.js";</script>');
+}
+if (!html.includes('CARDMINDER_REMINDER_URL')) {
+  const reminderUrl = String(process.env.REMINDER_ENDPOINT_URL || '').trim();
+  const safeJson = JSON.stringify(reminderUrl).replace(/</g, '\\u003c');
+  injections.push('<script>window.CARDMINDER_REMINDER_URL = ' + safeJson + ';</script>');
+}
+if (injections.length) {
+  const prefix = injections.join('\n    ');
   html = html.replace(
     /(\s*)<script src="app\.js"><\/script>/,
-    '$1<script>window.CARDMINDER_BACKEND_URL = "backend.bundle.js";</script>$1<script src="app.js"></script>',
+    (m, ws) => `${ws}${prefix}${ws}<script src="app.js"></script>`,
   );
   fs.writeFileSync(file, html);
 }
