@@ -587,6 +587,224 @@ try {
   eq(state.subscriptions[0].currency, 'RUB', 'старая подписка без currency → RUB');
   eq(state.subscription_summary.monthly_load_by_currency.RUB, 100, 'старая подписка в RUB-итогах');
 
+  /* 7. Привязка подписки к карте (card_id), удаление карты и кассовый разрыв */
+  kv._reset();
+  const linkedCard = await cardsLib.saveCard({
+    name: 'Карта для подписки',
+    owner: 'me',
+    type: 'floating_grace',
+    debt: 50000,
+    due_date: '2026-12-24',
+  });
+  const linkedCardId = String(linkedCard.card.id);
+  const linkedSub = await cardsLib.saveSubscription({
+    name: 'Привязанная подписка',
+    amount: 1000,
+    currency: 'RUB',
+    period: 'monthly',
+    next_date: '2026-12-23',
+    card_id: linkedCardId,
+  });
+  eq(linkedSub.subscription.card_id, linkedCardId, 'saveSubscription: card_id сохраняется строкой');
+  state = await cardsLib.buildState();
+  let linkedView = state.subscriptions.find((sub) => sub.id === linkedSub.id);
+  eq(linkedView.card_id, linkedCardId, 'buildState: card_id подписки сохранён');
+  eq(linkedView.card_name, 'Карта для подписки', 'buildState: card_name подписки заполнен');
+  const linkedBackup = await cardsLib.buildBackup();
+  eq(
+    linkedBackup.subscriptions.find((sub) => sub.id === linkedSub.id).card_id,
+    linkedCardId,
+    'бэкап сохраняет card_id подписки',
+  );
+  const clearedCard = await cardsLib.saveSubscription({ id: linkedSub.id, card_id: '' });
+  eq(clearedCard.subscription.card_id, null, 'saveSubscription: пустой card_id → null');
+  await cardsLib.saveSubscription({ id: linkedSub.id, card_id: linkedCardId });
+  await cardsLib.deleteCard({ id: linkedCard.card.id });
+  state = await cardsLib.buildState();
+  linkedView = state.subscriptions.find((sub) => sub.id === linkedSub.id);
+  eq(linkedView.card_id, null, 'удаление карты: card_id сброшен в null при отображении');
+  eq(linkedView.card_name, null, 'удаление карты: card_name сброшен в null');
+
+  await assert.rejects(
+    () =>
+      cardsLib.saveSubscription({
+        name: 'Плохая привязка',
+        amount: 100,
+        period: 'monthly',
+        next_date: '2027-01-10',
+        card_id: { bad: true },
+      }),
+    /карта оплаты/i,
+    'saveSubscription: объект в card_id отклонён',
+  );
+
+  // 7b. Кассовый разрыв: неподписанная рублёвая подписка — прямой расход.
+  let gap = cardsLib.buildCashGapForecast(
+    [],
+    '2026-12-22',
+    { amount: 0, rate: 0 },
+    7,
+    [
+      {
+        id: 1,
+        name: 'Подписка RUB',
+        amount: 1000,
+        currency: 'RUB',
+        period: 'monthly',
+        next_date: '2026-12-23',
+      },
+      {
+        id: 2,
+        name: 'На паузе',
+        amount: 5000,
+        currency: 'RUB',
+        period: 'monthly',
+        next_date: '2026-12-23',
+        paused: true,
+      },
+      {
+        id: 3,
+        name: 'USD без курса',
+        amount: 10,
+        currency: 'USD',
+        period: 'monthly',
+        next_date: '2026-12-24',
+      },
+    ],
+  );
+  eq(gap.need, 1000, 'cash gap: неподписанная RUB-подписка в расходах');
+  eq(gap.subscriptions_need, 1000, 'cash gap: subscriptions_need 1000');
+  ok(
+    gap.items.some(
+      (it) =>
+        it.subscription_id === 1 &&
+        it.date === '2026-12-23' &&
+        it.amount === 1000 &&
+        it.linked_card === false,
+    ),
+    'cash gap: item неподписанной подписки на next_date',
+  );
+  ok(
+    !gap.items.some((it) => it.subscription_id === 2),
+    'cash gap: подписка на паузе не учитывается',
+  );
+  ok(
+    !gap.items.some((it) => it.subscription_id === 3),
+    'cash gap: USD без курса не искажает рублёвый баланс',
+  );
+
+  // 7c. Валютные подписки: рублёвый эквивалент или курс из настроек.
+  gap = cardsLib.buildCashGapForecast(
+    [],
+    '2026-12-22',
+    { amount: 0, rate: 0 },
+    7,
+    [
+      {
+        id: 4,
+        name: 'USD с курсом',
+        amount: 10,
+        currency: 'USD',
+        period: 'monthly',
+        next_date: '2026-12-24',
+      },
+      {
+        id: 5,
+        name: 'EUR эквивалент',
+        amount: 5,
+        currency: 'EUR',
+        period: 'monthly',
+        next_date: '2026-12-25',
+        rub_amount: 500,
+      },
+    ],
+    { settings: { usd_rate: 90 } },
+  );
+  eq(gap.need, 1400, 'cash gap: USD по курсу 90 + EUR rub_amount 500');
+  eq(
+    gap.items.find((it) => it.subscription_id === 4).amount,
+    900,
+    'cash gap: USD 10 × 90 = 900 ₽',
+  );
+  eq(
+    gap.items.find((it) => it.subscription_id === 5).amount,
+    500,
+    'cash gap: EUR rub_amount 500 ₽',
+  );
+
+  // 7d. Подписка, привязанная к карте: увеличивает долг к дедлайну карты.
+  const gapCard = {
+    id: 10,
+    name: 'Карта с подпиской',
+    owner: 'me',
+    owner_label: 'Я',
+    type: 'floating_grace',
+    active: true,
+    debt: 10000,
+    amount_due: 10000,
+    due_date: '2026-12-26',
+    due_date_effective: '2026-12-26',
+  };
+  gap = cardsLib.buildCashGapForecast(
+    [gapCard],
+    '2026-12-22',
+    { amount: 0, rate: 0 },
+    7,
+    [
+      {
+        id: 6,
+        name: 'Linked Sub',
+        amount: 2000,
+        currency: 'RUB',
+        period: 'monthly',
+        next_date: '2026-12-23',
+        card_id: '10',
+      },
+    ],
+  );
+  eq(gap.need, 12000, 'cash gap: привязанная подписка увеличивает платёж по карте');
+  eq(gap.subscriptions_need, 2000, 'cash gap: subscriptions_need по привязанной 2000');
+  ok(
+    gap.items.some(
+      (it) =>
+        it.subscription_id === 6 &&
+        it.date === '2026-12-26' &&
+        it.card_id === 10 &&
+        it.amount === 2000 &&
+        it.linked_card === true,
+    ),
+    'cash gap: привязанная подписка на дату дедлайна карты',
+  );
+
+  // Дедлайн карты вне 7-дневного окна — списание не попадает в недельный разрыв.
+  gap = cardsLib.buildCashGapForecast(
+    [
+      {
+        ...gapCard,
+        id: 11,
+        due_date: '2027-01-20',
+        due_date_effective: '2027-01-20',
+        debt: 0,
+        amount_due: 0,
+      },
+    ],
+    '2026-12-22',
+    { amount: 0, rate: 0 },
+    7,
+    [
+      {
+        id: 7,
+        name: 'Linked Far',
+        amount: 2000,
+        currency: 'RUB',
+        period: 'monthly',
+        next_date: '2026-12-23',
+        card_id: '11',
+      },
+    ],
+  );
+  eq(gap.need, 0, 'cash gap: дедлайн карты вне окна не создаёт расход на неделе');
+
   console.log(`ALL SUBSCRIPTION TESTS PASSED (${checks} assertions)`);
 } finally {
   restoreNow();

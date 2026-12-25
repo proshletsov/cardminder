@@ -37,6 +37,7 @@ import {
 import {
   calculateMissedGracePenalty,
   calculateCarouselProfit,
+  getUpcomingSubscriptionCharges,
   normalizeInterestRate,
   normalizeGraceType,
   normalizeFrozen,
@@ -1062,18 +1063,97 @@ export function buildPaymentCalendar(cards, today, monthsCount = 4) {
 
 /* ---------------- Прогноз кассового разрыва на неделю ---------------- */
 
-export function buildCashGapForecast(cards, today, savings, days = 7) {
+export function buildCashGapForecast(
+  cards,
+  today,
+  savings,
+  days = 7,
+  subscriptions = [],
+  options = {},
+) {
+  const cardList = Array.isArray(cards) ? cards : [];
+  let subList = Array.isArray(subscriptions) ? subscriptions : [];
+  let opts = options;
+  if (subscriptions && !Array.isArray(subscriptions) && typeof subscriptions === 'object') {
+    if (Array.isArray(subscriptions.subscriptions)) subList = subscriptions.subscriptions;
+    if (!options || (typeof options === 'object' && !Object.keys(options).length)) {
+      opts = subscriptions;
+    }
+  }
+  const settings =
+    opts && typeof opts === 'object' && opts.settings
+      ? opts.settings
+      : opts && typeof opts === 'object'
+        ? opts
+        : {};
   const to = addDays(today, days - 1);
-  const calendar = buildPaymentCalendar(cards, today, 2);
+  const calendar = buildPaymentCalendar(cardList, today, 2);
   const items = [];
   for (const month of calendar) {
     for (const item of month.items) {
       if (item.date >= today && item.date <= to) items.push(item);
     }
   }
-  items.sort((a, b) =>
-    a.date !== b.date ? (a.date < b.date ? -1 : 1) : Number(a.card_id) - Number(b.card_id),
-  );
+
+  const cardMap = new Map();
+  for (const card of cardList) {
+    if (card && card.id != null) cardMap.set(String(card.id), card);
+  }
+  const charges = getUpcomingSubscriptionCharges(subList, today, to, {
+    settings,
+    cards: cardList,
+  });
+  let subscriptionsNeed = 0;
+  for (const charge of charges) {
+    if (!Number.isFinite(charge.rub_amount) || charge.rub_amount <= 0) continue;
+    const linkedCard = charge.card_id ? cardMap.get(charge.card_id) : null;
+    if (linkedCard) {
+      const linkedDue = isValidDateOnly(linkedCard.due_date_effective)
+        ? linkedCard.due_date_effective
+        : isValidDateOnly(linkedCard.due_date)
+          ? linkedCard.due_date
+          : effectiveDueDate(linkedCard, today);
+      // Привязанная подписка увеличивает долг карты и гасится к её дедлайну.
+      if (!linkedDue || linkedDue < today || linkedDue > to || charge.date > linkedDue) {
+        continue;
+      }
+      items.push({
+        date: linkedDue,
+        card_id: linkedCard.id,
+        card_name: linkedCard.name,
+        owner: linkedCard.owner,
+        owner_label: linkedCard.owner_label,
+        amount: charge.rub_amount,
+        kind: 'subscription',
+        subscription_id: charge.subscription_id,
+        subscription_name: charge.subscription_name,
+        linked_card: true,
+      });
+      subscriptionsNeed += charge.rub_amount;
+    } else {
+      // Без привязки к карте — прямой расход с накопительного счёта на дату списания.
+      items.push({
+        date: charge.date,
+        card_id: null,
+        card_name: charge.subscription_name,
+        owner: charge.owner,
+        owner_label: charge.owner_label,
+        amount: charge.rub_amount,
+        kind: 'subscription',
+        subscription_id: charge.subscription_id,
+        subscription_name: charge.subscription_name,
+        linked_card: false,
+      });
+      subscriptionsNeed += charge.rub_amount;
+    }
+  }
+
+  items.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    const byCard = Number(a.card_id || 0) - Number(b.card_id || 0);
+    if (byCard !== 0) return byCard;
+    return Number(a.subscription_id || 0) - Number(b.subscription_id || 0);
+  });
   const need = round2(items.reduce((sum, item) => sum + item.amount, 0));
   const income = round2(
     ((Number(savings.amount) || 0) * ((Number(savings.rate) || 0) / 100) * days) / 365,
@@ -1087,6 +1167,7 @@ export function buildCashGapForecast(cards, today, savings, days = 7) {
     income,
     gap,
     covered: gap <= 0.005,
+    subscriptions_need: round2(subscriptionsNeed),
     items,
   };
 }
@@ -1347,7 +1428,7 @@ export async function buildState() {
   const enriched = sortCardsForUi(cards.map((c) => enrichCard(c, today)));
   const subscriptions = (Array.isArray(rawSubscriptions) ? rawSubscriptions : [])
     .filter((s) => s && typeof s === 'object')
-    .map((s) => enrichSubscription(s, today))
+    .map((s) => enrichSubscription(s, today, enriched))
     .sort((a, b) => {
       if (a.next_date && b.next_date && a.next_date !== b.next_date) {
         return a.next_date < b.next_date ? -1 : 1;
@@ -1367,7 +1448,9 @@ export async function buildState() {
   };
   const notificationTimeline = notificationTimelines.d90;
   const paymentCalendar = buildPaymentCalendar(enriched, today, 4);
-  const cashGapForecast = buildCashGapForecast(enriched, today, savings, 7);
+  const cashGapForecast = buildCashGapForecast(enriched, today, savings, 7, subscriptions, {
+    settings,
+  });
   const notificationLog = await getNotificationLog(80);
   const sortedSavingsHistory = (Array.isArray(savingsHistory) ? savingsHistory : [])
     .filter((h) => h && typeof h.month === 'string')
@@ -2026,6 +2109,25 @@ export function nextSubscriptionDate(dateStr, period, periodDays) {
   return null;
 }
 
+function normalizeSubscriptionCardId(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'object') {
+    throw bad('Некорректная карта оплаты подписки', 'INVALID_CARD_ID');
+  }
+  const raw = String(value).trim();
+  if (!raw || raw.toLowerCase() === 'null') return null;
+  if (raw.length > 64) throw bad('Некорректная карта оплаты подписки', 'INVALID_CARD_ID');
+  return raw;
+}
+
+function safeSubscriptionCardId(value) {
+  try {
+    return normalizeSubscriptionCardId(value);
+  } catch (err) {
+    return null;
+  }
+}
+
 function normalizeSubscriptionOwner(value, ownerMap) {
   const raw = String(value == null ? '' : value).trim();
   if (!raw) return '';
@@ -2123,6 +2225,9 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
   let owner = existing ? String(existing.owner || '') : '';
   if (hasOwn(input, 'owner')) owner = normalizeSubscriptionOwner(input.owner, ownerMap);
 
+  let cardId = existing ? normalizeSubscriptionCardId(existing.card_id) : null;
+  if (hasOwn(input, 'card_id')) cardId = normalizeSubscriptionCardId(input.card_id);
+
   let id = existing && Number.isInteger(Number(existing.id)) ? Number(existing.id) : null;
   if (hasOwn(input, 'id') && input.id !== null && input.id !== undefined && input.id !== '') {
     const parsedId = Number(input.id);
@@ -2144,13 +2249,29 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
     remind_days: remindDays,
     paused,
     owner,
+    card_id: cardId,
   };
 }
 
-export function enrichSubscription(subscription, today) {
+export function enrichSubscription(subscription, today, cards) {
   const s = asRecord(subscription);
   const amount = round2(s.amount);
   const currency = normalizeCurrency(s.currency);
+  const rawCardId = safeSubscriptionCardId(s.card_id);
+  let cardId = rawCardId;
+  let cardName = rawCardId ? String(s.card_name || '') || null : null;
+  if (Array.isArray(cards)) {
+    const linkedCard = rawCardId
+      ? cards.find((card) => card && String(card.id) === rawCardId) || null
+      : null;
+    if (linkedCard) {
+      cardId = rawCardId;
+      cardName = String(linkedCard.name || '') || null;
+    } else {
+      cardId = null;
+      cardName = null;
+    }
+  }
   const period = SUBSCRIPTION_PERIODS.includes(s.period) ? s.period : 'monthly';
   const periodDays =
     period === 'days' ? parseIntInRange(s.period_days, 1, 36500) || 30 : null;
@@ -2190,6 +2311,8 @@ export function enrichSubscription(subscription, today) {
       ? Number(s.remind_days)
       : SUBSCRIPTION_REMIND_DEFAULT,
     paused,
+    card_id: cardId,
+    card_name: cardName,
     owner: String(s.owner || ''),
     owner_label: s.owner ? currentOwnerLabels[s.owner] || String(s.owner) : '',
     days_left: daysLeft,
@@ -2250,6 +2373,7 @@ export function computeSubscriptionSummary(subscriptions) {
 
 export async function saveSubscription(rawInput) {
   await loadOwners();
+  const { cards } = await ensureSeeded();
   const input = asRecord(rawInput);
   const today = mskDateString();
   const inputId =
@@ -2281,7 +2405,7 @@ export async function saveSubscription(rawInput) {
       result: {
         ok: true,
         id: base.id,
-        subscription: enrichSubscription(base, today),
+        subscription: enrichSubscription(base, today, cards),
       },
     };
   });
@@ -2301,6 +2425,7 @@ export async function deleteSubscription(rawInput) {
 
 export async function advanceSubscription(rawInput) {
   await loadOwners();
+  const { cards } = await ensureSeeded();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isInteger(id) || id <= 0) throw bad('Не указан id подписки', 'INVALID_ID');
@@ -2337,7 +2462,7 @@ export async function advanceSubscription(rawInput) {
       result: {
         ok: true,
         id: existing.id,
-        subscription: enrichSubscription(normalized, today),
+        subscription: enrichSubscription(normalized, today, cards),
       },
     };
   });

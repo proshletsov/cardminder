@@ -3585,6 +3585,26 @@ import {
           );
         })
         .join('');
+    const currentCardId = existing && existing.card_id ? String(existing.card_id) : '';
+    const activeCards = ((state.data && state.data.cards) || []).filter(function (c) {
+      return c && !c.is_frozen;
+    });
+    const cardOptions =
+      '<option value="">Не выбрана</option>' +
+      activeCards
+        .map(function (c) {
+          const value = String(c.id);
+          return (
+            '<option value="' +
+            esc(value) +
+            '"' +
+            (currentCardId === value ? ' selected' : '') +
+            '>' +
+            esc(c.name || 'Карта') +
+            '</option>'
+          );
+        })
+        .join('');
     const title = existing ? 'Редактировать подписку' : 'Новая подписка';
     const submitLabel = existing ? '💾 Сохранить' : '➕ Добавить';
     const html =
@@ -3611,6 +3631,9 @@ import {
       '<div class="currency-chips" role="group" aria-label="Валюта подписки">' +
       currencyChips +
       '</div>' +
+      '<div class="field"><label for="subscription-card">Карта оплаты</label><select id="subscription-card" name="card_id">' +
+      cardOptions +
+      '</select><div class="field-hint">Если выбрана карта — списание увеличит её долг; «Не выбрана» — прямой расход с накопительного счёта.</div></div>' +
       '<div class="field' +
       (period === 'days' ? '' : ' hidden') +
       '" id="subscription-period-days-wrap"><label>Интервал, дней</label><input name="period_days" type="number" inputmode="numeric" min="1" max="36500" value="' +
@@ -3688,6 +3711,7 @@ import {
       name: name,
       amount: round2(amount),
       currency: String(fd.get('currency') || 'RUB').trim().toUpperCase(),
+      card_id: String(fd.get('card_id') || '').trim() || null,
       period: period,
       period_days: periodDays,
       next_date: nextDate,
@@ -3806,6 +3830,12 @@ import {
     const pausedBadge = paused
       ? '<span class="subscription-badge subscription-badge-paused">⏸ На паузе</span>'
       : '';
+    const cardBadge =
+      s.card_id && s.card_name
+        ? '<span class="subscription-badge subscription-badge-card">💳 ' +
+          esc(s.card_name) +
+          '</span>'
+        : '';
     const advanceLabel = trial
       ? '🎁 Триал завершён / Перевести в платную'
       : '✅ Оплачено / Следующий период';
@@ -3825,6 +3855,7 @@ import {
       '<div class="subscription-badges">' +
       badge +
       pausedBadge +
+      cardBadge +
       '</div>' +
       '<div class="subscription-meta">Напомнить за ' +
       esc(s.remind_days) +
@@ -4611,11 +4642,16 @@ import {
           ? '<div class="calendar-month">' +
             gap.items
               .map(function (it) {
+                const gapName = it.subscription_name
+                  ? it.linked_card && it.card_name
+                    ? it.subscription_name + ' → ' + it.card_name
+                    : it.subscription_name
+                  : it.card_name || 'Платёж';
                 return (
                   '<div class="calendar-item"><span>' +
                   formatDateRu(it.date) +
                   ' · ' +
-                  esc(it.card_name) +
+                  esc(gapName) +
                   '</span><b>' +
                   fmtMoney(it.amount) +
                   '</b></div>'
@@ -5631,6 +5667,8 @@ import {
     const parsed = parseDecimal(rawAmount);
     const amountNum = Number.isFinite(parsed) && parsed > 0 ? round2(parsed) : 0;
     const savings = (state.data && state.data.savings) || {};
+    const subscriptions = (state.data && state.data.subscriptions) || [];
+    const settings = (state.data && state.data.settings) || {};
     const result = rankCardsForPayment(cards, {
       amount: amountNum,
       opType: state.pickerOpType,
@@ -5638,6 +5676,8 @@ import {
         Number(savings.balance != null ? savings.balance : savings.amount) || 0,
       savingsRate: Number(savings.rate) || 0,
       today: todayStr(),
+      subscriptions: subscriptions,
+      settings: settings,
     });
     const eligibleHtml = result.eligible.length
       ? result.eligible

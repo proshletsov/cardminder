@@ -632,6 +632,10 @@ check('Подписки и регулярные платежи: каталог, 
     'INVALID_CURRENCY',
     'monthly_load_by_currency',
     'long_term_total_by_currency',
+    'normalizeSubscriptionCardId',
+    'INVALID_CARD_ID',
+    'getUpcomingSubscriptionCharges',
+    'subscriptions_need',
   ]) {
     assert(cards.includes(marker), `cards.js: нет логики подписок ${marker}`);
   }
@@ -680,6 +684,9 @@ check('Подписки и регулярные платежи: каталог, 
     'subscription-currency',
     'formatCurrencyTotals',
     'formatCurrencyAmount',
+    'subscription-card',
+    'card_id: String(fd.get',
+    'subscription-badge-card',
   ]) {
     assert(main.includes(marker), `main.js: нет UI подписок ${marker}`);
   }
@@ -697,6 +704,7 @@ check('Подписки и регулярные платежи: каталог, 
     '.payments-quick-btn',
     '.currency-chip',
     '.currency-chips',
+    '.subscription-badge-card',
   ]) {
     assert(css.includes(marker), `style.css: нет стилей подписок ${marker}`);
   }
@@ -716,6 +724,8 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'profit',
     'graceExtensionDueDate',
     'calculateCarouselProfit',
+    'resolveSubscriptionRubAmount',
+    'getUpcomingSubscriptionCharges',
   ]) {
     assert(picker.includes(marker), `picker.js: нет ${marker}`);
   }
@@ -729,6 +739,8 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'grace_type',
     'is_frozen',
     'carousel_profit',
+    'subscriptions_need',
+    'getUpcomingSubscriptionCharges',
     "from './picker.js'",
   ]) {
     assert(cards.includes(marker), `cards.js: нет ${marker}`);

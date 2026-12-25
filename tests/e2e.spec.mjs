@@ -1180,16 +1180,23 @@ test('Профит от карусели: плашка в накопительн
   const profitCard = page.locator('#carousel-profit-card');
   await expect(page.locator('#savings-rate')).toBeVisible({ timeout: 15000 });
 
+  async function saveSavings(rate, override) {
+    await page.fill('#savings-rate', rate);
+    await page.fill('#savings-override', override);
+    await page.click('[data-action="save-savings"]');
+    // Ждём завершения refresh(): старый DOM с disabled-кнопкой заменяется новым.
+    await page.waitForFunction(function () {
+      const btn = document.querySelector('[data-action="save-savings"]');
+      return Boolean(btn && !btn.disabled && document.querySelector('#savings-rate'));
+    });
+  }
+
   // Ставка 0 — плашка скрыта.
-  await page.fill('#savings-rate', '0');
-  await page.fill('#savings-override', '');
-  await page.click('[data-action="save-savings"]');
+  await saveSavings('0', '');
   await expect(profitCard).toBeHidden({ timeout: 15000 });
 
   // Ставка 20%, баланс НС по умолчанию = долг: 100 000 × 20% / 12 ≈ 1 667 ₽/мес.
-  await page.fill('#savings-rate', '20');
-  await page.fill('#savings-override', '');
-  await page.click('[data-action="save-savings"]');
+  await saveSavings('20', '');
   await expect(profitCard).toBeVisible({ timeout: 15000 });
   await expect(profitCard).toContainText('Профит от карусели');
   await expect(profitCard).toContainText('ставка НС 20%');
@@ -1199,8 +1206,7 @@ test('Профит от карусели: плашка в накопительн
   await expect(profitCard.locator('#cp-note')).toBeHidden();
 
   // Частичное покрытие: на НС 50 000 ₽ → ~833 ₽/мес и мягкая пометка.
-  await page.fill('#savings-override', '50000');
-  await page.click('[data-action="save-savings"]');
+  await saveSavings('20', '50000');
   await expect(profitCard).toBeVisible({ timeout: 15000 });
   await expect(profitCard).toContainText('~833 ₽/мес');
   await expect(profitCard).toContainText('В грейсе: 100 000 ₽');
@@ -1243,6 +1249,65 @@ test('Профит от карусели: плашка в накопительн
     return document.documentElement.scrollWidth - window.innerWidth;
   });
   expect(finalOverflow).toBeLessThanOrEqual(1);
+});
+
+
+test('Подписка: выбор карты оплаты в форме и бейдж карты в списке', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.waitForSelector('.payments-topbar');
+
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Карта для подписки');
+  await page.fill('#card-form input[name="debt"]', '1000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  const cardName = page.locator('.card-name', { hasText: 'Карта для подписки' });
+  await expect(cardName).toBeVisible();
+  const cardId = await cardName.evaluate(function (el) {
+    const card = el.closest('.card');
+    const btn = card && card.querySelector('[data-action="edit-card"]');
+    return btn ? String(btn.dataset.id || '') : '';
+  });
+  expect(cardId).not.toBe('');
+
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="custom"]');
+  await expect(page.locator('#subscription-form')).toBeVisible();
+  const cardSelect = page.locator('#subscription-form select[name="card_id"]');
+  await expect(cardSelect).toBeVisible();
+  await expect(cardSelect.locator('option').first()).toHaveText('Не выбрана');
+  await expect(cardSelect.locator('option', { hasText: 'Карта для подписки' })).toHaveCount(1);
+  await page.fill('#subscription-form input[name="name"]', 'Подписка на карту');
+  await page.fill('#subscription-form input[name="amount"]', '399');
+  await cardSelect.selectOption(cardId);
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+
+  const subItem = page.locator('.subscription-item', { hasText: 'Подписка на карту' });
+  await expect(subItem).toBeVisible({ timeout: 15000 });
+  const cardBadge = subItem.locator('.subscription-badge-card');
+  await expect(cardBadge).toBeVisible();
+  await expect(cardBadge).toContainText('💳 Карта для подписки');
+
+  // При редактировании выбранная карта сохраняется в селекте.
+  await subItem.locator('[data-action="edit-subscription"]').click();
+  await expect(page.locator('#subscription-form select[name="card_id"]')).toHaveValue(cardId);
+  await page.click('.modal-close[data-modal-action="close"]');
+
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
 });
 
 test('Сводка и общий фильтр Все/Карты/Подписки в Платежах, Сводке и Уведомлениях', async ({

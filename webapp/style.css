@@ -2688,6 +2688,12 @@ a:focus-visible {
   color: var(--gray-text);
 }
 
+.subscription-badge-card {
+  background: var(--accent-soft);
+  color: var(--accent-text-strong);
+  border: 1px solid var(--accent-border);
+}
+
 .subscription-meta {
   font-size: 11.5px;
   color: var(--hint);

@@ -682,4 +682,166 @@ ok(
   'buildState: carousel_profit передаётся в состояние',
 );
 
+/* 13. Подписки в пикере: уменьшение доступного лимита и риск кассового разрыва */
+const subCard = mkCard(20, {
+  name: 'Карта с подпиской',
+  credit_limit: 100000,
+  debt: 10000,
+  pick_due_date: '2027-02-01',
+  pick_free_days: 38,
+  due_date_effective: '2027-02-01',
+  amount_due: 10000,
+});
+const noSubLimit = rankCardsForPayment([subCard], {
+  amount: 80000,
+  opType: 'purchase',
+  savingsBalance: 1e9,
+  savingsRate: 0,
+  today: '2026-12-25',
+});
+eq(noSubLimit.eligible.length, 1, 'без подписки лимита 90k хватает на покупку 80k');
+
+const linkedSubLimit = rankCardsForPayment([subCard], {
+  amount: 80000,
+  opType: 'purchase',
+  savingsBalance: 1e9,
+  savingsRate: 0,
+  today: '2026-12-25',
+  subscriptions: [
+    {
+      id: 101,
+      name: 'Привязанная подписка',
+      amount: 20000,
+      currency: 'RUB',
+      period: 'monthly',
+      next_date: '2027-01-15',
+      card_id: '20',
+    },
+  ],
+});
+eq(linkedSubLimit.eligible.length, 0, 'привязанная подписка 20k уменьшает лимит до 70k');
+ok(
+  /Не хватает лимита/.test(linkedSubLimit.ineligible[0].reason) &&
+    /70000/.test(linkedSubLimit.ineligible[0].reason),
+  'причина отказа: доступно 70000 ₽',
+);
+const withSubEligibleSmall = rankCardsForPayment([subCard], {
+  amount: 70000,
+  opType: 'purchase',
+  savingsBalance: 1e9,
+  savingsRate: 0,
+  today: '2026-12-25',
+  subscriptions: [
+    {
+      id: 101,
+      name: 'Привязанная подписка',
+      amount: 20000,
+      currency: 'RUB',
+      period: 'monthly',
+      next_date: '2027-01-15',
+      card_id: '20',
+    },
+  ],
+});
+eq(withSubEligibleSmall.eligible.length, 1, 'покупка 70k ровно в доступный лимит проходит');
+
+// Подписка к другой карте / после дедлайна не уменьшает лимит этой карты.
+const otherSubLimit = rankCardsForPayment([subCard], {
+  amount: 80000,
+  opType: 'purchase',
+  savingsBalance: 1e9,
+  savingsRate: 0,
+  today: '2026-12-25',
+  subscriptions: [
+    {
+      id: 102,
+      name: 'Чужая подписка',
+      amount: 50000,
+      currency: 'RUB',
+      next_date: '2027-01-15',
+      card_id: '99',
+    },
+    {
+      id: 103,
+      name: 'Поздняя подписка',
+      amount: 50000,
+      currency: 'RUB',
+      next_date: '2027-03-15',
+      card_id: '20',
+    },
+  ],
+});
+eq(otherSubLimit.eligible.length, 1, 'чужая/поздняя подписка не уменьшает лимит');
+
+// Риск кассового разрыва на pick_due_date: неподписанная подписка до дедлайна.
+const riskCandidate = mkCard(21, {
+  name: 'Кандидат',
+  pick_due_date: '2027-02-01',
+  pick_free_days: 38,
+  due_date_effective: '2027-02-01',
+});
+const riskObligation = mkCard(22, {
+  name: 'Долг',
+  due_date_effective: '2027-01-20',
+  amount_due: 45000,
+  debt: 45000,
+  pick_due_date: '2027-01-20',
+  pick_free_days: 26,
+});
+const noSubGap = rankCardsForPayment([riskCandidate, riskObligation], {
+  amount: 0,
+  opType: 'purchase',
+  savingsBalance: 50000,
+  savingsRate: 0,
+  today: '2026-12-25',
+});
+eq(
+  noSubGap.eligible.find((e) => e.card.id === 21).risk_gap,
+  false,
+  'без подписки риск-разрыва нет (45k ≤ 50k)',
+);
+const linkedGap = rankCardsForPayment([riskCandidate, riskObligation], {
+  amount: 0,
+  opType: 'purchase',
+  savingsBalance: 50000,
+  savingsRate: 0,
+  today: '2026-12-25',
+  subscriptions: [
+    {
+      id: 104,
+      name: 'Подписка до дедлайна',
+      amount: 10000,
+      currency: 'RUB',
+      next_date: '2027-01-10',
+    },
+  ],
+});
+eq(
+  linkedGap.eligible.find((e) => e.card.id === 21).risk_gap,
+  true,
+  'подписка 10k создаёт риск-разрыв (45k + 10k > 50k)',
+);
+
+// Валютная подписка с курсом из настроек учитывается в лимите.
+const usdSubLimit = rankCardsForPayment([subCard], {
+  amount: 80000,
+  opType: 'purchase',
+  savingsBalance: 1e9,
+  savingsRate: 0,
+  today: '2026-12-25',
+  settings: { usd_rate: 90 },
+  subscriptions: [
+    {
+      id: 105,
+      name: 'USD подписка',
+      amount: 200,
+      currency: 'USD',
+      next_date: '2027-01-15',
+      card_id: '20',
+    },
+  ],
+});
+// 200 USD × 90 = 18 000 ₽ → доступно 72 000 ₽ < 80 000 ₽.
+eq(usdSubLimit.eligible.length, 0, 'USD-подписка по курсу 90 уменьшает лимит на 18k');
+
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);
