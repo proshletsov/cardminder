@@ -527,11 +527,13 @@ import {
     setNotifyPref(Boolean(enabled));
     haptic('selection');
     if (enabled) {
-      if (!getInitData(tg)) {
+      const initData = getInitData(tg);
+      if (!initData) {
         toast('📨 Доступно внутри Telegram Mini App');
       } else {
         await sendTelegramReminders({
           enabled: true,
+          initData: initData,
           webApp: tg,
           data: state.data,
           endpoint: getReminderEndpoint(),
