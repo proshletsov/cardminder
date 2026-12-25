@@ -228,6 +228,7 @@ body {
   padding: 0;
   max-width: 100%;
   overflow-x: hidden;
+  overscroll-behavior: none;
   touch-action: pan-y;
   background: var(--bg);
   color: var(--text);
@@ -1430,6 +1431,7 @@ button {
   max-width: 100%;
   height: var(--vv-height, 100dvh);
   overflow-x: hidden;
+  overscroll-behavior: contain;
   touch-action: pan-y;
   z-index: 100;
   background: var(--backdrop);
@@ -1455,6 +1457,7 @@ button {
   max-height: min(92dvh, 92%);
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   background: var(--bg-elev);
@@ -1488,6 +1491,27 @@ button {
   min-width: 0;
   max-width: 100%;
   overflow-x: hidden;
+}
+
+/* Шторки выбора шаблонов: заголовок, поиск и кнопки закреплены,
+   скроллится только список — при клавиатуре и скролле ничего не уезжает. */
+.modal-picker {
+  overflow-y: hidden;
+}
+
+.modal-picker > .template-list,
+.modal-picker > .subscription-template-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.modal-picker > .modal-header,
+.modal-picker > .field-hint,
+.modal-picker > .template-search-wrap,
+.modal-picker > .template-chips,
+.modal-picker > .modal-actions {
+  flex-shrink: 0;
 }
 
 #modal-root {
@@ -2088,6 +2112,7 @@ a:focus-visible {
   max-height: min(44dvh, 420px);
   min-height: 96px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding-bottom: 2px;
 }
@@ -2390,6 +2415,7 @@ a:focus-visible {
   max-height: min(46dvh, 420px);
   min-height: 96px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   padding-bottom: 2px;
 }

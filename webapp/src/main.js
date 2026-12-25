@@ -81,15 +81,16 @@ import {
       const vv = window.visualViewport;
       const vh = vv && Number(vv.height) > 0 ? Number(vv.height) : Number(window.innerHeight) || 0;
       const target = Math.round(vh);
-      const offsetTop =
-        vv && Number(vv.offsetTop) > 0 ? Math.round(Number(vv.offsetTop)) : 0;
       // Видимая область с учётом клавиатуры — для модалок в любом режиме.
       if (target > 0) {
         document.documentElement.style.setProperty('--vv-height', target + 'px');
       } else {
         document.documentElement.style.removeProperty('--vv-height');
       }
-      document.documentElement.style.setProperty('--vv-offset-top', offsetTop + 'px');
+      // На iOS fixed-слой привязан к visual viewport. При фокусе в поиске и
+      // скролле списка visualViewport.offsetTop становится большим, и подстановка
+      // его в top уводит оболочку/шторку вниз (пустота сверху). Держим top = 0.
+      document.documentElement.style.setProperty('--vv-offset-top', '0px');
       if (!standalone) {
         document.documentElement.style.removeProperty('--app-height');
         document.documentElement.style.removeProperty('--app-offset-top');
@@ -101,8 +102,8 @@ import {
       if (target > 0) {
         document.documentElement.style.setProperty('--app-height', target + 'px');
       }
-      // При открытой клавиатуре iOS может прокрутить visual viewport — сдвигаем оболочку.
-      document.documentElement.style.setProperty('--app-offset-top', offsetTop + 'px');
+      // Оболочку не сдвигаем по offsetTop — иначе при клавиатуре/скролле она уезжает.
+      document.documentElement.style.setProperty('--app-offset-top', '0px');
     } catch (err) {
       debugLog('applyStandaloneViewportHeight', err);
     }
@@ -3506,7 +3507,7 @@ import {
       subscriptionTemplateItemsHtml(SUBSCRIPTION_TEMPLATES) +
       '</div>' +
       '<div class="modal-actions single"><button type="button" class="btn btn-primary" data-modal-action="pick-subscription-template" data-key="custom">✏️ Своя подписка</button></div>';
-    openModal(html);
+    openModal(html, { modalClass: 'modal-picker' });
   }
 
   function updateSubscriptionPeriodFields() {
@@ -4976,9 +4977,15 @@ import {
 
   /* ---------------- Модалки ---------------- */
 
-  function openModal(innerHtml) {
+  function openModal(innerHtml, opts) {
+    const modalClass =
+      opts && opts.modalClass
+        ? ' ' + String(opts.modalClass).replace(/[^a-z0-9_-]/gi, '')
+        : '';
     modalRoot.innerHTML =
-      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal" role="dialog" aria-modal="true">' +
+      '<div class="modal-backdrop" data-modal-action="backdrop"><div class="modal' +
+      modalClass +
+      '" role="dialog" aria-modal="true">' +
       innerHtml +
       '</div></div>';
     updateBackButton();
@@ -5654,7 +5661,7 @@ import {
       templateItemsHtml(CARD_TEMPLATES) +
       '</div>' +
       '<div class="modal-actions single"><button type="button" class="btn btn-ghost" data-modal-action="pick-template" data-key="blank">Пустая карта</button></div>';
-    openModal(html);
+    openModal(html, { modalClass: 'modal-picker' });
   }
 
   function openEditModal(id, opts) {

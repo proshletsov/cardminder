@@ -768,6 +768,16 @@ check('Скрипты сборки и публичные тесты', () => {
   assert(icsLib.includes('BEGIN:VALARM') && icsLib.includes('ACTION:DISPLAY'), 'ics.js: нет VALARM');
   assert(icsLib.includes('TRIGGER;VALUE=DATE-TIME:'), 'ics.js: нет абсолютного UTC-триггера');
   const styleCss = read('webapp/style.css');
+  assert(
+    app.includes("setProperty('--vv-offset-top', '0px')") &&
+      app.includes("setProperty('--app-offset-top', '0px')") &&
+      app.includes("modalClass: 'modal-picker'"),
+    'main.js: нет фиксации шторок/visualViewport offsetTop',
+  );
+  assert(
+    styleCss.includes('.modal-picker') && styleCss.includes('overscroll-behavior: contain'),
+    'style.css: нет modal-picker/contain-скролла',
+  );
   for (const inset of [
     'safe-area-inset-top',
     'safe-area-inset-bottom',

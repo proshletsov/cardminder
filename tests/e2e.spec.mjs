@@ -605,3 +605,178 @@ test('iPhone 17 (402×874): верхние кнопки добавления и 
   });
   expect(finalOverflow).toBeLessThanOrEqual(1);
 });
+
+test('Модалки поиска: visualViewport offsetTop не сдвигает шторку (подписки и рассрочки/BNPL)', async ({
+  page,
+}) => {
+  // Симуляция iOS: visualViewport.offsetTop становится большим при фокусе в поиске
+  // и скролле списка. fixed-слой не должен из-за этого уезжать вниз.
+  await page.addInitScript(function () {
+    var listeners = {};
+    var fake = {
+      width: 402,
+      height: 874,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: function (type, fn) {
+        (listeners[type] = listeners[type] || []).push(fn);
+      },
+      removeEventListener: function () {},
+    };
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      get: function () {
+        return fake;
+      },
+    });
+    Object.defineProperty(navigator, 'standalone', {
+      configurable: true,
+      get: function () {
+        return true;
+      },
+    });
+    window.__setFakeVV = function (height, offsetTop) {
+      fake.height = height;
+      fake.offsetTop = offsetTop;
+      (listeners.resize || []).forEach(function (fn) {
+        fn();
+      });
+      (listeners.scroll || []).forEach(function (fn) {
+        fn();
+      });
+    };
+  });
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  const readPickerState = function (args) {
+    const listSelector = args[0];
+    const searchSelector = args[1];
+    const css = getComputedStyle(document.documentElement);
+    const backdrop = document.querySelector('.modal-backdrop');
+    const modal = document.querySelector('.modal');
+    const list = document.querySelector(listSelector);
+    const search = document.querySelector(searchSelector);
+    const br = backdrop.getBoundingClientRect();
+    const mr = modal.getBoundingClientRect();
+    const sr = search.getBoundingClientRect();
+    return {
+      vvOffset: css.getPropertyValue('--vv-offset-top').trim(),
+      vvHeight: css.getPropertyValue('--vv-height').trim(),
+      appOffset: css.getPropertyValue('--app-offset-top').trim(),
+      appHeight: css.getPropertyValue('--app-height').trim(),
+      backdropTop: Math.round(br.top),
+      backdropHeight: Math.round(br.height),
+      modalTop: Math.round(mr.top),
+      modalBottom: Math.round(mr.bottom),
+      modalOverflowY: getComputedStyle(modal).overflowY,
+      modalScrollable: modal.scrollHeight > modal.clientHeight + 1,
+      modalScrollTop: modal.scrollTop,
+      listOverflowY: getComputedStyle(list).overflowY,
+      listOverscroll: getComputedStyle(list).overscrollBehaviorY,
+      listScrollable: list.scrollHeight > list.clientHeight + 1,
+      listScrollTop: list.scrollTop,
+      searchTop: Math.round(sr.top),
+      searchBottom: Math.round(sr.bottom),
+    };
+  };
+
+  // 1. Подписки: ввод буквы + скролл списка при смещённом visualViewport.
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await expect(page.locator('.modal.modal-picker')).toBeVisible();
+  await page.fill('#subscription-search', 'г');
+  await page.evaluate(function () {
+    window.__setFakeVV(500, 300);
+  });
+  await expect
+    .poll(function () {
+      return page.evaluate(function () {
+        return getComputedStyle(document.documentElement).getPropertyValue('--vv-height').trim();
+      });
+    })
+    .toBe('500px');
+  await page.waitForTimeout(300);
+  let subs = await page.evaluate(readPickerState, ['#subscription-template-list', '#subscription-search']);
+  expect(subs.vvOffset).toBe('0px');
+  expect(subs.vvHeight).toBe('500px');
+  expect(subs.appOffset).toBe('0px');
+  expect(subs.appHeight).toBe('500px');
+  expect(subs.backdropTop).toBe(0);
+  expect(subs.backdropHeight).toBe(500);
+  expect(subs.modalTop).toBeGreaterThanOrEqual(0);
+  expect(subs.modalBottom).toBeLessThanOrEqual(500);
+  expect(subs.modalOverflowY).toBe('hidden');
+  expect(subs.modalScrollable).toBe(false);
+  expect(subs.listScrollable).toBe(true);
+  expect(subs.listOverscroll).toBe('contain');
+  expect(subs.searchTop).toBeGreaterThanOrEqual(0);
+  expect(subs.searchBottom).toBeLessThanOrEqual(500);
+
+  await page.evaluate(function () {
+    const list = document.querySelector('#subscription-template-list');
+    list.scrollTop = list.scrollHeight;
+    window.__setFakeVV(500, 300);
+  });
+  await page.waitForTimeout(80);
+  const subsAfter = await page.evaluate(readPickerState, [
+    '#subscription-template-list',
+    '#subscription-search',
+  ]);
+  expect(subsAfter.listScrollTop).toBeGreaterThan(0);
+  expect(subsAfter.modalScrollTop).toBe(0);
+  expect(subsAfter.backdropTop).toBe(0);
+  expect(subsAfter.searchTop).toBe(subs.searchTop);
+  expect(subsAfter.searchBottom).toBe(subs.searchBottom);
+  await page.click('.modal-close[data-modal-action="close"]');
+
+  // 2. Карты: чип «Рассрочки и BNPL», буква в поиске и скролл списка.
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await expect(page.locator('.modal.modal-picker')).toBeVisible();
+  await page.click('[data-modal-action="set-template-group"][data-group="installment"]');
+  await page.fill('#template-search', 'а');
+  await page.evaluate(function () {
+    window.__setFakeVV(500, 300);
+  });
+  await expect
+    .poll(function () {
+      return page.evaluate(function () {
+        return getComputedStyle(document.documentElement).getPropertyValue('--vv-height').trim();
+      });
+    })
+    .toBe('500px');
+  await page.waitForTimeout(300);
+  const cards = await page.evaluate(readPickerState, ['#template-list', '#template-search']);
+  expect(cards.vvOffset).toBe('0px');
+  expect(cards.appOffset).toBe('0px');
+  expect(cards.backdropTop).toBe(0);
+  expect(cards.backdropHeight).toBe(500);
+  expect(cards.modalTop).toBeGreaterThanOrEqual(0);
+  expect(cards.modalBottom).toBeLessThanOrEqual(500);
+  expect(cards.modalOverflowY).toBe('hidden');
+  expect(cards.modalScrollable).toBe(false);
+  expect(cards.listScrollable).toBe(true);
+  expect(cards.listOverscroll).toBe('contain');
+  expect(cards.searchTop).toBeGreaterThanOrEqual(0);
+  expect(cards.searchBottom).toBeLessThanOrEqual(500);
+
+  await page.evaluate(function () {
+    const list = document.querySelector('#template-list');
+    list.scrollTop = list.scrollHeight;
+    window.__setFakeVV(500, 300);
+  });
+  await page.waitForTimeout(80);
+  const cardsAfter = await page.evaluate(readPickerState, ['#template-list', '#template-search']);
+  expect(cardsAfter.listScrollTop).toBeGreaterThan(0);
+  expect(cardsAfter.modalScrollTop).toBe(0);
+  expect(cardsAfter.backdropTop).toBe(0);
+  expect(cardsAfter.searchTop).toBe(cards.searchTop);
+  expect(cardsAfter.searchBottom).toBe(cards.searchBottom);
+});
