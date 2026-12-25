@@ -1128,6 +1128,96 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
+test('WB Кэш и Сбер · Фикс: шаблоны, конец месяца и пикер перевода 80 000 ₽ (390×844)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await expect(page.locator('.payments-topbar')).toBeVisible({ timeout: 15000 });
+
+  // Последний день текущего календарного месяца (МСК) — ожидаемый дедлайн.
+  const todayMsk = await page.evaluate(function () {
+    return new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  });
+  const [year, month] = todayMsk.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const expectedDue =
+    String(lastDay).padStart(2, '0') + '.' + String(month).padStart(2, '0') + '.' + year;
+
+  async function addEndOfMonthTemplateCard(opts) {
+    await page.click('.payments-topbar [data-action="add-card"]');
+    await page.click('[data-modal-action="pick-template"][data-key="' + opts.key + '"]');
+    await expect(page.locator('#card-form')).toBeVisible();
+    await expect(page.locator('#card-form select[name="type"]')).toHaveValue('end_of_month');
+    await expect(page.locator('#card-form input[name="offset_days"]')).toHaveValue('0');
+    await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue(
+      opts.limitRaw,
+    );
+    await expect(page.locator('#card-form select[name="cash_reset_type"]')).toHaveValue('calendar');
+    await expect(page.locator('#card-form input[name="name"]')).toHaveValue(opts.defaultName);
+    await page.fill('#card-form input[name="name"]', opts.name);
+    await page.fill('#card-form input[name="debt"]', '1000');
+    await page.click('#card-form button[type="submit"]');
+    await expect(page.locator('#card-form')).toHaveCount(0);
+    const card = page.locator('.card', { hasText: opts.name });
+    await expect(card).toBeVisible();
+    await expect(card.locator('.due-date')).toHaveText(expectedDue);
+    await expect(card.locator('.cash-allowance-note')).toContainText('из ' + opts.limitText + ' ₽');
+  }
+
+  await addEndOfMonthTemplateCard({
+    key: 'wb',
+    name: 'WB Кэш',
+    defaultName: 'WB Кэш',
+    limitRaw: '100000',
+    limitText: '100 000',
+  });
+  await addEndOfMonthTemplateCard({
+    key: 'sberfix',
+    name: 'Сбер Фикс (новый)',
+    defaultName: 'СберКарта Фикс',
+    limitRaw: '50000',
+    limitText: '50 000',
+  });
+  await addEndOfMonthTemplateCard({
+    key: 'sberfix_old',
+    name: 'Сбер Фикс (старый)',
+    defaultName: 'СберКарта Фикс (старый тариф)',
+    limitRaw: '100000',
+    limitText: '100 000',
+  });
+
+  // Пикер: перевод 80 000 ₽ — WB Кэш и Сбер · Фикс (старый) проходят,
+  // Сбер · Фикс (новый) с лимитом 50 000 ₽ уходит в «Не подходят».
+  await page.click('.payments-picker-btn');
+  await expect(page.locator('#picker-amount')).toBeVisible();
+  await page.click('[data-modal-action="picker-op"][data-op="transfer"]');
+  await page.fill('#picker-amount', '80000');
+  await expect(page.locator('.picker-card')).toHaveCount(2);
+  const wbPickerCard = page.locator('.picker-card', { hasText: 'WB Кэш' });
+  const oldSberPickerCard = page.locator('.picker-card', { hasText: 'Сбер Фикс (старый)' });
+  await expect(wbPickerCard).toContainText('Дедлайн: ' + expectedDue);
+  await expect(oldSberPickerCard).toContainText('Дедлайн: ' + expectedDue);
+  await expect(page.locator('.picker-ineligible')).toContainText('Не подходят (1)');
+  await expect(page.locator('.picker-ineligible')).toContainText('Сбер Фикс (новый)');
+  await expect(page.locator('.picker-ineligible')).toContainText(
+    'Лимит вывода в грейс превышен',
+  );
+  await expect(page.locator('.picker-card', { hasText: 'Сбер Фикс (новый)' })).toHaveCount(0);
+
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
 test('Smart Card Picker: выбор карты, лимит, «Не подходят» и префилл траты (375×812)', async ({
   page,
 }) => {

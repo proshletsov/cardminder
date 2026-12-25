@@ -586,4 +586,45 @@ const savedSberFixOldTpl = await cardsLib.saveCard({ ...sberFixOldTpl.card, owne
 eq(savedSberFixOldTpl.card.offset_days, 0, 'saveCard: Сбер · Фикс (старый) offset_days 0 сохраняется');
 eq(savedSberFixOldTpl.card.cash_allowance.monthly_limit, 100000, 'saveCard: Сбер · Фикс (старый) лимит 100k сохраняется');
 
+// Пикер: перевод 80 000 ₽ — WB Кэш (100k) и Сбер · Фикс (старый, 100k) проходят,
+// Сбер · Фикс (новый, 50k) уходит в «Не подходят» по лимиту вывода.
+const wbPickCard = cardsLib.enrichCard(
+  { id: 33, owner: 'me', debt: 1000, ...wbTpl.card },
+  '2026-12-25',
+);
+const sberFixPickCard = cardsLib.enrichCard(
+  { id: 34, owner: 'me', debt: 1000, ...sberFixTpl.card },
+  '2026-12-25',
+);
+const sberFixOldPickCard = cardsLib.enrichCard(
+  { id: 35, owner: 'me', debt: 1000, ...sberFixOldTpl.card },
+  '2026-12-25',
+);
+const transfer80kNewTpl = rankCardsForPayment(
+  [wbPickCard, sberFixPickCard, sberFixOldPickCard],
+  { amount: 80000, opType: 'transfer', savingsBalance: 1e9, savingsRate: 0, today: '2026-12-25' },
+);
+eq(transfer80kNewTpl.eligible.length, 2, 'Пикер: WB Кэш и Сбер · Фикс (старый) проходят перевод 80k');
+ok(
+  transfer80kNewTpl.eligible.some((r) => r.card.name === 'WB Кэш') &&
+    transfer80kNewTpl.eligible.some((r) => r.card.name === 'СберКарта Фикс (старый тариф)'),
+  'Пикер: в подходящих именно WB Кэш и Сбер · Фикс (старый)',
+);
+ok(
+  transfer80kNewTpl.eligible.every(
+    (r) => r.due_date === '2026-12-31' && r.card.pick_due_date === '2026-12-31',
+  ),
+  'Пикер: у подходящих дедлайн 31.12.2026 (последний день месяца)',
+);
+eq(transfer80kNewTpl.ineligible.length, 1, 'Пикер: Сбер · Фикс (новый) в «Не подходят»');
+eq(
+  transfer80kNewTpl.ineligible[0].card.name,
+  'СберКарта Фикс',
+  'Пикер: в «Не подходят» именно Сбер · Фикс (новый)',
+);
+ok(
+  /Лимит вывода в грейс превышен/.test(transfer80kNewTpl.ineligible[0].reason),
+  'Пикер: причина отказа — лимит вывода 50k',
+);
+
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);
