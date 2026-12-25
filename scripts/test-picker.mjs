@@ -353,6 +353,19 @@ const eomOverdue = cardsLib.enrichCard(
   '2026-12-25',
 );
 eq(eomOverdue.pick_due_date, '2026-12-30', 'end_of_month overdue rolls to next month');
+const eomInclusive = cardsLib.enrichCard(
+  {
+    id: 18,
+    type: 'end_of_month',
+    name: 'WB Кэш',
+    owner: 'me',
+    debt: 10000,
+    offset_days: 0,
+  },
+  '2026-12-25',
+);
+eq(eomInclusive.pick_due_date, '2026-12-31', 'end_of_month offset 0: due last day of month');
+eq(eomInclusive.pick_free_days, 6, 'end_of_month offset 0 on 25.12.2026: 6 free days');
 
 // kubyshka: активный долг → текущий дедлайн, без долга → +6 дней.
 const kubActive = cardsLib.enrichCard(
@@ -513,5 +526,64 @@ const clearedExt = await cardsLib.saveCard({
 });
 eq(clearedExt.card.grace_extension_days, 0, 'saveCard: очистка grace_extension_days');
 eq(clearedExt.card.grace_extension_cost, null, 'saveCard: очистка grace_extension_cost');
+
+/* 11. Шаблоны WB Кэш / Сбер · Фикс: конец месяца включительно и лимиты вывода */
+function templateByKey(key) {
+  const tpl = CARD_TEMPLATES.find((t) => t.key === key);
+  ok(Boolean(tpl), `шаблон ${key} существует`);
+  return tpl;
+}
+const wbTpl = templateByKey('wb');
+eq(wbTpl.card.type, 'end_of_month', 'WB Кэш: тип end_of_month');
+eq(wbTpl.card.offset_days, 0, 'WB Кэш: offset_days 0');
+eq(wbTpl.card.cash_allowance.monthly_limit, 100000, 'WB Кэш: лимит вывода 100 000 ₽/мес');
+eq(wbTpl.card.cash_allowance.reset_type, 'calendar', 'WB Кэш: сброс лимита календарный месяц');
+
+const sberFixTpl = templateByKey('sberfix');
+eq(sberFixTpl.card.type, 'end_of_month', 'Сбер · Фикс: тип end_of_month');
+eq(sberFixTpl.card.offset_days, 0, 'Сбер · Фикс: offset_days 0');
+eq(sberFixTpl.card.cash_allowance.monthly_limit, 50000, 'Сбер · Фикс (новый): лимит 50 000 ₽/мес');
+eq(sberFixTpl.card.cash_allowance.reset_type, 'calendar', 'Сбер · Фикс (новый): calendar');
+
+const sberFixOldTpl = templateByKey('sberfix_old');
+eq(sberFixOldTpl.label, 'Сбер · Фикс (старый тариф)', 'Сбер · Фикс (старый тариф): название');
+eq(sberFixOldTpl.card.type, 'end_of_month', 'Сбер · Фикс (старый): тип end_of_month');
+eq(sberFixOldTpl.card.offset_days, 0, 'Сбер · Фикс (старый): offset_days 0');
+eq(sberFixOldTpl.card.cash_allowance.monthly_limit, 100000, 'Сбер · Фикс (старый): лимит 100 000 ₽/мес');
+eq(sberFixOldTpl.card.cash_allowance.reset_type, 'calendar', 'Сбер · Фикс (старый): calendar');
+
+const wbFromTpl = cardsLib.enrichCard(
+  { id: 30, owner: 'me', debt: 15000, ...wbTpl.card },
+  '2026-12-25',
+);
+eq(wbFromTpl.pick_due_date, '2026-12-31', 'WB Кэш из шаблона: дедлайн 31.12.2026');
+eq(wbFromTpl.pick_free_days, 6, 'WB Кэш из шаблона: 6 дней');
+eq(wbFromTpl.cash_allowance_limit, 100000, 'WB Кэш из шаблона: лимит в расчёте 100k');
+
+const sberFixFromTpl = cardsLib.enrichCard(
+  { id: 31, owner: 'me', debt: 15000, ...sberFixTpl.card },
+  '2026-12-25',
+);
+eq(sberFixFromTpl.pick_due_date, '2026-12-31', 'Сбер · Фикс из шаблона: дедлайн 31.12.2026');
+eq(sberFixFromTpl.pick_free_days, 6, 'Сбер · Фикс из шаблона: 6 дней');
+eq(sberFixFromTpl.cash_allowance_limit, 50000, 'Сбер · Фикс из шаблона: лимит в расчёте 50k');
+
+const sberFixOldFromTpl = cardsLib.enrichCard(
+  { id: 32, owner: 'me', debt: 15000, ...sberFixOldTpl.card },
+  '2026-12-25',
+);
+eq(sberFixOldFromTpl.pick_due_date, '2026-12-31', 'Сбер · Фикс (старый) из шаблона: дедлайн 31.12.2026');
+eq(sberFixOldFromTpl.cash_allowance_limit, 100000, 'Сбер · Фикс (старый) из шаблона: лимит в расчёте 100k');
+
+kv._reset();
+const savedWbTpl = await cardsLib.saveCard({ ...wbTpl.card, owner: 'me', debt: 0 });
+eq(savedWbTpl.card.offset_days, 0, 'saveCard: WB Кэш offset_days 0 сохраняется');
+eq(savedWbTpl.card.cash_allowance.monthly_limit, 100000, 'saveCard: WB Кэш лимит 100k сохраняется');
+const savedSberFixTpl = await cardsLib.saveCard({ ...sberFixTpl.card, owner: 'me', debt: 0 });
+eq(savedSberFixTpl.card.offset_days, 0, 'saveCard: Сбер · Фикс offset_days 0 сохраняется');
+eq(savedSberFixTpl.card.cash_allowance.monthly_limit, 50000, 'saveCard: Сбер · Фикс лимит 50k сохраняется');
+const savedSberFixOldTpl = await cardsLib.saveCard({ ...sberFixOldTpl.card, owner: 'me', debt: 0 });
+eq(savedSberFixOldTpl.card.offset_days, 0, 'saveCard: Сбер · Фикс (старый) offset_days 0 сохраняется');
+eq(savedSberFixOldTpl.card.cash_allowance.monthly_limit, 100000, 'saveCard: Сбер · Фикс (старый) лимит 100k сохраняется');
 
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);

@@ -52,6 +52,8 @@ hasKey('райф', 'all', 'raiffeisen110');
 hasKey('мвидео', 'all', 'porublyu');
 hasKey('эльдорадо', 'all', 'porublyu');
 hasKey('вайлдберриз', 'all', 'wb');
+hasKey('вайлдберриз', 'all', 'wb_sberfix');
+hasKey('старый тариф', 'all', 'sberfix_old');
 hasKey('  втб   110 ', 'all', 'vtb110');
 hasKey('кубышка', 'all', 'kubyshka');
 hasKey('озон', 'all', 'ozon_rassrochka');
@@ -101,6 +103,7 @@ ok(!keys('', 'installment').includes('sber120'), 'Рассрочки не сод
 eq(keys('сбер', 'credit').join(','), 'sber120', 'сбер + Кредитки = только Сбер 120');
 const sberInstallment = keys('сбер', 'installment');
 ok(sberInstallment.includes('sberfix'), 'сбер + Рассрочки включает Сбер Фикс');
+ok(sberInstallment.includes('sberfix_old'), 'сбер + Рассрочки включает Сбер Фикс (старый тариф)');
 ok(sberInstallment.includes('wb_sberfix'), 'сбер + Рассрочки включает WB / Сбер Фикс');
 ok(!sberInstallment.includes('sber120'), 'сбер + Рассрочки не включает Сбер 120');
 eq(keys('тинькофф', 'credit').length, 2, 'тинькофф + Кредитки = Т-Банк Платинум и Кредитка');

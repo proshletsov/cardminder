@@ -93,10 +93,15 @@ export const CARD_TEMPLATES = [
   },
   {
     key: 'wb',
-    label: 'WB Кэш · конец месяца − 1 день',
+    label: 'WB Кэш · конец месяца',
     tags: ['вайлдберриз', 'wildberries', 'wb', 'вб', 'кэш'],
-    hint: 'Дедлайн за 1 день до конца месяца',
-    card: { type: 'end_of_month_offset', name: 'WB Кэш', offset_days: 1 },
+    hint: 'Погашение до последнего дня месяца включительно · бесплатный вывод 100 000 ₽/мес (календарный месяц)',
+    card: {
+      type: 'end_of_month',
+      name: 'WB Кэш',
+      offset_days: 0,
+      cash_allowance: cashAllowance(100000, 'calendar'),
+    },
   },
   {
     key: 'sber120',
@@ -120,8 +125,25 @@ export const CARD_TEMPLATES = [
     key: 'sberfix',
     label: 'Сбер · Фикс',
     tags: ['сбер', 'сбербанк', 'sber', 'фикс', 'sber fix'],
-    hint: 'Дедлайн за 1 день до конца месяца',
-    card: { type: 'end_of_month_offset', name: 'СберКарта Фикс', offset_days: 1 },
+    hint: 'Новый тариф · погашение до последнего дня месяца включительно · бесплатный вывод 50 000 ₽/мес (календарный месяц)',
+    card: {
+      type: 'end_of_month',
+      name: 'СберКарта Фикс',
+      offset_days: 0,
+      cash_allowance: cashAllowance(50000, 'calendar'),
+    },
+  },
+  {
+    key: 'sberfix_old',
+    label: 'Сбер · Фикс (старый тариф)',
+    tags: ['сбер', 'сбербанк', 'sber', 'фикс', 'sber fix', 'старый тариф'],
+    hint: 'Старый тариф · погашение до последнего дня месяца включительно · бесплатный вывод 100 000 ₽/мес (календарный месяц)',
+    card: {
+      type: 'end_of_month',
+      name: 'СберКарта Фикс (старый тариф)',
+      offset_days: 0,
+      cash_allowance: cashAllowance(100000, 'calendar'),
+    },
   },
   {
     key: 'tbank10',
@@ -362,8 +384,8 @@ export const CARD_TEMPLATES = [
     key: 'wb_sberfix',
     label: 'WB Кошелёк / Сбер Фикс',
     tags: ['вайлдберриз', 'wildberries', 'wb', 'вб', 'сбер', 'сбербанк', 'фикс', 'кошелёк'],
-    hint: 'Погашение до конца месяца — за 1 день',
-    card: { type: 'end_of_month', name: 'WB Кошелёк / Сбер Фикс', offset_days: 1 },
+    hint: 'Погашение до последнего дня месяца включительно',
+    card: { type: 'end_of_month', name: 'WB Кошелёк / Сбер Фикс', offset_days: 0 },
   },
 ];
 

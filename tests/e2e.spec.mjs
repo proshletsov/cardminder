@@ -290,8 +290,9 @@ test('Поиск и чипы-фильтры шаблонов карт', async ({
 
   // Чип «Рассрочки и BNPL».
   await page.click('[data-modal-action="set-template-group"][data-group="installment"]');
-  await expect(items).toHaveCount(7);
+  await expect(items).toHaveCount(8);
   await expect(page.locator('#template-list')).toContainText('Ozon · Рассрочка');
+  await expect(page.locator('#template-list')).toContainText('Сбер · Фикс (старый тариф)');
   await expect(page.locator('#template-list')).toContainText('Порублю · М.Видео / Эльдорадо');
   await expect(page.locator('#template-list')).not.toContainText('Альфа-Банк · 100 дней');
 
@@ -301,7 +302,7 @@ test('Поиск и чипы-фильтры шаблонов карт', async ({
   await expect(page.locator('#template-list')).toContainText('WB Кэш');
   await page.click('[data-modal-action="clear-template-search"]');
   await expect(search).toHaveValue('');
-  await expect(items).toHaveCount(7);
+  await expect(items).toHaveCount(8);
   await expect(page.locator('[data-modal-action="clear-template-search"]')).not.toBeVisible();
 
   // Повторное открытие модалки сбрасывает поиск и чип.
