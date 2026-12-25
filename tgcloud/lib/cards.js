@@ -406,6 +406,17 @@ function bad(description, code) {
   return new EndpointError(description, { code });
 }
 
+// Наружу (UI/API) отдаём только признак наличия токена, не сам секрет.
+function sanitizeSettingsForClient(settings) {
+  const src =
+    settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {};
+  const out = { ...src };
+  const token = typeof out.receipt_api_token === 'string' ? out.receipt_api_token.trim() : '';
+  delete out.receipt_api_token;
+  out.receipt_api_token_set = Boolean(token);
+  return out;
+}
+
 function cloneValue(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -1486,7 +1497,7 @@ export async function buildState() {
     cards: enriched,
     subscriptions,
     subscription_summary: subscriptionSummary,
-    settings,
+    settings: sanitizeSettingsForClient(settings),
     history: history.slice(0, 60),
     savings_history: sortedSavingsHistory,
     notification_timeline: notificationTimeline,
@@ -3182,7 +3193,10 @@ export async function updateSettings(rawInput) {
   const totals = computeTotals(cards);
   const savings = computeSavings(totals.total, saved, today);
   const savingsHistoryEntry = await recordSavingsMonth({ today, savings });
-  return { settings: saved, savings_history_entry: savingsHistoryEntry };
+  return {
+    settings: sanitizeSettingsForClient(saved),
+    savings_history_entry: savingsHistoryEntry,
+  };
 }
 
 export async function updateOwners(rawInput) {
@@ -3558,7 +3572,7 @@ export async function restoreBackup(rawInput) {
     transactions: transactions.length,
     history: history.length,
     savings_history: savingsHistory.length,
-    settings,
+    settings: sanitizeSettingsForClient(settings),
     owners: incomingOwners,
   };
 }

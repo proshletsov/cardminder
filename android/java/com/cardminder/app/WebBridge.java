@@ -46,8 +46,13 @@ public class WebBridge {
     @JavascriptInterface
     public void openExternalUrl(String url) {
         try {
-            if (url == null || url.trim().isEmpty()) return;
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            if (url == null || url.trim().isEmpty() || url.length() > 4096) return;
+            Uri uri = Uri.parse(url.trim());
+            String scheme = uri.getScheme();
+            if (scheme == null || !"https".equalsIgnoreCase(scheme) || uri.getHost() == null) {
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(intent);
         } catch (Exception err) {
@@ -119,6 +124,9 @@ public class WebBridge {
     @JavascriptInterface
     public String vaultKeyLoad() {
         try {
+            if (activity.isDeviceSecure() && !activity.consumeVaultKeyAccess()) {
+                return "";
+            }
             String encoded = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE)
                     .getString(PREF_WRAPPED_KEY, "");
             if (encoded == null || encoded.isEmpty()) return "";

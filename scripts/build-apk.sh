@@ -79,6 +79,8 @@ if (injections.length) {
 }
 NODE
 
+node "$ROOT/scripts/csp-finalize.mjs" "$BUILD/assets/www/index.html" --connect-url "${REMINDER_ENDPOINT_URL:-}"
+
 echo "== aapt2 compile/link =="
 "$TOOL/aapt2" compile --dir "$ROOT/android/res" -o "$BUILD/res.zip"
 "$TOOL/aapt2" link \

@@ -5286,8 +5286,7 @@ import {
   }
 
   function renderReceiptIntegrationHtml() {
-    const token = getReceiptApiToken();
-    const hasToken = Boolean(token);
+    const hasToken = hasReceiptApiToken();
     return (
       '<div class="section-card">' +
       '<div class="section-title">🧾 Проверка чеков</div>' +
@@ -6004,12 +6003,14 @@ import {
 
   let qrDecoderPromise = null;
 
-  function getReceiptApiToken() {
-    return state.data &&
-      state.data.settings &&
-      typeof state.data.settings.receipt_api_token === 'string'
-      ? state.data.settings.receipt_api_token.trim()
-      : '';
+  function hasReceiptApiToken() {
+    const settings = state.data && state.data.settings;
+    if (!settings || typeof settings !== 'object') return false;
+    if (settings.receipt_api_token_set === true) return true;
+    // Совместимость со старым кэшем состояния, где ещё мог остаться сам токен.
+    return (
+      typeof settings.receipt_api_token === 'string' && Boolean(settings.receipt_api_token.trim())
+    );
   }
 
   function hasReceiptPhotoSupport() {
@@ -6110,7 +6111,7 @@ import {
     else if (state.receiptDetailsError) statusText = '⚠️ ' + state.receiptDetailsError;
     else if (Array.isArray(r.items) && r.items.length) {
       statusText = '✓ Товаров в чеке: ' + r.items.length;
-    } else if (!getReceiptApiToken()) {
+    } else if (!hasReceiptApiToken()) {
       statusText = 'Токен проверки чеков не задан — сохранены сумма, дата и реквизиты.';
     } else {
       statusText = 'Товары чека не загружены.';
@@ -6135,9 +6136,8 @@ import {
   }
 
   async function fetchPendingReceiptDetails(qrRaw) {
-    const token = getReceiptApiToken();
     const current = state.pendingReceipt;
-    if (!token || !current || current.qr_raw !== qrRaw) {
+    if (!hasReceiptApiToken() || !current || current.qr_raw !== qrRaw) {
       renderPendingReceiptPreview();
       return;
     }
@@ -6145,7 +6145,7 @@ import {
     state.receiptDetailsError = '';
     renderPendingReceiptPreview();
     try {
-      const res = await callEndpoint('fetchReceiptDetails', { qr_raw: qrRaw, token: token });
+      const res = await callEndpoint('fetchReceiptDetails', { qr_raw: qrRaw });
       if (!state.pendingReceipt || state.pendingReceipt.qr_raw !== qrRaw) return;
       state.receiptDetailsLoading = false;
       const receipt = state.pendingReceipt;
@@ -6167,10 +6167,11 @@ import {
     } catch (err) {
       if (!state.pendingReceipt || state.pendingReceipt.qr_raw !== qrRaw) return;
       state.receiptDetailsLoading = false;
-      state.receiptDetailsError =
+      state.receiptDetailsError = (
         err && err.message
           ? err.message
-          : 'Не удалось загрузить товары — сумма и дата уже подставлены';
+          : 'Не удалось загрузить товары — сумма и дата уже подставлены'
+      ).slice(0, 300);
       renderPendingReceiptPreview();
     }
   }
@@ -6533,9 +6534,9 @@ import {
           .join('') +
         '</div>'
       : '<div class="field-hint" id="receipt-details-status">Позиции чека пока не загружены.</div>';
-    const token = getReceiptApiToken();
+    const hasToken = hasReceiptApiToken();
     const loadDetailsBtn =
-      !items.length && receipt.qr_raw && token
+      !items.length && receipt.qr_raw && hasToken
         ? '<button type="button" class="btn btn-ghost" data-modal-action="receipt-load-details" data-id="' +
           esc(String(tx.id)) +
           '" data-month="' +
@@ -6614,8 +6615,7 @@ import {
       toast('В операции нет строки QR чека', 'error');
       return;
     }
-    const token = getReceiptApiToken();
-    if (!token) {
+    if (!hasReceiptApiToken()) {
       toast('Укажите токен проверки чеков в Настройках', 'error');
       return;
     }
@@ -6628,7 +6628,6 @@ import {
     try {
       const res = await callEndpoint('fetchReceiptDetails', {
         qr_raw: tx.receipt_json.qr_raw,
-        token: token,
       });
       const receipt = { ...tx.receipt_json };
       if (res && res.merchant) receipt.merchant = res.merchant;
@@ -6793,11 +6792,15 @@ import {
       const res = await window.CardMinderBackend.sync.downloadReceiptPhoto({
         yadisk_path: path,
       });
-      const src =
-        'data:' + (res && res.mime ? res.mime : 'image/jpeg') + ';base64,' + (res && res.base64 ? res.base64 : '');
+      const base64 = String((res && res.base64) || '').trim();
+      if (!base64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+        throw new Error('Повреждённые данные фото чека');
+      }
       if (box) {
         box.innerHTML =
-          '<img class="receipt-photo-img" src="' + esc(src) + '" alt="Фото чека">';
+          '<img class="receipt-photo-img" src="data:image/jpeg;base64,' +
+          base64 +
+          '" alt="Фото чека">';
       }
     } catch (err) {
       haptic('error');

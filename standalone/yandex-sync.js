@@ -30,6 +30,30 @@ function authHeaders(token, extra) {
   };
 }
 
+function assertYandexHttpsUrl(href) {
+  let url;
+  try {
+    url = new URL(String(href || ''));
+  } catch (err) {
+    throw new SyncError('Яндекс Диск вернул некорректную ссылку', 'INVALID_URL');
+  }
+  if (url.protocol !== 'https:') {
+    throw new SyncError('Яндекс Диск вернул небезопасную ссылку', 'INVALID_URL');
+  }
+  const host = url.hostname.toLowerCase();
+  const allowed =
+    host === 'yandex.ru' ||
+    host.endsWith('.yandex.ru') ||
+    host === 'yandex.net' ||
+    host.endsWith('.yandex.net') ||
+    host === 'yadi.sk' ||
+    host.endsWith('.yadi.sk');
+  if (!allowed) {
+    throw new SyncError('Яндекс Диск вернул ссылку на посторонний домен', 'INVALID_URL');
+  }
+  return url.href;
+}
+
 function sleep(ms) {
   return new Promise(function (resolve) {
     if (typeof setTimeout === 'function') setTimeout(resolve, ms);
@@ -127,16 +151,18 @@ export async function getResourceMeta(token, path, fetchFn) {
   }
 }
 
-async function downloadResourceInternal(token, path, fetchFn, binary) {
+async function downloadResourceInternal(token, path, fetchFn, binary, options) {
   const f = getFetch(fetchFn);
   const url = YANDEX_API_BASE + '/resources/download?path=' + encodeURIComponent(path);
   const r = await request(f, url, { method: 'GET', headers: authHeaders(token) }, token);
   const info = r.text ? JSON.parse(r.text) : {};
   if (!info || !info.href) throw new SyncError('Яндекс Диск не вернул ссылку на скачивание', 'API');
+  const href = assertYandexHttpsUrl(info.href);
+  const maxBytes = Number(options && options.maxBytes) > 0 ? Number(options.maxBytes) : 0;
   let res;
   try {
-    res = await fetchWithRetry(f, info.href, {
-      method: info.method || 'GET',
+    res = await fetchWithRetry(f, href, {
+      method: 'GET',
       headers: authHeaders(token),
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
@@ -146,19 +172,28 @@ async function downloadResourceInternal(token, path, fetchFn, binary) {
   }
   if (!res.ok) throw new SyncError('Не удалось скачать файл с Яндекс Диска (' + res.status + ')', 'API', res.status);
   if (binary) {
+    const lengthHeader = Number(
+      res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : 0,
+    );
+    if (maxBytes > 0 && Number.isFinite(lengthHeader) && lengthHeader > maxBytes) {
+      throw new SyncError('Файл с Яндекс Диска слишком большой', 'TOO_LARGE');
+    }
     const buf = typeof res.arrayBuffer === 'function' ? await res.arrayBuffer() : null;
     if (!buf) throw new SyncError('Не удалось прочитать бинарный файл с Яндекс Диска', 'API');
+    if (maxBytes > 0 && Number(buf.byteLength) > maxBytes) {
+      throw new SyncError('Файл с Яндекс Диска слишком большой', 'TOO_LARGE');
+    }
     return new Uint8Array(buf);
   }
   return await res.text();
 }
 
 export async function downloadResource(token, path, fetchFn) {
-  return downloadResourceInternal(token, path, fetchFn, false);
+  return downloadResourceInternal(token, path, fetchFn, false, null);
 }
 
-export async function downloadResourceBytes(token, path, fetchFn) {
-  return downloadResourceInternal(token, path, fetchFn, true);
+export async function downloadResourceBytes(token, path, fetchFn, options) {
+  return downloadResourceInternal(token, path, fetchFn, true, options || null);
 }
 
 export async function uploadResource(token, path, content, fetchFn) {
@@ -171,10 +206,11 @@ export async function uploadResource(token, path, content, fetchFn) {
   const r = await request(f, url, { method: 'GET', headers: authHeaders(token) }, token);
   const info = r.text ? JSON.parse(r.text) : {};
   if (!info || !info.href) throw new SyncError('Яндекс Диск не вернул ссылку на загрузку', 'API');
+  const href = assertYandexHttpsUrl(info.href);
   let res;
   try {
-    res = await fetchWithRetry(f, info.href, {
-      method: info.method || 'PUT',
+    res = await fetchWithRetry(f, href, {
+      method: info.method === 'POST' ? 'POST' : 'PUT',
       body: content,
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
@@ -212,6 +248,9 @@ export async function ensureFolderPath(token, path, fetchFn) {
     .map((p) => p.trim())
     .filter(Boolean);
   if (!parts.length) return null;
+  if (parts.some((p) => p === '.' || p === '..' || /[\r\n\0]/.test(p))) {
+    throw new SyncError('Некорректный путь папки', 'INVALID_PATH');
+  }
   let current = parts[0];
   let last = null;
   for (let i = 1; i < parts.length; i++) {

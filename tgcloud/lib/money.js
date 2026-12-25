@@ -5,7 +5,11 @@ import { EndpointError } from 'sdk';
 import { mskDateString, isValidDateOnly } from './dates.js';
 import { round2 } from './format.js';
 import { parseReceiptQr } from './receipt-qr.js';
-import { normalizeReceiptItems } from './receipts.js';
+import {
+  normalizeReceiptItems,
+  MAX_RECEIPT_QR_LENGTH,
+  MAX_RECEIPT_SERIALIZED_CHARS,
+} from './receipts.js';
 
 export const ACCOUNT_TYPES = ['debit', 'cash', 'savings'];
 export const ACCOUNT_TYPE_LABELS = {
@@ -155,7 +159,12 @@ function normalizeReceipt(raw) {
     }
   }
   if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
-  const qrRaw = source.qr_raw == null ? '' : String(source.qr_raw).trim().slice(0, 4096);
+  const qrRaw =
+    source.qr_raw == null
+      ? ''
+      : String(source.qr_raw)
+          .trim()
+          .slice(0, MAX_RECEIPT_QR_LENGTH);
   const yadiskPath =
     source.yadisk_path == null ? '' : String(source.yadisk_path).trim().slice(0, 512);
   const parsed = qrRaw ? parseReceiptQr(qrRaw) : null;
@@ -208,7 +217,7 @@ function normalizeReceipt(raw) {
   ) {
     return null;
   }
-  return {
+  const normalized = {
     qr_raw: qrRaw,
     fn,
     fd,
@@ -221,6 +230,10 @@ function normalizeReceipt(raw) {
     items,
     yadisk_path: yadiskPath,
   };
+  if (JSON.stringify(normalized).length > MAX_RECEIPT_SERIALIZED_CHARS) {
+    throw bad('Чек слишком большой для хранения (лимит 32 КБ)', 'RECEIPT_TOO_LARGE');
+  }
+  return normalized;
 }
 function normalizeCardEffect(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;

@@ -2,6 +2,12 @@
 // и эвристическое определение категории расхода по позициям/магазину.
 
 export const PROVERKACHEKA_URL = 'https://proverkacheka.com/api/v1/check/get';
+export const MAX_RECEIPT_QR_LENGTH = 4096;
+export const MAX_RECEIPT_API_TOKEN_LENGTH = 512;
+export const MAX_RECEIPT_API_RESPONSE_BYTES = 512 * 1024;
+export const MAX_RECEIPT_ITEMS = 120;
+export const MAX_RECEIPT_ITEM_NAME_LENGTH = 120;
+export const MAX_RECEIPT_SERIALIZED_CHARS = 32 * 1024;
 
 const CATEGORY_KEYWORDS = [
   [
@@ -208,30 +214,32 @@ function parseNumber(value) {
   if (value === null || value === undefined || value === '') return null;
   const s = String(value).replace(/\s+/g, '').replace(',', '.');
   const n = Number(s);
-  if (!Number.isFinite(n)) return null;
+  if (!Number.isFinite(n) || Math.abs(n) > 1e12) return null;
   return Math.round(n * 100) / 100;
 }
 
 function normalizeQuantity(value) {
   const n = parseNumber(value);
-  if (n === null || n <= 0) return 1;
+  if (n === null || n <= 0 || n > 1e6) return 1;
   return Math.round(n * 1000) / 1000;
 }
 
 export function normalizeReceiptItems(rawItems) {
   const list = Array.isArray(rawItems) ? rawItems : [];
   const out = [];
-  for (const raw of list.slice(0, 300)) {
+  const limit = Math.min(list.length, MAX_RECEIPT_ITEMS);
+  for (let i = 0; i < limit; i++) {
+    const raw = list[i];
     if (!raw) continue;
     if (typeof raw === 'string') {
-      const name = raw.trim().slice(0, 200);
+      const name = raw.trim().slice(0, MAX_RECEIPT_ITEM_NAME_LENGTH);
       if (name) out.push({ name, price: null, quantity: null, sum: null });
       continue;
     }
     if (typeof raw !== 'object') continue;
     const name = String(raw.name || raw.item || raw.goods || raw.title || '')
       .trim()
-      .slice(0, 200);
+      .slice(0, MAX_RECEIPT_ITEM_NAME_LENGTH);
     if (!name) continue;
     const price = parseNumber(raw.price ?? raw.unitPrice ?? raw.priceSum);
     const quantity = normalizeQuantity(raw.quantity ?? raw.qty ?? raw.count);
@@ -276,12 +284,23 @@ export function buildProverkachekaRequest(qrRaw, token, fetchFn) {
   if (!f) throw Object.assign(new Error('fetch недоступен'), { code: 'NO_FETCH' });
   const qr = String(qrRaw || '').trim();
   const tok = String(token || '').trim();
-  if (!qr) throw Object.assign(new Error('Пустая строка QR'), { code: 'INVALID_QR' });
+  if (!qr || qr.length > MAX_RECEIPT_QR_LENGTH) {
+    throw Object.assign(new Error('Некорректная строка QR'), { code: 'INVALID_QR' });
+  }
   if (!tok) throw Object.assign(new Error('Не указан токен проверки чеков'), { code: 'NO_TOKEN' });
+  if (tok.length > MAX_RECEIPT_API_TOKEN_LENGTH) {
+    throw Object.assign(new Error('Токен проверки чеков слишком длинный'), {
+      code: 'INVALID_TOKEN',
+    });
+  }
   return f(PROVERKACHEKA_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ token: tok, qrraw: qr }),
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
   });
 }
 

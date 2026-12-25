@@ -117,6 +117,16 @@ try {
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
   ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
   ok(html.includes('window.CARDMINDER_REMINDER_URL = ""'), 'не передана переменная URL уведомлений');
+  ok(html.includes('http-equiv="Content-Security-Policy"'), 'в index.html нет CSP');
+  ok(
+    /script-src 'self' https:\/\/telegram\.org 'sha256-/.test(html),
+    'CSP: inline-скрипты разрешены только по sha256-хэшам',
+  );
+  ok(
+    !/script-src[^;]*'unsafe-inline'/.test(html) && !html.includes("'unsafe-eval'"),
+    'CSP: script-src без unsafe-inline/unsafe-eval',
+  );
+  ok(!html.includes('__CSP_'), 'CSP: плейсхолдеры не заменены');
   const markerPos = html.indexOf('window.CARDMINDER_PWA = true');
   const telegramPos = html.indexOf('https://telegram.org/js/telegram-web-app.js');
   ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до загрузчика Telegram');

@@ -8,6 +8,10 @@
     />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0f1115" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' https://telegram.org __CSP_SCRIPT_HASHES__; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://proverkacheka.com https://www.googleapis.com https://cloud-api.yandex.net https://oauth2.googleapis.com __CSP_CONNECT_EXTRA__; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'; manifest-src 'self'"
+    />
     <script>
       // Раннее применение темы до загрузки CSS: исключает вспышку чужой темы.
       (function () {

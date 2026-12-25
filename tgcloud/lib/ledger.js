@@ -39,6 +39,21 @@ function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+function requireMonthIfProvided(rawInput) {
+  const input = asRecord(rawInput);
+  if (!hasOwn(input, 'month') || input.month == null || input.month === '') return '';
+  const m = normalizeMonth(input.month);
+  if (!m) throw bad('Некорректный месяц (нужен YYYY-MM)', 'INVALID_MONTH');
+  return m;
+}
+
+function requireId(rawInput, message) {
+  const input = asRecord(rawInput);
+  const id = input.id == null ? '' : String(input.id).trim();
+  if (!id || id.length > 80) throw bad(message, 'INVALID_ID');
+  return id;
+}
+
 export async function saveAccount(rawInput) {
   const input = asRecord(rawInput);
   const inputId =
@@ -218,10 +233,9 @@ export async function saveTransaction(rawInput) {
 }
 
 export async function deleteTransaction(rawInput) {
-  const input = asRecord(rawInput);
-  const id = input.id == null ? '' : String(input.id).trim();
-  if (!id) throw bad('Не указан id операции', 'INVALID_ID');
-  const found = await getTransactionById(id, normalizeMonth(input.month));
+  const month = requireMonthIfProvided(rawInput);
+  const id = requireId(rawInput, 'Не указан id операции');
+  const found = await getTransactionById(id, month);
   if (!found) throw bad('Операция не найдена', 'NOT_FOUND');
   const tx = found.transaction;
 
@@ -283,11 +297,11 @@ export async function getTransactionsMonth(rawInput) {
 
 /** Обновляет только receipt_json операции (например, yadisk_path/товары), не трогая балансы. */
 export async function updateTransactionReceipt(rawInput) {
+  const month = requireMonthIfProvided(rawInput);
+  const id = requireId(rawInput, 'Не указан id операции');
   const input = asRecord(rawInput);
-  const id = input.id == null ? '' : String(input.id).trim();
-  if (!id) throw bad('Не указан id операции', 'INVALID_ID');
   if (!hasOwn(input, 'receipt_json')) throw bad('Нет данных чека', 'NO_RECEIPT');
-  const found = await getTransactionById(id, normalizeMonth(input.month));
+  const found = await getTransactionById(id, month);
   if (!found) throw bad('Операция не найдена', 'NOT_FOUND');
   const current = found.transaction;
   let nextReceipt = null;

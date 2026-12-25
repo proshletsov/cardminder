@@ -98,6 +98,8 @@ const PUBLIC_FILES = [
   'scripts/test-owners.mjs',
   'scripts/test-pwa.mjs',
   'scripts/test-sync.mjs',
+  'scripts/test-security.mjs',
+  'scripts/csp-finalize.mjs',
   'scripts/test-vault.mjs',
   'scripts/verify-pwa.mjs',
   'tests/e2e.spec.mjs',

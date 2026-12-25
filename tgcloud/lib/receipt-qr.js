@@ -4,6 +4,8 @@
 
 import { isValidDateOnly } from './dates.js';
 
+export const MAX_RECEIPT_QR_LENGTH = 4096;
+
 function safeDecode(value) {
   try {
     return decodeURIComponent(String(value).replace(/\+/g, ' '));
@@ -67,6 +69,9 @@ const EMPTY_RESULT = {
 export function parseReceiptQr(rawString) {
   const qrRaw = String(rawString == null ? '' : rawString).trim();
   if (!qrRaw) return { ...EMPTY_RESULT, qr_raw: '' };
+  if (qrRaw.length > MAX_RECEIPT_QR_LENGTH) {
+    return { ...EMPTY_RESULT, qr_raw: qrRaw.slice(0, MAX_RECEIPT_QR_LENGTH) };
+  }
 
   let query = qrRaw;
   const qIndex = query.indexOf('?');

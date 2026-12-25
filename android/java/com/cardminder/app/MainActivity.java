@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileChooserCallback;
     private String pendingVaultAuthId = null;
     private PermissionRequest pendingWebPermission = null;
+    private boolean vaultKeyAccessGranted = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -58,15 +59,30 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setAllowContentAccess(true);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setTextZoom(100);
+        WebView.setWebContentsDebuggingEnabled(false);
 
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                try {
+                    Uri uri = request.getUrl();
+                    if (uri == null) return true;
+                    String origin = uri.getScheme() + "://" + uri.getHost();
+                    return !APP_ORIGIN.equals(origin);
+                } catch (Exception err) {
+                    return true;
+                }
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 try {
@@ -74,6 +90,14 @@ public class MainActivity extends Activity {
                     if (uri == null) return notFound();
                     String origin = uri.getScheme() + "://" + uri.getHost();
                     if (!APP_ORIGIN.equals(origin)) return null;
+                    String rawPath = uri.getEncodedPath();
+                    if (rawPath == null
+                            || rawPath.contains("..")
+                            || rawPath.toLowerCase().contains("%2e")
+                            || rawPath.toLowerCase().contains("%2f")
+                            || rawPath.toLowerCase().contains("%5c")) {
+                        return notFound();
+                    }
                     String path = uri.getPath();
                     if (path == null || !path.startsWith(ASSET_PREFIX)) return notFound();
                     String rel = path.substring(ASSET_PREFIX.length());
@@ -117,6 +141,13 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> {
                     try {
+                        Uri origin = request.getOrigin();
+                        if (origin == null
+                                || !"https".equals(origin.getScheme())
+                                || !"appassets.androidplatform.net".equals(origin.getHost())) {
+                            request.deny();
+                            return;
+                        }
                         boolean wantsVideo = false;
                         for (String res : request.getResources()) {
                             if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
@@ -160,6 +191,25 @@ public class MainActivity extends Activity {
     }
 
     /** Запускает системное подтверждение личности (PIN/графический ключ/биометрия) перед быстрым входом. */
+    public synchronized void grantVaultKeyAccess() {
+        vaultKeyAccessGranted = true;
+    }
+
+    public synchronized boolean consumeVaultKeyAccess() {
+        boolean granted = vaultKeyAccessGranted;
+        vaultKeyAccessGranted = false;
+        return granted;
+    }
+
+    public boolean isDeviceSecure() {
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isDeviceSecure();
+        } catch (Exception err) {
+            return false;
+        }
+    }
+
     public void startVaultKeyAuth(final String requestId) {
         final String id = requestId == null ? "" : requestId;
         runOnUiThread(() -> {
@@ -248,6 +298,7 @@ public class MainActivity extends Activity {
             pendingVaultAuthId = null;
             String key = "";
             if (resultCode == RESULT_OK && webBridge != null) {
+                grantVaultKeyAccess();
                 try {
                     key = webBridge.vaultKeyLoad();
                 } catch (Exception err) {

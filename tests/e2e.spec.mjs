@@ -1957,6 +1957,11 @@ test('Чек: вставка QR в + Операция, проверка това
   await page.fill('#receipt-api-token', 'test-receipt-token');
   await page.click('[data-action="save-receipt-token"]');
   await expect(page.locator('body')).toContainText('токен задан');
+  const maskedState = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(maskedState.settings.receipt_api_token).toBeUndefined();
+  expect(maskedState.settings.receipt_api_token_set).toBe(true);
   await page.click('[data-tab="operations"]');
 
   // Вставка QR-строки в модалку + Операция.
@@ -1996,7 +2001,7 @@ test('Чек: вставка QR в + Операция, проверка това
   });
   expect(fetches.length).toBe(1);
   expect(fetches[0].qr_raw).toBe(qr);
-  expect(fetches[0].token).toBe('test-receipt-token');
+  expect(fetches[0].token).toBeUndefined();
 
   await page.selectOption('#tx-source', 'account:1');
   await page.click('#transaction-form button[type="submit"]');

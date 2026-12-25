@@ -8,9 +8,13 @@
 // Журнал отправленных уведомлений: cardminder:notification_log
 // Все изменения — через compareAndSwap (mutateKey/mutateCards).
 
-import { kv } from 'sdk';
+import { kv, EndpointError } from 'sdk';
 import { DEFAULT_SETTINGS, SEED_CARDS } from './seed.js';
 import { DEFAULT_OWNERS, normalizeOwners } from './owners.js';
+import { utf8Encode } from './format.js';
+
+// Запас под лимит значения KV (64 КБ): не даём одной записи переполнить ключ.
+export const MAX_KV_VALUE_BYTES = 60 * 1024;
 
 const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
 
@@ -127,7 +131,14 @@ export async function mutateKey(key, mutator, options) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const { next, result } = await mutator(clone(current));
     if (next === undefined) return result;
-    if (JSON.stringify(next) === JSON.stringify(current)) return result;
+    const nextJson = JSON.stringify(next);
+    if (nextJson === JSON.stringify(current)) return result;
+    if (utf8Encode(nextJson).length > MAX_KV_VALUE_BYTES) {
+      throw new EndpointError(
+        'Слишком много данных для одного ключа хранилища (лимит 64 КБ). Уменьшите запись или разбейте её.',
+        { code: 'KV_LIMIT' },
+      );
+    }
     const res = options
       ? await kv.compareAndSwap(key, current, next, options)
       : await kv.compareAndSwap(key, current, next);

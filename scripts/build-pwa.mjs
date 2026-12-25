@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { finalizeHtmlCsp } from './csp-finalize.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -189,7 +190,12 @@ assets.backend = buildBackendBundle();
 // 4. index.html: подпапочные относительные пути + PWA-теги + offline-бэкенд.
 const indexPath = path.join(outDir, 'index.html');
 const sourceIndex = fs.readFileSync(path.join(ROOT, 'webapp/index.html'), 'utf8');
-fs.writeFileSync(indexPath, transformIndexHtml(sourceIndex, assets));
+fs.writeFileSync(
+  indexPath,
+  finalizeHtmlCsp(transformIndexHtml(sourceIndex, assets), {
+    connectUrls: [process.env.REMINDER_ENDPOINT_URL || ''],
+  }),
+);
 
 // 5. SW с уникальной версией и полным precache-списком.
 const precacheUrls = [

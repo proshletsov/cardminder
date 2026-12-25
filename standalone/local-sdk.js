@@ -61,6 +61,11 @@ const GOOGLE_META_KEY = 'cardminder_google_drive_v1';
 const GOOGLE_OAUTH_STATE_KEY = 'cardminder_google_oauth_state_v1';
 const GOOGLE_OAUTH_STATE_RE = /^[A-Za-z0-9._~-]{1,256}$/;
 const VAULT_FAIL_KEY = 'cardminder_vault_fail_v1';
+const MAX_RECEIPT_PHOTO_BASE64 = 12 * 1024 * 1024;
+const MAX_RECEIPT_PHOTO_BYTES = 8 * 1024 * 1024;
+const RECEIPT_PHOTO_PATH_RE =
+  /^app:\/receipts\/(\d{4}-(?:0[1-9]|1[0-2]))\/([A-Za-z0-9_-]{1,80})\.jpg$/;
+const BACKUP_PATH_RE = /^app:\/backups\/[A-Za-z0-9._-]{1,160}\.enc$/;
 let vaultFailMemory = { count: 0, until: 0 };
 
 let mem = null;
@@ -1123,6 +1128,9 @@ async function syncSetToken(rawInput) {
   const input = typeof rawInput === 'string' ? { token: rawInput } : rawInput && typeof rawInput === 'object' ? rawInput : {};
   const token = String(input.token || '').trim();
   if (!token) throw new SyncError('Введите OAuth-токен Яндекс Диска', 'NO_TOKEN');
+  if (token.length > 4096 || /[\r\n\0]/.test(token)) {
+    throw new SyncError('Некорректный OAuth-токен Яндекс Диска', 'INVALID_TOKEN');
+  }
   if (input.validate !== false) {
     await checkYandexToken(token, getFetchFn(input));
   }
@@ -1316,9 +1324,11 @@ async function syncRestoreBackup(rawInput) {
   const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
   const path = String(input.path || '').trim();
   if (
-    !path.startsWith(SYNC_BACKUPS_DIR + '/') ||
+    !path ||
+    path.length > 512 ||
     path.includes('..') ||
-    !/\.enc$/i.test(path)
+    !path.startsWith(SYNC_BACKUPS_DIR + '/') ||
+    !BACKUP_PATH_RE.test(path)
   ) {
     throw new SyncError('Некорректный путь резервной копии', 'BAD_PATH');
   }
@@ -1754,8 +1764,12 @@ async function syncUploadReceiptPhoto(rawInput) {
   if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
   const token = await getYandexToken();
   if (!token) throw new SyncError('Подключите Яндекс Диск (введите токен)', 'NO_TOKEN');
+  const mime = input.mime == null ? '' : String(input.mime).trim().toLowerCase();
+  if (mime && mime !== 'image/jpeg') {
+    throw new SyncError('Фото чека должно быть image/jpeg', 'INVALID_MIME');
+  }
   const base64 = String(input.base64 || '').trim();
-  if (!base64 || base64.length > 12 * 1024 * 1024) {
+  if (!base64 || base64.length > MAX_RECEIPT_PHOTO_BASE64) {
     throw new SyncError('Некорректные данные фото чека', 'INVALID_PHOTO');
   }
   let bytes;
@@ -1765,6 +1779,12 @@ async function syncUploadReceiptPhoto(rawInput) {
     throw new SyncError('Не удалось прочитать фото чека', 'INVALID_PHOTO');
   }
   if (!bytes.length) throw new SyncError('Пустое фото чека', 'INVALID_PHOTO');
+  if (bytes.length > MAX_RECEIPT_PHOTO_BYTES) {
+    throw new SyncError('Фото чека слишком большое', 'INVALID_PHOTO');
+  }
+  if (!(bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)) {
+    throw new SyncError('Файл не является JPEG-изображением', 'INVALID_PHOTO');
+  }
   const path = receiptRemotePath(input.month, input.tx_id);
   const fetchFn = getFetchFn(input);
   const folder = path.slice(0, path.lastIndexOf('/'));
@@ -1779,10 +1799,20 @@ async function syncDownloadReceiptPhoto(rawInput) {
   const token = await getYandexToken();
   if (!token) throw new SyncError('Подключите Яндекс Диск (введите токен)', 'NO_TOKEN');
   const path = String(input.yadisk_path || input.path || '').trim();
-  if (!/^app:\/receipts\/[0-9]{4}-[0-9]{2}\/[A-Za-z0-9._-]+\.jpg$/.test(path)) {
+  if (
+    !path ||
+    path.length > 512 ||
+    path.includes('..') ||
+    !RECEIPT_PHOTO_PATH_RE.test(path)
+  ) {
     throw new SyncError('Некорректный путь фото чека', 'INVALID_PATH');
   }
-  const bytes = await downloadResourceBytes(token, path, getFetchFn(input));
+  const bytes = await downloadResourceBytes(token, path, getFetchFn(input), {
+    maxBytes: MAX_RECEIPT_PHOTO_BYTES,
+  });
+  if (!(bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)) {
+    throw new SyncError('Файл с Яндекс Диска не является JPEG-изображением', 'INVALID_PHOTO');
+  }
   return { ok: true, path: path, base64: bytesToBase64(bytes), mime: 'image/jpeg' };
 }
 

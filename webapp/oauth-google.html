@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0f1115" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
     <title>CardMinder — Google Диск</title>
     <style>
       :root {
@@ -371,7 +375,7 @@
           }
           if (window.opener && typeof window.opener.postMessage === 'function') {
             try {
-              window.opener.postMessage(payload, '*');
+              window.opener.postMessage(payload, window.location.origin);
               setTimeout(function () {
                 try {
                   window.close();

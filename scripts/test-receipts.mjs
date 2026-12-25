@@ -260,41 +260,46 @@ try {
   });
   ok(legacyNorm && legacyNorm.qr_raw === 'старый-qr', 'normalizeReceipt: старый формат читается');
 
-  /* 5. Эндпоинт fetchReceiptDetails через sdk/fetch */
+  /* 5. Эндпоинт fetchReceiptDetails через sdk/fetch (токен только из настроек) */
+  await cardsLib.updateSettings({ receipt_api_token: 'tok' });
   const calls = [];
+  const okPayload = {
+    code: 1,
+    data: {
+      json: {
+        retailer: 'ООО Ромашка',
+        retailerINN: '7700000000',
+        totalSum: 3450,
+        items: [{ name: 'Молоко', price: 100, quantity: 3, sum: 300 }],
+      },
+    },
+  };
   setMockFetch(async (url, opts) => {
     calls.push({ url, opts });
     return {
       ok: true,
       status: 200,
-      json: async () => ({
-        code: 1,
-        data: {
-          json: {
-            retailer: 'ООО Ромашка',
-            retailerINN: '7700000000',
-            totalSum: 3450,
-            items: [{ name: 'Молоко', price: 100, quantity: 3, sum: 300 }],
-          },
-        },
-      }),
+      text: async () => JSON.stringify(okPayload),
+      json: async () => okPayload,
     };
   });
-  const ep = await fetchReceiptDetails({ qr_raw: QR, token: 'tok' }, OWNER_CTX);
+  const ep = await fetchReceiptDetails({ qr_raw: QR }, OWNER_CTX);
   eq(ep.ok, true, 'fetchReceiptDetails: ok');
   eq(ep.merchant, 'ООО Ромашка', 'fetchReceiptDetails: merchant');
   eq(ep.items.length, 1, 'fetchReceiptDetails: items');
   eq(calls.length, 1, 'fetchReceiptDetails: один запрос');
   eq(calls[0].url, receipts.PROVERKACHEKA_URL, 'fetchReceiptDetails: URL API');
   ok(!calls[0].url.includes('tok'), 'fetchReceiptDetails: токен не в URL');
+  eq(JSON.parse(calls[0].opts.body).token, 'tok', 'fetchReceiptDetails: токен из настроек в теле');
+  eq(calls[0].opts.redirect, 'error', 'fetchReceiptDetails: redirect отключён');
 
   setMockFetch(async () => ({
     ok: false,
     status: 401,
-    json: async () => ({ description: 'Неверный токен' }),
+    text: async () => JSON.stringify({ description: 'Неверный токен' }),
   }));
   await rejectsCode(
-    () => fetchReceiptDetails({ qr_raw: QR, token: 'bad' }, OWNER_CTX),
+    () => fetchReceiptDetails({ qr_raw: QR }, OWNER_CTX),
     'RECEIPT_API_ERROR',
     'fetchReceiptDetails: ошибка API',
   );
@@ -302,27 +307,44 @@ try {
     throw new TypeError('network down');
   });
   await rejectsCode(
-    () => fetchReceiptDetails({ qr_raw: QR, token: 'tok' }, OWNER_CTX),
+    () => fetchReceiptDetails({ qr_raw: QR }, OWNER_CTX),
     'NETWORK',
     'fetchReceiptDetails: сетевая ошибка',
   );
   await rejectsCode(
-    () => fetchReceiptDetails({ qr_raw: 'bad', token: 'tok' }, OWNER_CTX),
+    () => fetchReceiptDetails({ qr_raw: 'bad' }, OWNER_CTX),
     'INVALID_QR',
     'fetchReceiptDetails: невалидный QR',
   );
+  await cardsLib.updateSettings({ receipt_api_token: '' });
   await rejectsCode(
-    () => fetchReceiptDetails({ qr_raw: QR, token: '' }, OWNER_CTX),
+    () => fetchReceiptDetails({ qr_raw: QR }, OWNER_CTX),
     'NO_TOKEN',
     'fetchReceiptDetails: нет токена',
   );
   setMockFetch(null);
 
   /* 6. Токен проверки чеков: настройки, JSON-бэкап, восстановление */
-  await cardsLib.updateSettings({ receipt_api_token: '  secret-receipt-token  ' });
+  let upd = await cardsLib.updateSettings({ receipt_api_token: '  secret-receipt-token  ' });
+  ok(
+    !JSON.stringify(upd).includes('secret-receipt-token'),
+    'updateSettings: токен не возвращается наружу',
+  );
+  eq(upd.settings.receipt_api_token_set, true, 'updateSettings: признак наличия токена');
   let settings = await store.getSettings();
   eq(settings.receipt_api_token, 'secret-receipt-token', 'updateSettings: токен сохранён (trim)');
-  await cardsLib.updateSettings({ rate: 17 });
+  let maskedState = await cardsLib.buildState();
+  ok(
+    !JSON.stringify(maskedState).includes('secret-receipt-token'),
+    'buildState: токен не отдаётся в UI/API',
+  );
+  eq(maskedState.settings.receipt_api_token, undefined, 'buildState: поля токена нет');
+  eq(maskedState.settings.receipt_api_token_set, true, 'buildState: признак токена true');
+  upd = await cardsLib.updateSettings({ rate: 17 });
+  ok(
+    !JSON.stringify(upd).includes('secret-receipt-token'),
+    'updateSettings(rate): токен не возвращается наружу',
+  );
   settings = await store.getSettings();
   eq(
     settings.receipt_api_token,
@@ -345,7 +367,11 @@ try {
 
   await resetEmptyCards();
   await cardsLib.updateSettings({ receipt_api_token: 'local-secret' });
-  await cardsLib.restoreBackup(backup);
+  const restoredRes = await cardsLib.restoreBackup(backup);
+  ok(
+    !JSON.stringify(restoredRes).includes('local-secret'),
+    'restoreBackup: токен не возвращается в ответе',
+  );
   settings = await store.getSettings();
   eq(
     settings.receipt_api_token,
@@ -362,7 +388,8 @@ try {
     'restoreBackup: yadisk_path восстановлен',
   );
 
-  await cardsLib.updateSettings({ receipt_api_token: '' });
+  upd = await cardsLib.updateSettings({ receipt_api_token: '' });
+  eq(upd.settings.receipt_api_token_set, false, 'updateSettings: очистка сбрасывает признак');
   settings = await store.getSettings();
   eq(settings.receipt_api_token, undefined, 'updateSettings: пустой токен очищает поле');
 

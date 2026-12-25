@@ -87,13 +87,13 @@ function makeMockYandex(goodToken) {
   async function fetchFn(url, options = {}) {
     const u = new URL(String(url));
     const method = String(options.method || 'GET').toUpperCase();
-    if (u.origin === 'https://upload.test') {
+    if (u.hostname === 'upload.disk.yandex.ru') {
       if (method !== 'PUT') return response(405, { message: 'method' });
       const filePath = decodeURIComponent(u.pathname.slice(1));
       putFile(filePath, options.body == null ? '' : options.body);
       return response(201, {});
     }
-    if (u.origin === 'https://download.test') {
+    if (u.hostname === 'downloader.disk.yandex.ru') {
       const filePath = decodeURIComponent(u.pathname.slice(1));
       const f = files.get(filePath);
       if (!f) return response(404, { message: 'not found' });
@@ -177,7 +177,7 @@ function makeMockYandex(goodToken) {
     if (p === '/v1/disk/resources/upload' && method === 'GET') {
       const resPath = sp.get('path');
       return response(200, {
-        href: 'https://upload.test/' + encodeURIComponent(resPath),
+        href: 'https://upload.disk.yandex.ru/' + encodeURIComponent(resPath),
         method: 'PUT',
       });
     }
@@ -185,7 +185,7 @@ function makeMockYandex(goodToken) {
       const resPath = sp.get('path');
       if (!files.has(resPath)) return response(404, { message: 'not found' });
       return response(200, {
-        href: 'https://download.test/' + encodeURIComponent(resPath),
+        href: 'https://downloader.disk.yandex.ru/' + encodeURIComponent(resPath),
         method: 'GET',
       });
     }
@@ -257,6 +257,7 @@ function loadBackend(storage, lsApi) {
     crypto: webcrypto,
     TextEncoder,
     TextDecoder,
+    URL,
     localStorage: lsApi,
     setTimeout,
     clearTimeout,
