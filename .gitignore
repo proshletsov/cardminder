@@ -2,6 +2,7 @@ node_modules/
 .tgcloud/
 token.txt
 .env
+*.session*
 *.bak_*
 dist/
 dist-pwa/
