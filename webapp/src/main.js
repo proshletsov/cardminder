@@ -5641,16 +5641,33 @@ import {
       return card ? '💳 ' + card.name : '💳 Карта удалена';
     }
     if (tx.type === 'income') {
+      if (tx.card_id != null) {
+        const card = getCard(tx.card_id);
+        return card ? '💳 ' + card.name : 'Карта удалена';
+      }
       const acc = tx.account_id != null ? findAccount(tx.account_id) : null;
       return acc ? '→ ' + acc.name : 'Счёт удалён';
     }
     if (tx.type === 'transfer') {
       const from = tx.account_id != null ? findAccount(tx.account_id) : null;
-      const to = tx.to_account_id != null ? findAccount(tx.to_account_id) : null;
-      return (from ? from.name : 'Счёт удалён') + ' → ' + (to ? to.name : 'Счёт удалён');
+      const toCard = tx.to_card_id != null ? getCard(tx.to_card_id) : null;
+      const toAcc = tx.to_account_id != null ? findAccount(tx.to_account_id) : null;
+      const toName = toCard ? toCard.name : toAcc ? toAcc.name : 'Счёт удалён';
+      return (from ? from.name : 'Счёт удалён') + ' → ' + toName;
     }
     const acc = tx.account_id != null ? findAccount(tx.account_id) : null;
     return acc ? acc.name : 'Счёт удалён';
+  }
+
+  function txBadgeLabel(tx) {
+    if (tx.type === 'income' && tx.card_id != null) {
+      const card = getCard(tx.card_id);
+      return 'Погашение: ' + (card ? card.name : 'карта удалена');
+    }
+    if (tx.type === 'transfer') {
+      return txSourceLabel(tx);
+    }
+    return '';
   }
 
   function renderTransactionItem(tx) {
@@ -5659,6 +5676,7 @@ import {
     const sign = isIncome ? '+' : tx.type === 'expense' ? '−' : '';
     const amountClass = isIncome ? 'income' : tx.type === 'expense' ? 'expense' : 'transfer';
     const title = tx.merchant || (isTransfer ? 'Перевод' : tx.category || 'Операция');
+    const badge = txBadgeLabel(tx);
     const metaParts = [tx.category || ''];
     if (!isTransfer) metaParts.push(txSourceLabel(tx));
     if (tx.note) metaParts.push(tx.note);
@@ -5670,7 +5688,9 @@ import {
       '<div class="tx-main"><div class="tx-title">' +
       esc(title) +
       (tx.merchant && tx.category ? ' <span class="tx-cat-inline">· ' + esc(tx.category) + '</span>' : '') +
-      '</div><div class="tx-meta">' +
+      '</div>' +
+      (badge ? '<div class="tx-badge">' + esc(badge) + '</div>' : '') +
+      '<div class="tx-meta">' +
       esc(metaParts.filter(Boolean).join(' · ')) +
       '</div></div>' +
       '<div class="tx-right"><div class="tx-amount ' +
@@ -5938,52 +5958,77 @@ import {
     );
   }
 
-  function txSourceOptionsHtml(type, selected) {
-    const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
+  function txCardsOptionsHtml(selected, label) {
     const cards = Array.isArray(state.data.cards) ? state.data.cards : [];
-    let html = '';
-    if (type !== 'income' && cards.length) {
-      html += '<optgroup label="Кредитные карты">';
-      cards.forEach(function (c) {
-        const value = 'card:' + c.id;
-        const active = selected === value ? ' selected' : '';
-        html +=
-          '<option value="' +
-          esc(value) +
-          '"' +
-          active +
-          '>💳 ' +
-          esc(c.name) +
-          (Number(c.debt) > 0 ? ' · долг ' + fmtMoney(Number(c.debt)) : '') +
-          '</option>';
-      });
-      html += '</optgroup>';
+    if (!cards.length) return '';
+    let html = '<optgroup label="' + esc(label) + '">';
+    cards.forEach(function (c) {
+      const value = 'card:' + c.id;
+      const active = selected === value ? ' selected' : '';
+      html +=
+        '<option value="' +
+        esc(value) +
+        '"' +
+        active +
+        '>💳 ' +
+        esc(c.name) +
+        (Number(c.debt) > 0 ? ' · долг ' + fmtMoney(Number(c.debt)) : '') +
+        '</option>';
+    });
+    return html + '</optgroup>';
+  }
+
+  function txAccountsOptionsHtml(selected, excludeAccountId, label) {
+    const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    const list = accounts.filter(function (a) {
+      return a && (excludeAccountId == null || Number(a.id) !== Number(excludeAccountId));
+    });
+    if (!list.length) return '';
+    let html = '<optgroup label="' + esc(label) + '">';
+    list.forEach(function (a) {
+      const value = 'account:' + a.id;
+      const active = selected === value ? ' selected' : '';
+      html +=
+        '<option value="' +
+        esc(value) +
+        '"' +
+        active +
+        '>' +
+        accountIcon(a.type) +
+        ' ' +
+        esc(a.name) +
+        ' · ' +
+        fmtMoney(Number(a.balance) || 0) +
+        '</option>';
+    });
+    return html + '</optgroup>';
+  }
+
+  function txSourceOptionsHtml(type, selected) {
+    if (type === 'transfer') {
+      return txAccountsOptionsHtml(selected, null, 'Счёт списания') || '<option value="">Нет счетов</option>';
     }
-    if (accounts.length) {
-      html += '<optgroup label="' + (type === 'income' ? 'Счёт зачисления' : 'Счёт списания') + '">';
-      accounts.forEach(function (a) {
-        const value = 'account:' + a.id;
-        const active = selected === value ? ' selected' : '';
-        html +=
-          '<option value="' +
-          esc(value) +
-          '"' +
-          active +
-          '>' +
-          accountIcon(a.type) +
-          ' ' +
-          esc(a.name) +
-          ' · ' +
-          fmtMoney(Number(a.balance) || 0) +
-          '</option>';
-      });
-      html += '</optgroup>';
+    let html = '';
+    if (type === 'income') {
+      html += txCardsOptionsHtml(selected, 'Кредитные карты (погашение долга)');
+      html += txAccountsOptionsHtml(selected, null, 'Счета');
+    } else {
+      html += txCardsOptionsHtml(selected, 'Кредитные карты');
+      html += txAccountsOptionsHtml(selected, null, 'Счёт списания');
     }
     if (!html) html = '<option value="">Нет доступных карт и счетов</option>';
     return html;
   }
 
+  function txDestinationOptionsHtml(selected, excludeAccountId) {
+    let html = txAccountsOptionsHtml(selected, excludeAccountId, 'Счёт зачисления');
+    html += txCardsOptionsHtml(selected, 'Кредитная карта (погашение долга)');
+    if (!html) html = '<option value="">Нет доступных счетов и карт</option>';
+    return html;
+  }
+
   function txCategoryOptionsHtml(type, selected) {
+    if (type === 'transfer') return '<option value="Перевод" selected>Перевод</option>';
     const list = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
     const current = selected && list.indexOf(selected) >= 0 ? selected : list[0];
     return list
@@ -5999,6 +6044,70 @@ import {
         );
       })
       .join('');
+  }
+
+  function transactionSourceLabel(type) {
+    if (type === 'income') return 'Счёт / Карта зачисления';
+    if (type === 'transfer') return 'Откуда (счёт)';
+    return 'Карта или счёт';
+  }
+
+  function transactionSourceHint(type) {
+    if (type === 'income') {
+      return 'Для дохода выберите счёт (баланс увеличится) или кредитную карту (долг уменьшится — погашение).';
+    }
+    if (type === 'transfer') {
+      return 'Перевод со счёта на другой счёт или на кредитную карту (погашение долга).';
+    }
+    return 'Для расхода выберите кредитную карту (долг вырастет) или счёт (баланс уменьшится).';
+  }
+
+  function syncTransactionTypeFields() {
+    const form = modalRoot && modalRoot.querySelector('#transaction-form');
+    if (!form) return;
+    const typeEl = form.querySelector('#tx-type');
+    const type = typeEl ? String(typeEl.value || 'expense') : 'expense';
+    const catSel = form.querySelector('#tx-category');
+    if (catSel) catSel.innerHTML = txCategoryOptionsHtml(type, '');
+    const catField = form.querySelector('#tx-category-field');
+    if (catField) catField.classList.toggle('hidden', type === 'transfer');
+    const sourceLabel = form.querySelector('#tx-source-label');
+    if (sourceLabel) sourceLabel.textContent = transactionSourceLabel(type);
+    const sourceSel = form.querySelector('#tx-source');
+    if (sourceSel) {
+      const current = sourceSel.value || '';
+      sourceSel.innerHTML = txSourceOptionsHtml(type, current);
+    }
+    const toField = form.querySelector('#tx-to-field');
+    const toSel = form.querySelector('#tx-to');
+    if (toField) toField.classList.toggle('hidden', type !== 'transfer');
+    if (toSel) {
+      toSel.disabled = type !== 'transfer';
+      if (type === 'transfer') {
+        const current = toSel.value || '';
+        const source = sourceSel ? sourceSel.value || '' : '';
+        const m = /^account:(\d+)$/.exec(source);
+        toSel.innerHTML = txDestinationOptionsHtml(current, m ? Number(m[1]) : null);
+      } else {
+        toSel.innerHTML = '<option value="">—</option>';
+      }
+    }
+    const hint = form.querySelector('#tx-source-hint');
+    if (hint) hint.textContent = transactionSourceHint(type);
+  }
+
+  function syncTransferDestinationForSource() {
+    const form = modalRoot && modalRoot.querySelector('#transaction-form');
+    if (!form) return;
+    const typeEl = form.querySelector('#tx-type');
+    if (!typeEl || typeEl.value !== 'transfer') return;
+    const sourceSel = form.querySelector('#tx-source');
+    const toSel = form.querySelector('#tx-to');
+    if (!toSel) return;
+    const current = toSel.value || '';
+    const source = sourceSel ? sourceSel.value || '' : '';
+    const m = /^account:(\d+)$/.exec(source);
+    toSel.innerHTML = txDestinationOptionsHtml(current, m ? Number(m[1]) : null);
   }
 
   let qrDecoderPromise = null;
@@ -6882,19 +6991,20 @@ import {
         '<div class="field-row"><div class="field"><label for="tx-date">Дата</label><input id="tx-date" name="date" type="date" value="' +
         esc(todayStr()) +
         '" required></div>' +
-        '<div class="field"><label for="tx-category">Категория</label><select id="tx-category" name="category">' +
+        '<div class="field" id="tx-category-field"><label for="tx-category">Категория</label><select id="tx-category" name="category">' +
         txCategoryOptionsHtml(defaultType, '') +
         '</select></div></div>' +
-        '<div class="field"><label for="tx-source">' +
-        (defaultType === 'income' ? 'Счёт зачисления' : 'Карта или счёт') +
+        '<div class="field"><label for="tx-source" id="tx-source-label">' +
+        esc(transactionSourceLabel(defaultType)) +
         '</label><select id="tx-source" name="source"' +
         (noSources ? ' disabled' : '') +
         '>' +
         txSourceOptionsHtml(defaultType, defaultSource) +
         '</select></div>' +
+        '<div class="field hidden" id="tx-to-field"><label for="tx-to">Куда (счёт или кредитная карта)</label><select id="tx-to" name="to_source" disabled><option value="">—</option></select></div>' +
         (noSources
           ? '<div class="field-hint">Сначала добавьте счёт во вкладке «Счета» или карту во вкладке «Карты».</div>'
-          : '<div class="field-hint">Для расхода выберите кредитную карту (долг вырастет) или счёт (баланс уменьшится). Для дохода — счёт зачисления.</div>') +
+          : '<div class="field-hint" id="tx-source-hint">' + esc(transactionSourceHint(defaultType)) + '</div>') +
         '<div class="receipt-scan-card">' +
         '<div class="receipt-scan-head"><b>🧾 Чек</b><span class="field-hint">QR чека ФНС подставит сумму и дату</span></div>' +
         '<div class="receipt-scan-actions">' +
@@ -6995,7 +7105,7 @@ import {
       type: type,
       amount: round2(amount),
       currency: 'RUB',
-      category: String(fd.get('category') || '').trim(),
+      category: type === 'transfer' ? 'Перевод' : String(fd.get('category') || '').trim(),
       merchant: merchantValue,
       note: String(fd.get('note') || '').trim(),
       date: date,
@@ -7006,7 +7116,26 @@ import {
         merchant: merchantValue,
       };
     }
-    if (source.indexOf('card:') === 0) {
+    if (type === 'transfer') {
+      if (source.indexOf('account:') !== 0) {
+        toast('Выберите счёт списания', 'error');
+        return;
+      }
+      payload.account_id = Number(source.slice(8));
+      const toSource = String(fd.get('to_source') || '').trim();
+      if (toSource.indexOf('account:') === 0) {
+        payload.to_account_id = Number(toSource.slice(8));
+        if (payload.to_account_id === payload.account_id) {
+          toast('Счета перевода должны различаться', 'error');
+          return;
+        }
+      } else if (toSource.indexOf('card:') === 0) {
+        payload.to_card_id = Number(toSource.slice(5));
+      } else {
+        toast('Выберите счёт или кредитную карту получателя', 'error');
+        return;
+      }
+    } else if (source.indexOf('card:') === 0) {
       payload.card_id = Number(source.slice(5));
     } else if (source.indexOf('account:') === 0) {
       payload.account_id = Number(source.slice(8));
@@ -9487,16 +9616,10 @@ import {
       updateSubscriptionPeriodFields();
     }
     if (target && target.id === 'tx-type') {
-      const type = String(target.value || 'expense');
-      const catSel = modalRoot.querySelector('#tx-category');
-      if (catSel) catSel.innerHTML = txCategoryOptionsHtml(type, '');
-      const srcSel = modalRoot.querySelector('#tx-source');
-      if (srcSel) {
-        const current = srcSel.value || '';
-        srcSel.innerHTML = txSourceOptionsHtml(type, current);
-      }
-      const srcLabel = modalRoot.querySelector('label[for="tx-source"]');
-      if (srcLabel) srcLabel.textContent = type === 'income' ? 'Счёт зачисления' : 'Карта или счёт';
+      syncTransactionTypeFields();
+    }
+    if (target && target.id === 'tx-source') {
+      syncTransferDestinationForSource();
     }
     if (target && target.id === 'account-type') {
       const row = modalRoot.querySelector('#account-primary-row');

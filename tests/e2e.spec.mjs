@@ -1908,6 +1908,117 @@ test('Финансовый трекер: 4 вкладки, счета, опер�
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
+test('Операции: пополнение кредитки (income) и перевод со счёта на карту (transfer) с откатом', async ({
+  page,
+}) => {
+  page.on('dialog', function (dialog) {
+    dialog.accept();
+  });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  // Счёт и кредитная карта с долгом 5000.
+  await page.click('[data-tab="accounts"]');
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Дебетовая');
+  await page.fill('#account-balance', '10000');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Дебетовая' })).toContainText('10 000 ₽');
+
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Кредитка');
+  await page.fill('#card-form input[name="debt"]', '5000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  // 1. Пополнение кредитной карты через income (в списке есть и счёт, и карта).
+  await page.click('[data-tab="operations"]');
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '1500');
+  await page.selectOption('#tx-type', 'income');
+  await expect(page.locator('#tx-source option[value="card:1"]')).toHaveCount(1);
+  await expect(page.locator('#tx-source option[value="account:1"]')).toHaveCount(1);
+  await page.selectOption('#tx-source', 'card:1');
+  await page.selectOption('#tx-category', 'Переводы');
+  await page.fill('#tx-merchant', 'Пополнение');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  const incomeItem = page.locator('.tx-item', { hasText: 'Пополнение' });
+  await expect(incomeItem).toContainText('Погашение: Кредитка');
+  await expect(incomeItem).toContainText('+1 500 ₽');
+
+  let state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.cards.find((c) => c.name === 'Кредитка').debt).toBe(3500);
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(10000);
+
+  // Удаление пополнения возвращает долг.
+  await incomeItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Пополнение' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    return Number(st.cards.find((c) => c.name === 'Кредитка').debt) === 5000;
+  });
+
+  // 2. Расход 300 для проверки аналитики.
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '300');
+  await page.selectOption('#tx-category', 'Прочее');
+  await page.fill('#tx-merchant', 'Расход');
+  await page.selectOption('#tx-source', 'account:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('.tx-item', { hasText: 'Расход' })).toContainText('−300 ₽');
+
+  // 3. Перевод со счёта на кредитную карту: Откуда — счёт, Куда — карта.
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '2000');
+  await page.selectOption('#tx-type', 'transfer');
+  await expect(page.locator('#tx-category-field')).toHaveClass(/hidden/);
+  await expect(page.locator('#tx-source option[value="card:1"]')).toHaveCount(0);
+  await expect(page.locator('#tx-source option[value="account:1"]')).toHaveCount(1);
+  await expect(page.locator('#tx-to option[value="card:1"]')).toHaveCount(1);
+  await page.selectOption('#tx-to', 'card:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  const transferItem = page.locator('.tx-item', { hasText: 'Дебетовая → Кредитка' });
+  await expect(transferItem).toContainText('Дебетовая → Кредитка');
+  await expect(transferItem).toContainText('2 000 ₽');
+
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(7700);
+  expect(state.cards.find((c) => c.name === 'Кредитка').debt).toBe(3000);
+
+  // Аналитика не считает transfer доходом/расходом: только расход 300.
+  await page.click('[data-tab="analytics"]');
+  await expect(page.locator('.money-stat.expense', { hasText: 'Расходы' })).toContainText(
+    '300 ₽',
+  );
+  await expect(page.locator('.money-stat.income', { hasText: 'Доходы' })).toContainText('0 ₽');
+
+  // 4. Удаление перевода откатывает и счёт, и долг карты.
+  await page.click('[data-tab="operations"]');
+  await transferItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Дебетовая → Кредитка' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const acc = st.accounts.find((a) => a.name === 'Дебетовая');
+    const card = st.cards.find((c) => c.name === 'Кредитка');
+    return Number(acc.balance) === 9700 && Number(card.debt) === 5000;
+  });
+});
+
 test('Чек: вставка QR в + Операция, проверка товаров по токену и карточка чека', async ({
   page,
 }) => {

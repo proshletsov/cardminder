@@ -934,5 +934,6 @@ export const ACCOUNT_TYPES = [
 
 export const TRANSACTION_TYPES_UI = [
   { value: 'expense', label: 'Расход' },
-  { value: 'income', label: 'Доход' },
+  { value: 'income', label: 'Доход / Пополнение' },
+  { value: 'transfer', label: 'Перевод' },
 ];

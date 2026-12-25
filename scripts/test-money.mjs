@@ -293,7 +293,252 @@ try {
   eq(revertedFloat.debt, beforeFloat.debt, 'откат плавающей карты: долг восстановлен');
   eq(revertedFloat.due_date, beforeFloat.due_date, 'откат плавающей карты: дедлайн восстановлен');
 
-  /* 4. Помесячное шардирование, индекс и ленивая загрузка */
+  /* 3b. Пополнение кредитной карты через income и перевод со счёта на карту */
+  await resetEmptyCards();
+  const payAcc = (await ledger.saveAccount({ name: 'Дебет', type: 'debit', balance: 10000 }))
+    .account;
+  const payFixed = (
+    await cardsLib.saveCard({
+      name: 'Фикс-кредитка',
+      owner: 'me',
+      type: 'fixed_cycle',
+      statement_day: 10,
+      due_day: 20,
+      debt: 5000,
+    })
+  ).card;
+  const payTranche = (
+    await cardsLib.saveCard({
+      name: 'Транши-кредитка',
+      owner: 'me',
+      type: 'tranche_grace',
+      tranches: [
+        { date: '2026-12-10', amount: 1000 },
+        { date: '2027-01-10', amount: 2000 },
+      ],
+    })
+  ).card;
+
+  // income на карту: долг/выписка уменьшаются, счёт не меняется, card_effect сохраняется.
+  const payIncome = await ledger.saveTransaction({
+    type: 'income',
+    amount: 2000,
+    category: 'Переводы',
+    merchant: 'Пополнение',
+    date: '2026-12-25',
+    card_id: payFixed.id,
+  });
+  eq(payIncome.ok, true, 'income на карту: создано');
+  eq(payIncome.transaction.card_id, payFixed.id, 'income на карту: card_id сохранён');
+  eq(payIncome.transaction.account_id, null, 'income на карту: account_id null');
+  eq(
+    payIncome.transaction.card_effect && payIncome.transaction.card_effect.kind,
+    'repayment',
+    'income на карту: card_effect.kind=repayment',
+  );
+  eq(payIncome.transaction.card_effect.amount, 2000, 'income на карту: сумма эффекта');
+  let payState = await cardsLib.buildState();
+  let payCardNow = payState.cards.find((c) => c.id === payFixed.id);
+  eq(payCardNow.debt, 3000, 'income на карту: долг 3000');
+  eq(payCardNow.statement_amount, 3000, 'income на карту: выписка уменьшена');
+  eq(payState.accounts.find((a) => a.id === payAcc.id).balance, 10000, 'income на карту: счёт не меняется');
+
+  // Удаление income на карту откатывает долг/выписку.
+  await ledger.deleteTransaction({ id: payIncome.transaction.id, month: '2026-12' });
+  payState = await cardsLib.buildState();
+  payCardNow = payState.cards.find((c) => c.id === payFixed.id);
+  eq(payCardNow.debt, 5000, 'удаление income на карту: долг восстановлен');
+  eq(payCardNow.statement_amount, 5000, 'удаление income на карту: выписка восстановлена');
+
+  // transfer со счёта на карту: списание счёта + погашение долга, откат обоих.
+  const payTransfer = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 1000,
+    date: '2026-12-25',
+    account_id: payAcc.id,
+    to_card_id: payFixed.id,
+  });
+  eq(payTransfer.ok, true, 'transfer на карту: создано');
+  eq(payTransfer.transaction.to_card_id, payFixed.id, 'transfer на карту: to_card_id');
+  eq(payTransfer.transaction.to_account_id, null, 'transfer на карту: to_account_id null');
+  payState = await cardsLib.buildState();
+  eq(payState.accounts.find((a) => a.id === payAcc.id).balance, 9000, 'transfer на карту: счёт -1000');
+  eq(
+    payState.cards.find((c) => c.id === payFixed.id).debt,
+    4000,
+    'transfer на карту: долг -1000',
+  );
+
+  await ledger.deleteTransaction({ id: payTransfer.transaction.id, month: '2026-12' });
+  payState = await cardsLib.buildState();
+  eq(payState.accounts.find((a) => a.id === payAcc.id).balance, 10000, 'откат transfer на карту: счёт');
+  eq(
+    payState.cards.find((c) => c.id === payFixed.id).debt,
+    5000,
+    'откат transfer на карту: долг',
+  );
+
+  // Траншевая карта: перевод закрывает ближайший транш, откат возвращает транши.
+  const trancheTransfer = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 1200,
+    date: '2026-12-25',
+    account_id: payAcc.id,
+    to_card_id: payTranche.id,
+  });
+  payState = await cardsLib.buildState();
+  let trancheNow = payState.cards.find((c) => c.id === payTranche.id);
+  eq(trancheNow.debt, 1800, 'transfer на траншевую карту: долг 1800');
+  eq(trancheNow.tranches.length, 1, 'transfer на траншевую карту: первый транш закрыт');
+  eq(trancheNow.tranches[0].date, '2027-01-10', 'transfer на траншевую карту: остался дальний транш');
+  eq(trancheNow.tranches[0].amount, 1800, 'transfer на траншевую карту: остаток транша 1800');
+  eq(payState.accounts.find((a) => a.id === payAcc.id).balance, 8800, 'transfer на траншевую карту: счёт 8800');
+  await ledger.deleteTransaction({ id: trancheTransfer.transaction.id, month: '2026-12' });
+  payState = await cardsLib.buildState();
+  trancheNow = payState.cards.find((c) => c.id === payTranche.id);
+  eq(trancheNow.debt, 3000, 'откат transfer на траншевую карту: долг 3000');
+  eq(trancheNow.tranches.length, 2, 'откат transfer на траншевую карту: транши восстановлены');
+  eq(trancheNow.tranches[0].amount, 1000, 'откат: первый транш 1000');
+  eq(payState.accounts.find((a) => a.id === payAcc.id).balance, 10000, 'откат transfer на траншевую карту: счёт 10000');
+
+  // Валидация источников/получателей.
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'income',
+        amount: 100,
+        category: 'Переводы',
+        date: '2026-12-25',
+        account_id: payAcc.id,
+        card_id: payFixed.id,
+      }),
+    'INVALID_SOURCE',
+    'income: нельзя одновременно счёт и карту',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'income',
+        amount: 100,
+        category: 'Переводы',
+        date: '2026-12-25',
+      }),
+    'INVALID_SOURCE',
+    'income: нужен счёт или карта',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        account_id: payAcc.id,
+        to_account_id: payAcc.id,
+        to_card_id: payFixed.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer: нельзя два получателя',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        account_id: payAcc.id,
+        card_id: payFixed.id,
+        to_account_id: payAcc.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer: card_id как источник запрещён',
+  );
+
+  // Аналитика: transfer не попадает в income/expense и не задваивает итоги.
+  await resetEmptyCards();
+  const anAcc = (await ledger.saveAccount({ name: 'Счёт', type: 'debit', balance: 10000 })).account;
+  const anCard = (
+    await cardsLib.saveCard({
+      name: 'Карта',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 2000,
+    })
+  ).card;
+  await ledger.saveTransaction({
+    type: 'expense',
+    amount: 300,
+    category: 'Продукты',
+    date: '2026-12-25',
+    account_id: anAcc.id,
+  });
+  await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 500,
+    date: '2026-12-25',
+    account_id: anAcc.id,
+    to_card_id: anCard.id,
+  });
+  const anMonth = await ledger.getTransactionsMonth({ month: '2026-12' });
+  eq(anMonth.transactions.length, 2, 'аналитика: обе операции в ленте');
+  eq(anMonth.summary.income, 0, 'аналитика: transfer не доход');
+  eq(anMonth.summary.expense, 300, 'аналитика: transfer не расход');
+  eq(anMonth.summary.count, 1, 'аналитика: transfer не считается в count');
+  eq(
+    anMonth.summary.expense_by_category.length,
+    1,
+    'аналитика: только расходная категория',
+  );
+
+    /* 3c. Бэкап/восстановление операции transfer на кредитную карту */
+  await resetEmptyCards();
+  const bkAcc = (await ledger.saveAccount({ name: 'Бэкап-счёт', type: 'debit', balance: 4000 }))
+    .account;
+  const bkCard = (
+    await cardsLib.saveCard({
+      name: 'Бэкап-карта',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 2000,
+    })
+  ).card;
+  const bkTx = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 500,
+    date: '2026-12-25',
+    account_id: bkAcc.id,
+    to_card_id: bkCard.id,
+  });
+  const bkBackup = await cardsLib.buildBackup();
+  ok(
+    bkBackup.transactions.some(
+      (t) => t.id === bkTx.transaction.id && t.to_card_id === bkCard.id,
+    ),
+    'backup: transfer на карту сохраняет to_card_id',
+  );
+  ok(
+    bkBackup.transactions.some(
+      (t) => t.id === bkTx.transaction.id && t.card_effect && t.card_effect.kind === 'repayment',
+    ),
+    'backup: card_effect.kind=repayment сохраняется',
+  );
+  await resetEmptyCards();
+  await cardsLib.restoreBackup(bkBackup);
+  let bkState = await cardsLib.buildState();
+  eq(bkState.accounts.find((a) => a.id === bkAcc.id).balance, 3500, 'restore: баланс счёта 3500');
+  eq(bkState.cards.find((c) => c.id === bkCard.id).debt, 1500, 'restore: долг карты 1500');
+  const bkRestoredTx = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.find(
+    (t) => t.id === bkTx.transaction.id,
+  );
+  eq(bkRestoredTx.to_card_id, bkCard.id, 'restore: to_card_id восстановлен');
+  eq(bkRestoredTx.card_effect.kind, 'repayment', 'restore: kind=repayment восстановлен');
+  await ledger.deleteTransaction({ id: bkTx.transaction.id, month: '2026-12' });
+  bkState = await cardsLib.buildState();
+  eq(bkState.accounts.find((a) => a.id === bkAcc.id).balance, 4000, 'restore+delete: счёт 4000');
+  eq(bkState.cards.find((c) => c.id === bkCard.id).debt, 2000, 'restore+delete: долг 2000');
+
+    /* 4. Помесячное шардирование, индекс и ленивая загрузка */
   await resetEmptyCards();
   const shAcc = (await ledger.saveAccount({ name: 'Основной', type: 'debit', balance: 100000 }))
     .account;

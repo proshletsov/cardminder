@@ -3100,6 +3100,22 @@ body.is-tg-miniapp .toast {
   font-weight: 500;
 }
 
+.tx-badge {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tx-meta {
   margin-top: 2px;
   overflow: hidden;

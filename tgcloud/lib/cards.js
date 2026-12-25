@@ -2552,125 +2552,179 @@ function subtractFromDated(items, amount, targetDate) {
   return sortDated(result);
 }
 
+function cardRepaymentSnapshot(card) {
+  const c = card && typeof card === 'object' ? card : {};
+  const snap = { debt: round2(Number(c.debt) || 0) };
+  for (const key of [
+    'statement_amount',
+    'current_amount',
+    'last_statement_date',
+    'next_due_date',
+    'due_date',
+    'last_spend_date',
+  ]) {
+    if (!hasOwn(c, key)) continue;
+    const value = c[key];
+    if (value == null) snap[key] = null;
+    else if (Number.isFinite(Number(value)) && typeof value === 'number') snap[key] = round2(value);
+    else snap[key] = value;
+  }
+  if (hasOwn(c, 'tranches')) {
+    snap.tranches = Array.isArray(c.tranches) ? cloneValue(c.tranches) : null;
+  }
+  if (hasOwn(c, 'schedule')) {
+    snap.schedule = Array.isArray(c.schedule) ? cloneValue(c.schedule) : null;
+  }
+  return snap;
+}
+
+function cardRepaymentSignature(card) {
+  return JSON.stringify(cardRepaymentSnapshot(card));
+}
+
+/**
+ * Погашение кредитной карты (частичное/полное) как чистая операция над массивом карт.
+ * Та же математика, что payCard; возвращает card_effect типа repayment для отката.
+ */
+export function applyCardRepaymentToCards(cards, rawInput, today = mskDateString()) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
+  const list = Array.isArray(cards) ? cards : [];
+  const index = list.findIndex((c) => Number(c.id) === id);
+  if (index < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+  const card = list[index];
+  const debtBefore = round2(card.debt);
+  if (debtBefore <= 0.005) throw bad('Долг уже погашен', 'NOT_ACTIVE');
+  const nextDate = isValidDateOnly(input.next_date) ? input.next_date : null;
+  const targetDate = isValidDateOnly(input.target_date) ? input.target_date : null;
+
+  let mode = input.mode === 'partial' ? 'partial' : 'full';
+  let paid;
+  if (mode === 'partial') {
+    const parsed = parseAmount(input.amount);
+    if (parsed === null || parsed <= 0) {
+      throw bad('Укажите сумму частичного погашения', 'INVALID_AMOUNT');
+    }
+    paid = round2(Math.min(parsed, debtBefore));
+    if (paid >= debtBefore - 0.005) {
+      mode = 'full';
+      paid = debtBefore;
+    }
+  } else {
+    paid = debtBefore;
+  }
+
+  const before = cloneValue(card);
+  const dueBefore = effectiveDueDate(card, today);
+  const debtAfter = round2(Math.max(0, debtBefore - paid));
+  const nextCard = { ...card, debt: debtAfter, updated_at: new Date().toISOString() };
+
+  switch (card.type) {
+    case 'floating_grace':
+      if (debtAfter <= 0.005) {
+        nextCard.debt = 0;
+        nextCard.due_date = null;
+      } else if (nextDate) {
+        nextCard.due_date = nextDate;
+      }
+      break;
+    case 'kubyshka':
+      if (debtAfter <= 0.005) {
+        nextCard.debt = 0;
+        nextCard.due_date = null;
+      } else if (nextDate) {
+        nextCard.due_date = nextDate;
+      }
+      break;
+    case 'fixed_cycle': {
+      const st0 = Number.isFinite(Number(card.statement_amount))
+        ? round2(card.statement_amount)
+        : debtBefore;
+      const cur0 = Number.isFinite(Number(card.current_amount))
+        ? round2(card.current_amount)
+        : 0;
+      let stLeft = st0;
+      let curLeft = cur0;
+      let remainPay = paid;
+      const fromStatement = Math.min(stLeft, remainPay);
+      stLeft = round2(stLeft - fromStatement);
+      remainPay = round2(remainPay - fromStatement);
+      const fromCurrent = Math.min(curLeft, remainPay);
+      curLeft = round2(curLeft - fromCurrent);
+      nextCard.statement_amount = stLeft;
+      nextCard.current_amount = curLeft;
+      nextCard.debt = round2(stLeft + curLeft);
+      const baseDue = isValidDateOnly(card.next_due_date) ? card.next_due_date : dueBefore;
+      nextCard.next_due_date =
+        nextDate || nextFixedDueAfter(baseDue, card.due_day || 1, today);
+      break;
+    }
+    case 'end_of_month_offset':
+    case 'end_of_month': {
+      const baseDue = isValidDateOnly(card.due_date) ? card.due_date : dueBefore || today;
+      nextCard.due_date =
+        nextDate || nextEndOfMonthDueAfter(baseDue, card.offset_days ?? 1, today);
+      break;
+    }
+    case 'tranche_grace':
+    case 'tranche_monthly':
+      if (mode === 'full' || debtAfter <= 0.005) {
+        nextCard.debt = 0;
+        nextCard.tranches = [];
+      } else {
+        nextCard.tranches = subtractFromDated(card.tranches, paid, targetDate);
+      }
+      break;
+    case 'installment_schedule':
+      if (mode === 'full' || debtAfter <= 0.005) {
+        nextCard.debt = 0;
+        nextCard.schedule = [];
+      } else {
+        nextCard.schedule = subtractFromDated(card.schedule, paid, targetDate);
+      }
+      break;
+    default:
+      break;
+  }
+
+  const dueAfter = effectiveDueDate(nextCard, today);
+  const cardEffect = {
+    v: 1,
+    kind: 'repayment',
+    amount: round2(paid),
+    card_type: card.type,
+    after_sig: cardRepaymentSignature(nextCard),
+    mode,
+    before: cardRepaymentSnapshot(card),
+  };
+  return {
+    nextCards: list.map((c, i) => (i === index ? nextCard : c)),
+    result: {
+      card: enrichCard(nextCard, today),
+      paid,
+      mode,
+      due_before: dueBefore,
+      due_after: dueAfter,
+      target_date: targetDate,
+      card_snapshot: nextCard,
+      before,
+      card_effect: cardEffect,
+    },
+  };
+}
+
 export async function payCard(rawInput) {
   await loadOwners();
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
   const today = mskDateString();
-  const nextDate = isValidDateOnly(input.next_date) ? input.next_date : null;
   const targetDate = isValidDateOnly(input.target_date) ? input.target_date : null;
 
   const payData = await mutateCards((cards) => {
-    const index = cards.findIndex((c) => Number(c.id) === id);
-    if (index < 0) throw bad('Карта не найдена', 'NOT_FOUND');
-    const card = cards[index];
-    const debtBefore = round2(card.debt);
-    if (debtBefore <= 0.005) throw bad('Долг уже погашен', 'NOT_ACTIVE');
-
-    let mode = input.mode === 'partial' ? 'partial' : 'full';
-    let paid;
-    if (mode === 'partial') {
-      const parsed = parseAmount(input.amount);
-      if (parsed === null || parsed <= 0) {
-        throw bad('Укажите сумму частичного погашения', 'INVALID_AMOUNT');
-      }
-      paid = round2(Math.min(parsed, debtBefore));
-      if (paid >= debtBefore - 0.005) {
-        mode = 'full';
-        paid = debtBefore;
-      }
-    } else {
-      paid = debtBefore;
-    }
-
-    const before = cloneValue(card);
-    const dueBefore = effectiveDueDate(card, today);
-    const debtAfter = round2(Math.max(0, debtBefore - paid));
-    const nextCard = { ...card, debt: debtAfter, updated_at: new Date().toISOString() };
-
-    switch (card.type) {
-      case 'floating_grace':
-        if (debtAfter <= 0.005) {
-          nextCard.debt = 0;
-          nextCard.due_date = null;
-        } else if (nextDate) {
-          nextCard.due_date = nextDate;
-        }
-        break;
-      case 'kubyshka':
-        if (debtAfter <= 0.005) {
-          nextCard.debt = 0;
-          nextCard.due_date = null;
-        } else if (nextDate) {
-          nextCard.due_date = nextDate;
-        }
-        break;
-      case 'fixed_cycle': {
-        const st0 = Number.isFinite(Number(card.statement_amount))
-          ? round2(card.statement_amount)
-          : debtBefore;
-        const cur0 = Number.isFinite(Number(card.current_amount))
-          ? round2(card.current_amount)
-          : 0;
-        let stLeft = st0;
-        let curLeft = cur0;
-        let remainPay = paid;
-        const fromStatement = Math.min(stLeft, remainPay);
-        stLeft = round2(stLeft - fromStatement);
-        remainPay = round2(remainPay - fromStatement);
-        const fromCurrent = Math.min(curLeft, remainPay);
-        curLeft = round2(curLeft - fromCurrent);
-        nextCard.statement_amount = stLeft;
-        nextCard.current_amount = curLeft;
-        nextCard.debt = round2(stLeft + curLeft);
-        const baseDue = isValidDateOnly(card.next_due_date) ? card.next_due_date : dueBefore;
-        nextCard.next_due_date =
-          nextDate || nextFixedDueAfter(baseDue, card.due_day || 1, today);
-        break;
-      }
-      case 'end_of_month_offset':
-      case 'end_of_month': {
-        const baseDue = isValidDateOnly(card.due_date) ? card.due_date : dueBefore || today;
-        nextCard.due_date =
-          nextDate || nextEndOfMonthDueAfter(baseDue, card.offset_days ?? 1, today);
-        break;
-      }
-      case 'tranche_grace':
-      case 'tranche_monthly':
-        if (mode === 'full' || debtAfter <= 0.005) {
-          nextCard.debt = 0;
-          nextCard.tranches = [];
-        } else {
-          nextCard.tranches = subtractFromDated(card.tranches, paid, targetDate);
-        }
-        break;
-      case 'installment_schedule':
-        if (mode === 'full' || debtAfter <= 0.005) {
-          nextCard.debt = 0;
-          nextCard.schedule = [];
-        } else {
-          nextCard.schedule = subtractFromDated(card.schedule, paid, targetDate);
-        }
-        break;
-      default:
-        break;
-    }
-
-    const dueAfter = effectiveDueDate(nextCard, today);
-    const updatedCards = cards.map((c, i) => (i === index ? nextCard : c));
-    return {
-      nextCards: updatedCards,
-      result: {
-        card: enrichCard(nextCard, today),
-        paid,
-        mode,
-        due_before: dueBefore,
-        due_after: dueAfter,
-        card_snapshot: nextCard,
-        before,
-      },
-    };
+    const computed = applyCardRepaymentToCards(cards, input, today);
+    return { nextCards: computed.nextCards, result: computed.result };
   });
 
   const entry = await appendHistory({
@@ -2902,6 +2956,38 @@ export function reverseCardSpendingEffect(card, rawEffect) {
   const next = { ...card, updated_at: new Date().toISOString() };
   if (!effect) return next;
   const amt = round2(Number(effect.amount) || 0);
+  if (effect.kind === 'repayment') {
+    const exact =
+      Boolean(effect.after_sig) && cardRepaymentSignature(card) === effect.after_sig;
+    if (exact && effect.before && typeof effect.before === 'object') {
+      const b = effect.before;
+      if (b.debt != null) next.debt = round2(Number(b.debt) || 0);
+      for (const key of [
+        'statement_amount',
+        'current_amount',
+        'last_statement_date',
+        'next_due_date',
+        'due_date',
+        'last_spend_date',
+      ]) {
+        if (!hasOwn(b, key)) continue;
+        next[key] = b[key] == null ? null : b[key];
+      }
+      if (hasOwn(b, 'tranches')) {
+        next.tranches = Array.isArray(b.tranches) ? cloneValue(b.tranches) : [];
+      }
+      if (hasOwn(b, 'schedule')) {
+        next.schedule = Array.isArray(b.schedule) ? cloneValue(b.schedule) : [];
+      }
+      return next;
+    }
+    // Карта менялась после погашения — возвращаем долг на сумму платежа.
+    next.debt = round2((Number(card.debt) || 0) + amt);
+    if (card.type === 'fixed_cycle') {
+      next.current_amount = round2((Number(card.current_amount) || 0) + amt);
+    }
+    return next;
+  }
   const exact = Boolean(effect.after_sig) && cardEffectSignature(card) === effect.after_sig;
   if (exact && effect.before && typeof effect.before === 'object') {
     const b = effect.before;

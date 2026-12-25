@@ -242,6 +242,7 @@ function normalizeCardEffect(raw) {
     v: Number(effect.v) === 1 ? 1 : 1,
     amount: Number(effect.amount) >= 0 ? round2(effect.amount) : 0,
   };
+  if (effect.kind === 'repayment') out.kind = 'repayment';
   if (effect.after_sig != null) out.after_sig = String(effect.after_sig).slice(0, 80);
   if (effect.card_type != null) out.card_type = String(effect.card_type).slice(0, 40);
   if (effect.cash_delta != null) out.cash_delta = round2(Number(effect.cash_delta) || 0);
@@ -335,6 +336,14 @@ function normalizeTransactionCore(rawInput, base) {
   if (toAccountId !== null && (!Number.isInteger(toAccountId) || toAccountId <= 0)) {
     throw bad('Некорректный счёт получателя', 'INVALID_ACCOUNT');
   }
+  const toCardRaw = hasOwn(input, 'to_card_id') ? input.to_card_id : src.to_card_id;
+  const toCardId =
+    toCardRaw === null || toCardRaw === undefined || toCardRaw === ''
+      ? null
+      : Number(toCardRaw);
+  if (toCardId !== null && (!Number.isInteger(toCardId) || toCardId <= 0)) {
+    throw bad('Некорректная карта получателя', 'INVALID_CARD');
+  }
 
   return {
     type,
@@ -347,6 +356,7 @@ function normalizeTransactionCore(rawInput, base) {
     account_id: accountId,
     card_id: cardId,
     to_account_id: type === 'transfer' ? toAccountId : null,
+    to_card_id: type === 'transfer' ? toCardId : null,
     receipt_json: receipt,
   };
 }
@@ -368,19 +378,37 @@ function assertReferences(tx, cards, accounts) {
     if (tx.account_id && !hasAccount(tx.account_id))
       throw bad('Счёт не найден', 'ACCOUNT_NOT_FOUND');
   } else if (tx.type === 'income') {
-    if (!tx.account_id) throw bad('Укажите счёт для дохода', 'INVALID_SOURCE');
-    if (tx.card_id) throw bad('Доход можно зачислить только на счёт', 'INVALID_SOURCE');
-    if (!hasAccount(tx.account_id)) throw bad('Счёт не найден', 'ACCOUNT_NOT_FOUND');
+    if (Boolean(tx.account_id) === Boolean(tx.card_id)) {
+      throw bad('Укажите счёт или кредитную карту для зачисления', 'INVALID_SOURCE');
+    }
+    if (tx.account_id && !hasAccount(tx.account_id)) {
+      throw bad('Счёт не найден', 'ACCOUNT_NOT_FOUND');
+    }
+    if (tx.card_id && !hasCard(tx.card_id)) {
+      throw bad('Карта не найдена', 'CARD_NOT_FOUND');
+    }
   } else {
-    if (tx.card_id) throw bad('Перевод выполняется только между счетами', 'INVALID_SOURCE');
-    if (!tx.account_id || !tx.to_account_id) {
-      throw bad('Укажите счёт списания и счёт зачисления', 'INVALID_SOURCE');
+    if (tx.card_id) {
+      throw bad('Перевод выполняется со счёта на счёт или кредитную карту', 'INVALID_SOURCE');
+    }
+    if (!tx.account_id || (!tx.to_account_id && !tx.to_card_id)) {
+      throw bad('Укажите счёт списания и получателя перевода', 'INVALID_SOURCE');
+    }
+    if (tx.to_account_id && tx.to_card_id) {
+      throw bad('Выберите один счёт или карту получателя', 'INVALID_SOURCE');
     }
     if (tx.account_id === tx.to_account_id) {
       throw bad('Счета перевода должны различаться', 'INVALID_SOURCE');
     }
-    if (!hasAccount(tx.account_id)) throw bad('Счёт списания не найден', 'ACCOUNT_NOT_FOUND');
-    if (!hasAccount(tx.to_account_id)) throw bad('Счёт зачисления не найден', 'ACCOUNT_NOT_FOUND');
+    if (!hasAccount(tx.account_id)) {
+      throw bad('Счёт списания не найден', 'ACCOUNT_NOT_FOUND');
+    }
+    if (tx.to_account_id && !hasAccount(tx.to_account_id)) {
+      throw bad('Счёт зачисления не найден', 'ACCOUNT_NOT_FOUND');
+    }
+    if (tx.to_card_id && !hasCard(tx.to_card_id)) {
+      throw bad('Карта получателя не найдена', 'CARD_NOT_FOUND');
+    }
   }
 }
 
@@ -412,11 +440,16 @@ export function normalizeTransactionRecord(raw, index = 0) {
   }
   const tx = normalizeTransactionCore(rec, null);
   if (tx.type === 'transfer') {
-    if (!tx.account_id || !tx.to_account_id || tx.account_id === tx.to_account_id) {
+    if (
+      !tx.account_id ||
+      (tx.to_account_id && tx.to_card_id) ||
+      (!tx.to_account_id && !tx.to_card_id) ||
+      tx.account_id === tx.to_account_id
+    ) {
       throw bad(`transactions[${index}].transfer некорректен`, 'INVALID_BACKUP');
     }
   } else if (tx.type === 'income') {
-    if (!tx.account_id || tx.card_id) {
+    if (Boolean(tx.account_id) === Boolean(tx.card_id)) {
       throw bad(`transactions[${index}].income некорректен`, 'INVALID_BACKUP');
     }
   } else if ((tx.card_id && tx.account_id) || (!tx.card_id && !tx.account_id)) {
