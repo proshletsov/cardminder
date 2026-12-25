@@ -9,11 +9,14 @@ import { addMonthsClamped } from '../webapp/src/constants.js';
 const PASSPHRASE = 'test-passphrase-123';
 const QR_FN = ['92814403', '00012345'].join('');
 const QR_FP = ['9876543', '210'].join('');
-const QR_STR = 't=20261225T2030&s=3450.00&fn=' + QR_FN + '&i=123456&fp=' + QR_FP + '&n=1';
+const QR_STR =
+  't=20261225T2030&s=3450.00&fn=' + QR_FN + '&i=123456&fp=' + QR_FP + '&n=1';
 
 async function openSecondary(page, tab) {
   await page.click('#menu-btn');
-  const item = page.locator('[data-modal-action="open-secondary"][data-tab="' + tab + '"]');
+  const item = page.locator(
+    '[data-modal-action="open-secondary"][data-tab="' + tab + '"]',
+  );
   await expect(item).toBeVisible();
   await item.click();
 }
@@ -144,9 +147,7 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   await expect(page.locator('#card-form')).toBeVisible();
   await expect(page.locator('#card-form input[name="name"]')).toHaveValue('ВТБ');
   await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('50000');
-  await expect(page.locator('#card-form input[name="cash_first_month_limit"]')).toHaveValue(
-    '100000',
-  );
+  await expect(page.locator('#card-form input[name="cash_first_month_limit"]')).toHaveValue('100000');
 
   // Мобильная форма «Новая карта» (ВТБ) не распирает экран по ширине (iOS overflow-x).
   const cardFormOverflow = await page.evaluate(function () {
@@ -180,9 +181,7 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   expect(cardFormOverflow.docScrollWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
   expect(cardFormOverflow.bodyScrollWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
   expect(cardFormOverflow.docClientWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
-  expect(cardFormOverflow.formScrollWidth).toBeLessThanOrEqual(
-    cardFormOverflow.formClientWidth + 1,
-  );
+  expect(cardFormOverflow.formScrollWidth).toBeLessThanOrEqual(cardFormOverflow.formClientWidth + 1);
   expect(cardFormOverflow.modalRight).toBeLessThanOrEqual(cardFormOverflow.innerWidth + 0.5);
   expect(cardFormOverflow.outside).toEqual([]);
 
@@ -374,7 +373,9 @@ test('Google Диск: блок в «Бэкап» и статическая ст
   await expect(page.locator('#result-label')).toContainText('Код авторизации');
 });
 
-test('Подписки: каталог, поиск, триал +1/+3 мес, долгосрочная 2031 и сводка', async ({ page }) => {
+test('Подписки: каталог, поиск, триал +1/+3 мес, долгосрочная 2031 и сводка', async ({
+  page,
+}) => {
   await page.goto('/', { waitUntil: 'load' });
   await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
   await page.fill('#vault-pass', PASSPHRASE);
@@ -398,37 +399,23 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
     return parseFloat(getComputedStyle(el).fontSize);
   });
   expect(searchFontSize).toBeGreaterThanOrEqual(16);
-  await expect(
-    page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' }),
-  ).toBeVisible();
-  await expect(
-    page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' }),
-  ).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' })).toBeVisible();
   await expect(
     page.locator('[data-modal-action="pick-subscription-template"][data-key="custom"]'),
   ).toContainText('Своя подписка');
 
   await search.fill('кино');
   await expect(page.locator('.subscription-template-item', { hasText: 'Кинопоиск' })).toBeVisible();
-  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toHaveCount(
-    0,
-  );
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toHaveCount(0);
   await search.fill('ии');
-  await expect(
-    page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' }),
-  ).toBeVisible();
-  await expect(page.locator('.subscription-template-item', { hasText: 'Кинопоиск' })).toHaveCount(
-    0,
-  );
+  await expect(page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' })).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'Кинопоиск' })).toHaveCount(0);
   await page.fill('#subscription-search', 'несуществующийсервис');
-  await expect(page.locator('.subscription-template-list .template-empty')).toContainText(
-    'Ничего не найдено',
-  );
+  await expect(page.locator('.subscription-template-list .template-empty')).toContainText('Ничего не найдено');
   await page.click('[data-modal-action="reset-subscription-search"]');
   await expect(search).toHaveValue('');
-  await expect(
-    page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' }),
-  ).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toBeVisible();
 
   // Создание из шаблона с триалом +1 мес.
   await search.fill('chatgpt');
@@ -499,7 +486,9 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: $20');
 });
 
-test('Подписки: новые шаблоны и валюты RUB / USD / EUR, сводка по валютам', async ({ page }) => {
+test('Подписки: новые шаблоны и валюты RUB / USD / EUR, сводка по валютам', async ({
+  page,
+}) => {
   await page.goto('/', { waitUntil: 'load' });
   await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
   await page.fill('#vault-pass', PASSPHRASE);
@@ -599,12 +588,12 @@ test('Подписки: новые шаблоны и валюты RUB / USD / EU
 
   // Таймлайн уведомлений показывает валюту события.
   await openSecondary(page, 'timeline');
-  await expect(page.locator('.timeline-item', { hasText: 'OpenCode Go' }).first()).toContainText(
-    '$10',
-  );
-  await expect(page.locator('.timeline-item', { hasText: 'Газпром Бонус' }).first()).toContainText(
-    '399 ₽',
-  );
+  await expect(
+    page.locator('.timeline-item', { hasText: 'OpenCode Go' }).first(),
+  ).toContainText('$10');
+  await expect(
+    page.locator('.timeline-item', { hasText: 'Газпром Бонус' }).first(),
+  ).toContainText('399 ₽');
 
   const overflow = await page.evaluate(function () {
     return document.documentElement.scrollWidth - window.innerWidth;
@@ -679,9 +668,7 @@ test('iPhone 17 (402×874): верхние кнопки добавления и 
   await expect(page.locator('#subscriptions-section')).toBeVisible();
   await expect(page.locator('.payments-view-btn.active')).toHaveText('Все');
   await expect(page.locator('.cards-grid [data-action="add-card"]')).toHaveCount(0);
-  await expect(page.locator('#subscriptions-section [data-action="add-subscription"]')).toHaveCount(
-    0,
-  );
+  await expect(page.locator('#subscriptions-section [data-action="add-subscription"]')).toHaveCount(0);
 
   // Режим «Подписки»: карты и их фильтры скрыты, остаётся только «+ Подписка».
   await page.click('[data-action="set-payments-view"][data-view="subs"]');
@@ -828,7 +815,9 @@ test('Т-Банк лимиты Pro/Premium, продление грейса и �
   await page.click('[data-modal-action="picker-op"][data-op="transfer"]');
   await page.fill('#picker-amount', '80000');
   await expect(page.locator('.picker-card')).toHaveCount(0);
-  await expect(page.locator('.picker-ineligible')).toContainText('Лимит вывода в грейс превышен');
+  await expect(page.locator('.picker-ineligible')).toContainText(
+    'Лимит вывода в грейс превышен',
+  );
   await page.click('.modal-close[data-modal-action="close"]');
 
   // Переключаем на Premium 200 000 → перевод 150 000 проходит.
@@ -977,10 +966,7 @@ test('Модалки поиска: visualViewport offsetTop не сдвигае�
     })
     .toBe('500px');
   await page.waitForTimeout(300);
-  let subs = await page.evaluate(readPickerState, [
-    '#subscription-template-list',
-    '#subscription-search',
-  ]);
+  let subs = await page.evaluate(readPickerState, ['#subscription-template-list', '#subscription-search']);
   expect(subs.vvOffset).toBe('0px');
   expect(subs.vvHeight).toBe('500px');
   expect(subs.appOffset).toBe('0px');
@@ -1174,6 +1160,7 @@ test('Долг/Уведомления/Настройки: статистика �
   expect(settingsOverflow).toBeLessThanOrEqual(1);
 });
 
+
 test('Профит от карусели: плашка в накопительном счёте, частичное покрытие и 375px', async ({
   page,
 }) => {
@@ -1277,6 +1264,7 @@ test('Профит от карусели: плашка в накопительн
   });
   expect(finalOverflow).toBeLessThanOrEqual(1);
 });
+
 
 test('Подписка: выбор карты оплаты в форме и бейдж карты в списке', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1410,9 +1398,9 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   await expect(page.locator('.timeline-item.kind-subscription').first()).toBeVisible();
   await expect(page.locator('.timeline-item.kind-payment')).toHaveCount(0);
   await expect(page.locator('.timeline-summary')).toContainText('подписки:');
-  await expect(page.locator('#ics-export-card [data-scope="subscriptions"]')).toHaveClass(
-    /btn-primary/,
-  );
+  await expect(
+    page.locator('#ics-export-card [data-scope="subscriptions"]'),
+  ).toHaveClass(/btn-primary/);
 
   // «Все» в «Уведомлениях» — оба типа событий.
   await page.click('[data-action="set-payments-view"][data-view="all"]');
@@ -1516,7 +1504,9 @@ test('WB Кэш и Сбер · Фикс: шаблоны, конец месяца
   await expect(oldSberPickerCard).toContainText('Дедлайн: ' + expectedDue);
   await expect(page.locator('.picker-ineligible')).toContainText('Не подходят (1)');
   await expect(page.locator('.picker-ineligible')).toContainText('Сбер Фикс (новый)');
-  await expect(page.locator('.picker-ineligible')).toContainText('Лимит вывода в грейс превышен');
+  await expect(page.locator('.picker-ineligible')).toContainText(
+    'Лимит вывода в грейс превышен',
+  );
   await expect(page.locator('.picker-card', { hasText: 'Сбер Фикс (новый)' })).toHaveCount(0);
 
   const overflow = await page.evaluate(function () {
@@ -1600,6 +1590,7 @@ test('Smart Card Picker: выбор карты, лимит, «Не подход�
   });
   expect(overflowAfter).toBeLessThanOrEqual(1);
 });
+
 
 test('Бэкап: «Сохранить в Файлы / iCloud» — JSON и .enc через navigator.share', async ({
   page,
@@ -1904,9 +1895,9 @@ test('Финансовый трекер: 4 вкладки, счета, опер�
 
   // Старые разделы доступны из меню в шапке.
   await page.click('#menu-btn');
-  await expect(
-    page.locator('[data-modal-action="open-secondary"][data-tab="backup"]'),
-  ).toContainText('Настройки');
+  await expect(page.locator('[data-modal-action="open-secondary"][data-tab="backup"]')).toContainText(
+    'Настройки',
+  );
   await page.click('[data-modal-action="open-secondary"][data-tab="debt"]');
   await expect(page.locator('#carousel-profit-card')).toBeAttached();
 
@@ -2031,7 +2022,9 @@ test('Чек: вставка QR в + Операция, проверка това
     return window.CardMinderBackend.invoke('getState', {});
   });
   expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(6550);
-  expect(state.transactions.find((t) => t.merchant === 'ООО Ромашка').receipt_json.fn).toBe(QR_FN);
+  expect(state.transactions.find((t) => t.merchant === 'ООО Ромашка').receipt_json.fn).toBe(
+    QR_FN,
+  );
 });
 
 test('Telegram Mini App: валидный initData → облачный режим без локального сейфа', async ({

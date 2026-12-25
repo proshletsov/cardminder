@@ -21,11 +21,7 @@ function ok(cond, message) {
   checks++;
 }
 function eq(actual, expected, message) {
-  assert.equal(
-    actual,
-    expected,
-    `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
-  );
+  assert.equal(actual, expected, `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   checks++;
 }
 function runBuild(outDir, version) {
@@ -70,11 +66,7 @@ try {
   const styleFile = findAsset(outA, /^style\.[0-9a-f]{10}\.css$/, 'style.<hash>.css');
   const appFile = findAsset(outA, /^app\.[0-9a-f]{10}\.js$/, 'app.<hash>.js');
   const backendFile = findAsset(outA, /^backend\.[0-9a-f]{10}\.js$/, 'backend.<hash>.js');
-  const pwaRegisterFile = findAsset(
-    outA,
-    /^pwa-register\.[0-9a-f]{10}\.js$/,
-    'pwa-register.<hash>.js',
-  );
+  const pwaRegisterFile = findAsset(outA, /^pwa-register\.[0-9a-f]{10}\.js$/, 'pwa-register.<hash>.js');
 
   /* 1. Обязательные файлы и иконки */
   for (const rel of [
@@ -107,23 +99,11 @@ try {
   ok(html.includes('href="./icons/apple-touch-icon.png"'), 'нет apple-touch-icon');
   ok(html.includes('href="./icons/icon-192.png"'), 'нет favicon 192');
   ok(html.includes('name="apple-mobile-web-app-capable"'), 'нет apple-mobile-web-app-capable');
-  ok(
-    html.includes('name="apple-mobile-web-app-status-bar-style" content="black"'),
-    'iOS status bar style должен быть black (не black-translucent)',
-  );
-  ok(
-    html.includes(`window.CARDMINDER_BACKEND_URL = "./${backendFile}"`),
-    'не передан URL offline-бэкенда (lazy-загрузка)',
-  );
+  ok(html.includes('name="apple-mobile-web-app-status-bar-style" content="black"'), 'iOS status bar style должен быть black (не black-translucent)');
+  ok(html.includes(`window.CARDMINDER_BACKEND_URL = "./${backendFile}"`), 'не передан URL offline-бэкенда (lazy-загрузка)');
   ok(html.includes(`src="./${pwaRegisterFile}"`), 'не подключена регистрация SW');
-  ok(
-    html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`),
-    'скрипт/стиль не подключены с хешем',
-  );
-  ok(
-    !html.includes('standalone-config') && !html.includes('CARDMINDER_STANDALONE'),
-    'в index.html остался standalone-config/сервер',
-  );
+  ok(html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`), 'скрипт/стиль не подключены с хешем');
+  ok(!html.includes('standalone-config') && !html.includes('CARDMINDER_STANDALONE'), 'в index.html остался standalone-config/сервер');
   ok(fs.existsSync(path.join(outA, 'oauth-google.html')), 'нет oauth-google.html в dist-pwa');
   const oauthHtml = read(outA, 'oauth-google.html');
   ok(
@@ -135,20 +115,11 @@ try {
   );
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
-  ok(
-    html.includes('<script>window.CARDMINDER_PWA = true;</script>'),
-    'нет маркера PWA в index.html',
-  );
-  ok(
-    html.includes('window.CARDMINDER_REMINDER_URL = ""'),
-    'не передана переменная URL уведомлений',
-  );
+  ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
+  ok(html.includes('window.CARDMINDER_REMINDER_URL = ""'), 'не передана переменная URL уведомлений');
   const markerPos = html.indexOf('window.CARDMINDER_PWA = true');
   const telegramPos = html.indexOf('https://telegram.org/js/telegram-web-app.js');
-  ok(
-    markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos),
-    'маркер PWA должен идти до загрузчика Telegram',
-  );
+  ok(markerPos > 0 && (telegramPos < 0 || markerPos < telegramPos), 'маркер PWA должен идти до загрузчика Telegram');
   ok(
     html.includes('hasLaunchData') &&
       html.includes('s.async = true') &&
@@ -157,36 +128,15 @@ try {
     'Telegram-скрипт должен грузиться асинхронно и только при Telegram-контексте',
   );
   const appJs = readAppSrc();
-  ok(
-    appJs.includes("APP_MODE = 'local'") && appJs.includes('ensureLocalBackend'),
-    'app.js не умеет включать локальный режим PWA (lazy backend)',
-  );
-  ok(
-    appJs.includes('CARDMINDER_PWA') && appJs.includes('CARDMINDER_BACKEND_URL'),
-    'app.js не определяет PWA-режим/URL backend',
-  );
-  ok(
-    appJs.includes('is-tg-miniapp') &&
-      appJs.includes('applyTelegramMiniAppUi') &&
-      appJs.includes('BackButton'),
-    'app.js: нет Telegram Mini App окружения',
-  );
-  ok(
-    appJs.includes('text/plain') &&
-      appJs.includes('CardMinder: приближается плановая дата платежа'),
-    'app.js: нет обезличенной отправки уведомлений',
-  );
-  ok(
-    appJs.includes('navigator.share') && appJs.includes('navigator.canShare'),
-    'app.js не использует Web Share API',
-  );
-  ok(
-    appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'),
-    'app.js не имеет fallback-доставки файлов',
-  );
+  ok(appJs.includes("APP_MODE = 'local'") && appJs.includes('ensureLocalBackend'), 'app.js не умеет включать локальный режим PWA (lazy backend)');
+  ok(appJs.includes('CARDMINDER_PWA') && appJs.includes('CARDMINDER_BACKEND_URL'), 'app.js не определяет PWA-режим/URL backend');
+  ok(appJs.includes('is-tg-miniapp') && appJs.includes('applyTelegramMiniAppUi') && appJs.includes('BackButton'), 'app.js: нет Telegram Mini App окружения');
+  ok(appJs.includes('text/plain') && appJs.includes('CardMinder: приближается плановая дата платежа'), 'app.js: нет обезличенной отправки уведомлений');
+  ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
+  ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
   ok(
     appJs.includes('shareBackupFile') &&
-      appJs.includes("new File([jsonString], filename, { type: 'application/json' })") &&
+      appJs.includes('new File([jsonString], filename, { type: \'application/json\' })') &&
       appJs.includes("title: 'CardMinder Backup'"),
     'app.js: нет shareBackupFile для Файлы / iCloud',
   );
@@ -237,24 +187,10 @@ try {
       fs.existsSync(path.join(outA, (html.match(/qr-decoder\.[0-9a-f]+\.js/) || [''])[0])),
     'PWA: ленивый jsQR-ассет не подключён/не скопирован',
   );
-  ok(
-    appJs.includes('data:text/calendar;charset=utf-8,') &&
-      appJs.includes('window.location.href = dataUrl'),
-    'app.js: iOS .ics не открывается прямым data:text/calendar',
-  );
-  ok(
-    appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'),
-    'app.js: .ics не отключён от navigator.share',
-  );
-  ok(
-    appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'),
-    'app.js: нет кнопок сохранения .ics по областям',
-  );
-  ok(
-    appJs.includes('Восстановить забытую парольную фразу невозможно') &&
-      appJs.includes('Пароли iCloud'),
-    'app.js: нет предупреждения о мастер-фразе',
-  );
+  ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
+  ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
+  ok(appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'), 'app.js: нет кнопок сохранения .ics по областям');
+  ok(appJs.includes('Восстановить забытую парольную фразу невозможно') && appJs.includes('Пароли iCloud'), 'app.js: нет предупреждения о мастер-фразе');
 
   /* 3. manifest: относительные пути под /<repo>/ */
   const manifest = JSON.parse(read(outA, 'manifest.webmanifest'));
@@ -273,17 +209,11 @@ try {
   ok(swB.includes("const CACHE_VERSION = 'test-build-b'"), 'SW B без версии');
   ok(swA !== swB, 'SW одинаков для разных версий сборки');
   ok(/qr-decoder\.[0-9a-f]+\.js/.test(swA), 'SW precache: нет ленивого jsQR-ассета');
-  ok(
-    !swA.includes('__CACHE_VERSION__') && !swA.includes('__PRECACHE__'),
-    'в sw.js остались плейсхолдеры',
-  );
+  ok(!swA.includes('__CACHE_VERSION__') && !swA.includes('__PRECACHE__'), 'в sw.js остались плейсхолдеры');
   const m = /const PRECACHE_URLS = (\[[\s\S]*?\]);/.exec(swA);
   ok(Boolean(m), 'в sw.js не найден PRECACHE_URLS');
   const precache = JSON.parse(m[1]);
-  ok(
-    precache.every((u) => u.startsWith('./')),
-    'в precache есть не относительный URL',
-  );
+  ok(precache.every((u) => u.startsWith('./')), 'в precache есть не относительный URL');
   for (const url of precache) {
     if (url === './') continue;
     ok(fs.existsSync(path.join(outA, url.slice(2))), `precache ссылается на отсутствующий ${url}`);
@@ -295,9 +225,7 @@ try {
       precache.includes(`./${styleFile}`),
     'неполный precache',
   );
-  const swCheck = spawnSync(process.execPath, ['--check', path.join(outA, 'sw.js')], {
-    encoding: 'utf8',
-  });
+  const swCheck = spawnSync(process.execPath, ['--check', path.join(outA, 'sw.js')], { encoding: 'utf8' });
   eq(swCheck.status, 0, 'sw.js синтаксическая ошибка');
   ok(
     !swA.includes('cache.addAll(') &&
@@ -315,12 +243,8 @@ try {
   );
   const navBlockStart = swA.indexOf('async function handleNavigate');
   const navBlockEnd = swA.indexOf('async function handleAsset');
-  const navBlock =
-    navBlockStart >= 0 && navBlockEnd > navBlockStart ? swA.slice(navBlockStart, navBlockEnd) : '';
-  ok(
-    navBlock && !navBlock.includes('return Response.error'),
-    'sw.js: handleNavigate не должен возвращать Response.error()',
-  );
+  const navBlock = navBlockStart >= 0 && navBlockEnd > navBlockStart ? swA.slice(navBlockStart, navBlockEnd) : '';
+  ok(navBlock && !navBlock.includes('return Response.error'), 'sw.js: handleNavigate не должен возвращать Response.error()');
 
   /* 4b. Симуляция Service Worker: install → activate → офлайн-запуск */
   const SW_URL = 'https://proshletsov.github.io/cardminder/sw.js';
@@ -428,8 +352,7 @@ try {
       const u = new URL(req.url);
       if (u.origin !== 'https://proshletsov.github.io') throw new TypeError('Failed to fetch');
       let pathname = u.pathname;
-      if (pathname === '/cardminder/' || pathname === '/cardminder')
-        pathname = '/cardminder/index.html';
+      if (pathname === '/cardminder/' || pathname === '/cardminder') pathname = '/cardminder/index.html';
       const rel = pathname.startsWith('/cardminder/') ? pathname.slice('/cardminder/'.length) : '';
       if (missing.includes(rel)) return new FakeResponse('not found', { status: 404 });
       const full = path.join(outA, rel);
@@ -538,44 +461,20 @@ try {
   // Офлайн: cold-launch с экрана «Домой» и все ассеты из кэша.
   env.setOnline(false);
   const navRoot = await env.fetch(SCOPE, { mode: 'navigate', destination: 'document' });
-  ok(
-    navRoot && navRoot.status === 200 && navRoot.body.includes('CARDMINDER_PWA'),
-    'SW офлайн: /cardminder/ не открывается из кэша',
-  );
-  const navIndex = await env.fetch(SCOPE + 'index.html', {
-    mode: 'navigate',
-    destination: 'document',
-  });
-  ok(
-    navIndex && navIndex.status === 200 && navIndex.body.includes('CARDMINDER_PWA'),
-    'SW офлайн: /index.html не открывается из кэша',
-  );
-  const navQuery = await env.fetch(SCOPE + '?source=pwa', {
-    mode: 'navigate',
-    destination: 'document',
-  });
-  ok(
-    navQuery && navQuery.status === 200 && navQuery.body.includes('CARDMINDER_PWA'),
-    'SW офлайн: /?source=pwa не открывается из кэша',
-  );
-  ok(
-    env.fetchCalls.length >= 3,
-    'SW: навигация должна пытаться сходить в сеть перед fallback-кэшем',
-  );
+  ok(navRoot && navRoot.status === 200 && navRoot.body.includes('CARDMINDER_PWA'), 'SW офлайн: /cardminder/ не открывается из кэша');
+  const navIndex = await env.fetch(SCOPE + 'index.html', { mode: 'navigate', destination: 'document' });
+  ok(navIndex && navIndex.status === 200 && navIndex.body.includes('CARDMINDER_PWA'), 'SW офлайн: /index.html не открывается из кэша');
+  const navQuery = await env.fetch(SCOPE + '?source=pwa', { mode: 'navigate', destination: 'document' });
+  ok(navQuery && navQuery.status === 200 && navQuery.body.includes('CARDMINDER_PWA'), 'SW офлайн: /?source=pwa не открывается из кэша');
+  ok(env.fetchCalls.length >= 3, 'SW: навигация должна пытаться сходить в сеть перед fallback-кэшем');
   const callsAfterNav = env.fetchCalls.length;
   const cssOffline = await env.fetch(SCOPE + styleFile);
   eq(cssOffline.status, 200, 'SW офлайн: CSS не отдан');
   ok(cssOffline.body.includes('--toast-text'), 'SW офлайн: CSS из кэша неверный');
   const appOffline = await env.fetch(SCOPE + appFile);
-  ok(
-    appOffline.status === 200 && appOffline.body.includes('CARDMINDER_PWA'),
-    'SW офлайн: app.js не отдан',
-  );
+  ok(appOffline.status === 200 && appOffline.body.includes('CARDMINDER_PWA'), 'SW офлайн: app.js не отдан');
   const backendOffline = await env.fetch(SCOPE + backendFile);
-  ok(
-    backendOffline.status === 200 && backendOffline.body.includes('CardMinderBackend'),
-    'SW офлайн: backend.js не отдан',
-  );
+  ok(backendOffline.status === 200 && backendOffline.body.includes('CardMinderBackend'), 'SW офлайн: backend.js не отдан');
   const iconOffline = await env.fetch(SCOPE + 'icons/icon-192.png');
   eq(iconOffline.status, 200, 'SW офлайн: иконка не отдана');
   eq(env.fetchCalls.length, callsAfterNav, 'SW офлайн: ассеты должны браться из кэша без сети');
@@ -640,14 +539,8 @@ try {
   } catch (err) {
     coreInstallErr = err;
   }
-  ok(
-    coreInstallErr && /обязательные файлы/.test(coreInstallErr.message),
-    'SW: отсутствие core-ассета должно отклонять install',
-  );
-  ok(
-    coreEnv.cacheStores.has('cardminder-old-version'),
-    'SW: старый кэш должен сохраняться при неудачном install',
-  );
+  ok(coreInstallErr && /обязательные файлы/.test(coreInstallErr.message), 'SW: отсутствие core-ассета должно отклонять install');
+  ok(coreEnv.cacheStores.has('cardminder-old-version'), 'SW: старый кэш должен сохраняться при неудачном install');
 
   /* 5. version.json и .nojekyll */
   const verA = JSON.parse(read(outA, 'version.json'));
@@ -661,24 +554,10 @@ try {
   const bundle = read(outA, backendFile);
   ok(bundle.includes('CardMinderBackend'), 'backend-бандл не регистрирует CardMinderBackend');
   ok(bundle.includes('buildNotificationSchedule'), 'в бандле нет buildNotificationSchedule');
-  ok(
-    bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'),
-    'в бандле нет браузерного IndexedDB-хранилища',
-  );
-  ok(
-    bundle.includes('cardminder-vault-v1') && bundle.includes('vault'),
-    'в бандле нет шифрования сейфа',
-  );
-  ok(
-    bundle.includes('webauthn-prf') &&
-      bundle.includes('indexeddb-key') &&
-      bundle.includes('android-keystore'),
-    'в бандле нет быстрой разблокировки',
-  );
-  ok(
-    bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'),
-    'в бандле нет sync/owners',
-  );
+  ok(bundle.includes('cardminder-pwa') && bundle.includes('indexedDB'), 'в бандле нет браузерного IndexedDB-хранилища');
+  ok(bundle.includes('cardminder-vault-v1') && bundle.includes('vault'), 'в бандле нет шифрования сейфа');
+  ok(bundle.includes('webauthn-prf') && bundle.includes('indexeddb-key') && bundle.includes('android-keystore'), 'в бандле нет быстрой разблокировки');
+  ok(bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'), 'в бандле нет sync/owners');
   ok(
     bundle.includes('cardminder:accounts') &&
       bundle.includes('cardminder:tx_months') &&
@@ -694,94 +573,24 @@ try {
       bundle.includes('proverkacheka.com'),
     'в бандле нет проверки чеков/фото на Яндекс Диск',
   );
-  ok(
-    appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'),
-    'app.js не умеет редактировать владельцев',
-  );
-  ok(
-    appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'),
-    'app.js не умеет синхронизацию Яндекс Диска',
-  );
-  ok(
-    appJs.includes('yandex-backups') &&
-      appJs.includes('openYandexBackupsModal') &&
-      appJs.includes('sync-restore-backup'),
-    'app.js: нет восстановления из бэкапов Яндекса',
-  );
-  ok(
-    appJs.includes('openBackupExportModal') &&
-      appJs.includes('export-backup-encrypted') &&
-      appJs.includes('downloadEncryptedBackup'),
-    'app.js: нет зашифрованного экспорта/предупреждения JSON',
-  );
-  ok(
-    appJs.includes('handleEncryptedImport') && appJs.includes('vault.importEncrypted'),
-    'app.js: нет импорта .enc',
-  );
-  ok(
-    appJs.includes('passphraseStrength') && appJs.includes('vault-strength'),
-    'app.js: нет индикатора надёжности фразы',
-  );
-  ok(
-    appJs.includes('AUTO_LOCK_BG_MS') &&
-      appJs.includes('setupAutoLock') &&
-      appJs.includes('maybeAutoSync'),
-    'app.js: нет авто-блокировки/автосинхронизации',
-  );
-  ok(
-    appJs.includes('YANDEX_OAUTH_STATE_KEY') &&
-      appJs.includes('randomOAuthState') &&
-      appJs.includes('android-biometric'),
-    'app.js: нет OAuth state/Android biometric',
-  );
-  ok(
-    appJs.includes('syncBadgeInfo') && appJs.includes('sync-status'),
-    'app.js: нет индикатора синхронизации',
-  );
-  ok(
-    appJs.includes('openNewDeviceRestoreModal') &&
-      appJs.includes('prepareNewDevice') &&
-      appJs.includes('restoreNewDevice') &&
-      appJs.includes('maybeResumeNewDeviceRestore'),
-    'app.js: нет восстановления на новом устройстве',
-  );
-  ok(
-    appJs.includes('NEW_DEVICE_OAUTH_FLAG') &&
-      appJs.includes('--app-offset-top') &&
-      appJs.includes('--vv-height'),
-    'app.js: нет safe-area/учёта клавиатуры',
-  );
-  ok(
-    appJs.includes('role="dialog"') && appJs.includes('aria-modal="true"'),
-    'app.js: нет aria-атрибутов модалок',
-  );
+  ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
+  ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
+  ok(appJs.includes('yandex-backups') && appJs.includes('openYandexBackupsModal') && appJs.includes('sync-restore-backup'), 'app.js: нет восстановления из бэкапов Яндекса');
+  ok(appJs.includes('openBackupExportModal') && appJs.includes('export-backup-encrypted') && appJs.includes('downloadEncryptedBackup'), 'app.js: нет зашифрованного экспорта/предупреждения JSON');
+  ok(appJs.includes('handleEncryptedImport') && appJs.includes('vault.importEncrypted'), 'app.js: нет импорта .enc');
+  ok(appJs.includes('passphraseStrength') && appJs.includes('vault-strength'), 'app.js: нет индикатора надёжности фразы');
+  ok(appJs.includes('AUTO_LOCK_BG_MS') && appJs.includes('setupAutoLock') && appJs.includes('maybeAutoSync'), 'app.js: нет авто-блокировки/автосинхронизации');
+  ok(appJs.includes('YANDEX_OAUTH_STATE_KEY') && appJs.includes('randomOAuthState') && appJs.includes('android-biometric'), 'app.js: нет OAuth state/Android biometric');
+  ok(appJs.includes('syncBadgeInfo') && appJs.includes('sync-status'), 'app.js: нет индикатора синхронизации');
+  ok(appJs.includes('openNewDeviceRestoreModal') && appJs.includes('prepareNewDevice') && appJs.includes('restoreNewDevice') && appJs.includes('maybeResumeNewDeviceRestore'), 'app.js: нет восстановления на новом устройстве');
+  ok(appJs.includes('NEW_DEVICE_OAUTH_FLAG') && appJs.includes('--app-offset-top') && appJs.includes('--vv-height'), 'app.js: нет safe-area/учёта клавиатуры');
+  ok(appJs.includes('role="dialog"') && appJs.includes('aria-modal="true"'), 'app.js: нет aria-атрибутов модалок');
   ok(html.includes('accept=".json,.enc'), 'index.html: импорт не принимает .enc');
-  ok(
-    appJs.includes('yandex-logout') &&
-      appJs.includes('logoutYandexFromUi') &&
-      appJs.includes('Выйти из аккаунта Яндекса'),
-    'app.js: нет кнопки выхода из аккаунта Яндекса',
-  );
-  ok(
-    appJs.includes('await syncLocalNotifications();'),
-    'app.js не пересчитывает уведомления после синхронизации',
-  );
-  ok(
-    appJs.includes('vault-forgot') &&
-      appJs.includes('showVaultRecoveryScreen') &&
-      appJs.includes('vault-reset-do'),
-    'app.js: нет сброса сейфа с экрана блокировки',
-  );
-  ok(
-    appJs.includes('logout-cardminder') &&
-      appJs.includes('openLogoutCardMinderModal') &&
-      appJs.includes('performLogoutCardMinder'),
-    'app.js: нет выхода из CardMinder для смены пользователя',
-  );
-  ok(
-    appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'),
-    'app.js: нет смены фразы без старой',
-  );
+  ok(appJs.includes('yandex-logout') && appJs.includes('logoutYandexFromUi') && appJs.includes('Выйти из аккаунта Яндекса'), 'app.js: нет кнопки выхода из аккаунта Яндекса');
+  ok(appJs.includes('await syncLocalNotifications();'), 'app.js не пересчитывает уведомления после синхронизации');
+  ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');
+  ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
+  ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
   ok(
     appJs.includes('renderPaymentsViewSwitch') &&
       appJs.includes('debt-subscriptions-stats') &&
@@ -828,10 +637,7 @@ try {
       !appJs.includes('Диагностика экрана'),
     'app.js: диагностика экрана должна быть удалена',
   );
-  ok(
-    appJs.includes('applyStandaloneViewportHeight') && !appJs.includes('target * (iw / sw)'),
-    'app.js: масштабирование высоты не убрано',
-  );
+  ok(appJs.includes('applyStandaloneViewportHeight') && !appJs.includes('target * (iw / sw)'), 'app.js: масштабирование высоты не убрано');
   const css = read(ROOT, 'webapp/style.css');
   ok(
     css.includes('safe-area-inset-top') &&
@@ -841,9 +647,7 @@ try {
     'style.css: не все safe-area inset',
   );
   ok(
-    css.includes('(display-mode: standalone)') &&
-      css.includes('--app-height') &&
-      !css.includes('height: 100lvh'),
+    css.includes('(display-mode: standalone)') && css.includes('--app-height') && !css.includes('height: 100lvh'),
     'style.css: нет standalone --app-height',
   );
   ok(
@@ -862,23 +666,13 @@ try {
       css.includes('font-size: 16px'),
     'style.css: нет focus-visible/ландшафта/клавиатуры/16px полей',
   );
-  ok(
-    appJs.includes('applyStandaloneViewportHeight') && appJs.includes('--app-height'),
-    'app.js: нет JS-высоты standalone',
-  );
+  ok(appJs.includes('applyStandaloneViewportHeight') && appJs.includes('--app-height'), 'app.js: нет JS-высоты standalone');
   ok(html.includes('name="cardminder-version"'), 'index.html: нет meta версии');
   const icsBundlePart = bundle;
-  ok(
-    icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'),
-    'в бандле нет VALARM для .ics',
-  );
+  ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
-  ok(
-    /https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com|proverkacheka\.com)/.test(bundle) ===
-      false,
-    'в бандле есть посторонние внешние URL',
-  );
+  ok(/https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com|proverkacheka\.com)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundle), 'в бандле есть токен');
 
   console.log(`ALL PWA BUILD TESTS PASSED (${checks} assertions)`);
