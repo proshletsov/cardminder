@@ -995,3 +995,79 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   });
   expect(overflow).toBeLessThanOrEqual(1);
 });
+
+test('Smart Card Picker: выбор карты, лимит, «Не подходят» и префилл траты (375×812)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  await expect(page.locator('.payments-topbar')).toBeVisible({ timeout: 15000 });
+  const pickerBtn = page.locator('.payments-picker-btn');
+  await expect(pickerBtn).toBeVisible();
+  await expect(pickerBtn).toContainText('Какой картой платить');
+  const overflowBefore = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflowBefore).toBeLessThanOrEqual(1);
+
+  // Карта с длинным грейсом и выводом в грейс 50 000 ₽.
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="alfa100"]');
+  await page.fill('#card-form input[name="name"]', 'Альфа 100 дней');
+  await page.fill('#card-form input[name="debt"]', '0');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  // Карта с маленьким лимитом — попадёт в «Не подходят».
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Ограниченная');
+  await page.fill('#card-form input[name="credit_limit"]', '3000');
+  await page.fill('#card-form input[name="debt"]', '0');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  // Открываем пикер.
+  await page.click('.payments-picker-btn');
+  await expect(page.locator('#picker-amount')).toBeVisible();
+  await expect(page.locator('.picker-segmented')).toBeVisible();
+
+  // Пустая сумма — рейтинг по остатку беспроцентного периода (обе карты).
+  await expect(page.locator('.picker-card')).toHaveCount(2);
+
+  // Сумма 5000: «Ограниченная» уходит в «Не подходят (1)».
+  await page.fill('#picker-amount', '5000');
+  await expect(page.locator('.picker-card')).toHaveCount(1);
+  await expect(page.locator('.picker-card').first()).toContainText('Альфа 100 дней');
+  await expect(page.locator('.picker-card-badge')).toContainText('Топ-1');
+  await expect(page.locator('.picker-ineligible')).toContainText('Не подходят (1)');
+  await expect(page.locator('.picker-ineligible')).toContainText('Ограниченная');
+  await expect(page.locator('.picker-ineligible')).toContainText('лимита');
+
+  // Чип +5 000 добавляет к сумме.
+  await page.click('[data-modal-action="picker-chip"][data-amount="5000"]');
+  await expect(page.locator('#picker-amount')).toHaveValue('10000');
+
+  // «Наличные»: у Альфы вывод 50 000 ₽, 10 000 ₽ проходят.
+  await page.click('[data-modal-action="picker-op"][data-op="atm"]');
+  await expect(page.locator('.picker-card').first()).toContainText('Альфа 100 дней');
+
+  // Выбираем карту → форма траты с префиллом суммы и типа операции.
+  await page.click('[data-modal-action="select-picker-card"]');
+  await expect(page.locator('#spend-form')).toBeVisible();
+  await expect(page.locator('#spend-form input[name="amount"]')).toHaveValue('10000');
+  await expect(page.locator('#spend-form select[name="operation_type"]')).toHaveValue('atm');
+
+  const overflowAfter = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflowAfter).toBeLessThanOrEqual(1);
+});

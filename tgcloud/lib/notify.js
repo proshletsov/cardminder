@@ -143,6 +143,15 @@ export function buildPaymentReminderText(card) {
   } else {
     lines.push(`До дедлайна: ${card.days_left} дн.`);
   }
+  if (
+    Number(card.grace_penalty) > 0 &&
+    Number(card.debt) > 0 &&
+    card.days_left !== null &&
+    card.days_left >= 0 &&
+    card.days_left <= 3
+  ) {
+    lines.push(`Цена пропуска грейса: ~${formatMoney(Number(card.grace_penalty))}`);
+  }
   if (card.type === 'kubyshka' && card.note) {
     lines.push(escapeHtml(card.note));
   }

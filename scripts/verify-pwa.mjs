@@ -85,6 +85,7 @@ const PUBLIC_FILES = [
   'scripts/test-reminders.mjs',
   'scripts/test-templates.mjs',
   'scripts/test-subscriptions.mjs',
+  'scripts/test-picker.mjs',
   'scripts/mock-loader.mjs',
   'scripts/mock-sdk.mjs',
   'scripts/mock-config.mjs',
@@ -118,6 +119,7 @@ const PUBLIC_FILES = [
   'tgcloud/lib/initdata.js',
   'tgcloud/lib/notify.js',
   'tgcloud/lib/owners.js',
+  'tgcloud/lib/picker.js',
   'tgcloud/lib/reminders-store.js',
   'tgcloud/lib/store.js',
   'tgcloud/endpoints/addSpending.js',
@@ -652,6 +654,77 @@ check('Подписки и регулярные платежи: каталог, 
     assert(css.includes(marker), `style.css: нет стилей подписок ${marker}`);
   }
   return 'каталог/поиск, модель и endpoints подписок, UI, .ics и стили на месте';
+});
+
+check('Smart Card Picker и цена пропуска грейса', () => {
+  const picker = read('tgcloud/lib/picker.js');
+  for (const marker of [
+    'normalizeInterestRate',
+    'normalizeGraceType',
+    'normalizeFrozen',
+    'calculateMissedGracePenalty',
+    'rankCardsForPayment',
+    'DEFAULT_INTEREST_RATE',
+    'risk_gap',
+    'profit',
+  ]) {
+    assert(picker.includes(marker), `picker.js: нет ${marker}`);
+  }
+  const cards = read('tgcloud/lib/cards.js');
+  for (const marker of [
+    'computeSpendTodayPick',
+    'pick_due_date',
+    'pick_free_days',
+    'grace_penalty',
+    'interest_rate_purchase',
+    'grace_type',
+    'is_frozen',
+    "from './picker.js'",
+  ]) {
+    assert(cards.includes(marker), `cards.js: нет ${marker}`);
+  }
+  const notify = read('tgcloud/lib/notify.js');
+  assert(
+    notify.includes('Цена пропуска грейса') && notify.includes('card.grace_penalty'),
+    'notify.js: нет строки «Цена пропуска грейса»',
+  );
+  const main = readAppSrc();
+  for (const marker of [
+    'openPaymentPickerModal',
+    'renderPaymentPickerResults',
+    'rankCardsForPayment',
+    'open-payment-picker',
+    'picker-amount',
+    'picker-chip',
+    'picker-op',
+    'select-picker-card',
+    'Какой картой платить сегодня?',
+    'Не подходят (',
+    'Записать трату этой картой',
+    'Профит на НС',
+    'grace-penalty-note',
+    'Цена пропуска грейса: ~',
+    'renderGracePenaltyFields',
+    'interest_rate_purchase',
+    'grace_type',
+    'is_frozen',
+  ]) {
+    assert(main.includes(marker), `main.js: нет UI пикера/грейса ${marker}`);
+  }
+  const css = read('webapp/style.css');
+  for (const marker of [
+    '.payments-picker-btn',
+    '.picker-chip',
+    '.picker-segmented',
+    '.picker-seg-btn',
+    '.picker-card.top',
+    '.picker-card-badge',
+    '.picker-ineligible',
+    '.grace-penalty-note',
+  ]) {
+    assert(css.includes(marker), `style.css: нет стиля пикера/грейса ${marker}`);
+  }
+  return 'picker.js, cards.js, notify.js, main.js и style.css — пикер и цена пропуска грейса на месте';
 });
 
 check('Модульность UI и дедупликация хелперов', () => {

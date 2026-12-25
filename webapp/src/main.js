@@ -37,6 +37,11 @@ import {
 } from '../../tgcloud/lib/ics.js';
 
 import {
+  rankCardsForPayment,
+  DEFAULT_INTEREST_RATE,
+} from '../../tgcloud/lib/picker.js';
+
+import {
   esc,
   round2,
   fmtMoney,
@@ -275,6 +280,8 @@ import {
     templateGroup: 'all',
     subscriptionQuery: '',
     urgentOnly: false,
+    pickerAmount: '',
+    pickerOpType: 'purchase',
     offline: false,
     cachedAt: null,
     onboardingChecked: false,
@@ -3925,6 +3932,7 @@ import {
         ? '<button type="button" class="payments-quick-btn" data-action="add-subscription" aria-label="Добавить подписку">+ Подписка</button>'
         : '') +
       '</div>' +
+      '<button type="button" class="payments-picker-btn" data-action="open-payment-picker">💳 Какой картой платить сегодня?</button>' +
       '</div>'
     );
   }
@@ -4080,6 +4088,12 @@ import {
         esc(c.actual_due_date_label || formatDateRu(c.actual_due_date)) +
         '</div>'
       : '';
+    const gracePenaltyLine =
+      c.active && Number(c.grace_penalty) > 0
+        ? '<div class="card-note grace-penalty-note">💸 Цена пропуска грейса: ~' +
+          fmtMoney(c.grace_penalty) +
+          '</div>'
+        : '';
     const debtSub =
       c.amount_due !== c.debt
         ? '<small>остаток ' + fmtMoney(c.debt) + '</small>'
@@ -4249,6 +4263,7 @@ import {
       esc(c.status_text) +
       '</span></div>' +
       actualLine +
+      gracePenaltyLine +
       '</div>' +
       noteLine +
       limitLine +
@@ -5288,9 +5303,11 @@ import {
     openModal(html);
   }
 
-  function openSpendModal(id) {
+  function openSpendModal(id, opts) {
     const card = getCard(id);
     if (!card || !state.data) return;
+    const prefillAmount = opts && opts.amount != null ? opts.amount : '';
+    const prefillOp = opts && opts.operationType ? opts.operationType : 'purchase';
     let extra = '';
     if (card.type === 'floating_grace') {
       extra =
@@ -5343,17 +5360,183 @@ import {
       '<form id="spend-form" class="modal-form" data-id="' +
       card.id +
       '">' +
-      '<div class="field"><label>Сумма траты, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" required placeholder="например 5000"></div>' +
+      '<div class="field"><label>Сумма траты, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" required placeholder="например 5000" value="' +
+      esc(prefillAmount) +
+      '"></div>' +
       '<div class="field"><label>Тип операции</label><select name="operation_type">' +
-      '<option value="purchase">Покупка (обычная трата)</option>' +
-      '<option value="atm">Снятие наличных</option>' +
-      '<option value="transfer">Перевод</option>' +
+      '<option value="purchase"' +
+      (prefillOp === 'purchase' ? ' selected' : '') +
+      '>Покупка (обычная трата)</option>' +
+      '<option value="atm"' +
+      (prefillOp === 'atm' ? ' selected' : '') +
+      '>Снятие наличных</option>' +
+      '<option value="transfer"' +
+      (prefillOp === 'transfer' ? ' selected' : '') +
+      '>Перевод</option>' +
       '</select><div class="field-hint">Снятие наличных и переводы могут расходовать бесплатный лимит вывода в грейс.</div></div>' +
       extra +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="submit" class="btn btn-primary">➕ Добавить</button></div>' +
       '</form>';
     openModal(html);
+  }
+
+  function buildPickerCardHtml(entry, top) {
+    const card = entry.card;
+    const meta = [];
+    if (entry.due_date) {
+      meta.push('Дедлайн: ' + formatDateRu(entry.due_date));
+    }
+    if (entry.profit > 0) {
+      meta.push('Профит на НС: +' + fmtMoney(entry.profit));
+    }
+    if (entry.risk_gap && entry.gap_detail) {
+      meta.push('⚠ ' + esc(entry.gap_detail));
+    }
+    return (
+      '<div class="picker-card' +
+      (top ? ' top' : '') +
+      (entry.risk_gap ? ' risk' : '') +
+      '">' +
+      (top ? '<div class="picker-card-badge">⭐ Топ-1</div>' : '') +
+      '<div class="picker-card-top"><div class="picker-card-name">' +
+      esc(card.name) +
+      ' · ' +
+      esc(card.owner_label) +
+      '</div><div class="picker-card-free">' +
+      (entry.free_days != null ? esc(entry.free_days) + ' дн. без %' : '—') +
+      '</div></div>' +
+      (meta.length
+        ? '<div class="picker-card-meta">' + meta.join(' · ') + '</div>'
+        : '') +
+      '<button type="button" class="btn btn-primary picker-card-btn" data-modal-action="select-picker-card" data-id="' +
+      card.id +
+      '">Записать трату этой картой</button>' +
+      '</div>'
+    );
+  }
+
+  function buildPickerIneligibleHtml(entries) {
+    const rows = entries
+      .map(function (entry) {
+        return (
+          '<div class="picker-ineligible-row"><span class="picker-ineligible-name">' +
+          esc(entry.card.name) +
+          ' · ' +
+          esc(entry.card.owner_label) +
+          '</span><span class="picker-ineligible-reason">' +
+          esc(entry.reason) +
+          '</span></div>'
+        );
+      })
+      .join('');
+    return (
+      '<details class="picker-ineligible"><summary>Не подходят (' +
+      entries.length +
+      ')</summary>' +
+      rows +
+      '</details>'
+    );
+  }
+
+  function renderPaymentPickerResults() {
+    const container = modalRoot && modalRoot.querySelector('#picker-results');
+    if (!container) return;
+    const cards = (state.data && state.data.cards) || [];
+    if (!cards.length) {
+      container.innerHTML =
+        '<div class="field-hint">Карт пока нет — добавьте карту через «+ Карта».</div>';
+      return;
+    }
+    const rawAmount = String(state.pickerAmount || '').trim();
+    const parsed = parseDecimal(rawAmount);
+    const amountNum = Number.isFinite(parsed) && parsed > 0 ? round2(parsed) : 0;
+    const savings = (state.data && state.data.savings) || {};
+    const result = rankCardsForPayment(cards, {
+      amount: amountNum,
+      opType: state.pickerOpType,
+      savingsBalance:
+        Number(savings.balance != null ? savings.balance : savings.amount) || 0,
+      savingsRate: Number(savings.rate) || 0,
+      today: todayStr(),
+    });
+    const eligibleHtml = result.eligible.length
+      ? result.eligible
+          .map(function (entry, idx) {
+            return buildPickerCardHtml(entry, idx === 0);
+          })
+          .join('')
+      : '<div class="field-hint">Подходящих карт нет — измените сумму или тип операции.</div>';
+    const ineligibleHtml = result.ineligible.length
+      ? buildPickerIneligibleHtml(result.ineligible)
+      : '';
+    container.innerHTML = eligibleHtml + ineligibleHtml;
+  }
+
+  function updatePickerSegmentedUi() {
+    const buttons = modalRoot.querySelectorAll('.picker-seg-btn');
+    Array.prototype.forEach.call(buttons, function (btn) {
+      const active = btn.dataset.op === state.pickerOpType;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function openPaymentPickerModal() {
+    if (!state.data) return;
+    state.pickerAmount = '';
+    state.pickerOpType = 'purchase';
+    if (tg && typeof tg.expand === 'function') {
+      try {
+        tg.expand();
+      } catch (err) {
+        debugLog('picker expand', err);
+      }
+    }
+    const opButtons = [
+      ['purchase', 'Покупка'],
+      ['transfer', 'Перевод'],
+      ['atm', 'Наличные'],
+    ]
+      .map(function (item) {
+        const active = state.pickerOpType === item[0];
+        return (
+          '<button type="button" class="picker-seg-btn' +
+          (active ? ' active' : '') +
+          '" data-modal-action="picker-op" data-op="' +
+          item[0] +
+          '" aria-pressed="' +
+          (active ? 'true' : 'false') +
+          '">' +
+          item[1] +
+          '</button>'
+        );
+      })
+      .join('');
+    const html =
+      '<div class="modal-header"><div class="modal-title">💳 Какой картой платить?</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field"><label>Сумма, ₽</label>' +
+      '<input id="picker-amount" type="text" inputmode="decimal" autocomplete="off" placeholder="например 5000"></div>' +
+      '<div class="picker-chips">' +
+      '<button type="button" class="picker-chip" data-modal-action="picker-chip" data-amount="1000">+1 000</button>' +
+      '<button type="button" class="picker-chip" data-modal-action="picker-chip" data-amount="5000">+5 000</button>' +
+      '<button type="button" class="picker-chip" data-modal-action="picker-chip" data-amount="10000">+10 000</button>' +
+      '</div>' +
+      '<div class="picker-segmented" role="group" aria-label="Тип операции">' +
+      opButtons +
+      '</div>' +
+      '<div id="picker-results" class="picker-results"></div>';
+    openModal(html, { modalClass: 'payment-picker' });
+    const input = modalRoot.querySelector('#picker-amount');
+    if (input) {
+      try {
+        input.focus();
+      } catch (err) {
+        debugLog('picker focus', err);
+      }
+    }
+    renderPaymentPickerResults();
   }
 
   function openPayModal(id, opts) {
@@ -5706,6 +5889,35 @@ import {
     );
   }
 
+  function renderGracePenaltyFields(card) {
+    const c = card || {};
+    const rateVal =
+      c.interest_rate_purchase != null
+        ? c.interest_rate_purchase
+        : DEFAULT_INTEREST_RATE;
+    const graceType = c.grace_type === 'fair' ? 'fair' : 'unfair';
+    const frozen = c.is_frozen === true;
+    return (
+      '<div class="section-heading">💸 Грейс и просрочка</div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Ставка на покупки, % годовых</label><input name="interest_rate_purchase" type="number" min="0" max="365" step="0.01" inputmode="decimal" placeholder="29.9" value="' +
+      esc(rateVal) +
+      '"></div>' +
+      '<div class="field"><label>Тип грейса</label><select name="grace_type">' +
+      '<option value="unfair"' +
+      (graceType === 'unfair' ? ' selected' : '') +
+      '>Нечестный (с даты покупки)</option>' +
+      '<option value="fair"' +
+      (graceType === 'fair' ? ' selected' : '') +
+      '>Честный (на остаток выписки)</option>' +
+      '</select></div></div>' +
+      '<div class="checkbox-row"><input type="checkbox" name="is_frozen" id="card-is-frozen"' +
+      (frozen ? ' checked' : '') +
+      '><label for="card-is-frozen">Карта на заморозке / погашение грейса (новые траты нежелательны)</label></div>' +
+      '<div class="field-hint">«Цена пропуска грейса» — оценка процентов при непогашении выписки вовремя. Нечестный грейс начисляет проценты с даты покупки, честный — на остаток выписки (30 дней).</div>'
+    );
+  }
+
   function newCardDefaults(owner) {
     const list = ownersList();
     const filterOwner = state.ownerFilter;
@@ -5927,6 +6139,7 @@ import {
       renderTypeFields(card.type, card, state.editOpts) +
       '</div>' +
       renderCashAllowanceFields(card) +
+      renderGracePenaltyFields(card) +
       '<div class="field"><label>Заметка (опционально)</label><input name="note" type="text" maxlength="300" value="' +
       esc(card.note || '') +
       '"></div>' +
@@ -6060,6 +6273,9 @@ import {
       credit_limit: creditLimit,
       reminder_days: String(fd.get('reminder_days') || '').trim(),
       note: String(fd.get('note') || '').trim(),
+      interest_rate_purchase: String(fd.get('interest_rate_purchase') || '').trim(),
+      grace_type: String(fd.get('grace_type') || 'unfair').trim(),
+      is_frozen: fd.has('is_frozen'),
     };
     if (
       rawDebt !== '' ||
@@ -6680,6 +6896,8 @@ import {
       openTemplatePickerModal();
     } else if (action === 'add-subscription') {
       openSubscriptionPickerModal();
+    } else if (action === 'open-payment-picker') {
+      openPaymentPickerModal();
     } else if (action === 'edit-subscription') {
       openSubscriptionEditModal(Number(btn.dataset.id));
     } else if (action === 'advance-subscription') {
@@ -7029,6 +7247,32 @@ import {
           if (err && err.name === 'AbortError') return;
           toast('⚠️ Не удалось открыть «Поделиться»', 'error');
         });
+    } else if (action === 'picker-chip') {
+      const add = parseDecimal(el.dataset.amount || '0');
+      const cur = parseDecimal(String(state.pickerAmount || '').trim());
+      const base = Number.isFinite(cur) && cur > 0 ? cur : 0;
+      state.pickerAmount = String(round2(base + (Number.isFinite(add) ? add : 0)));
+      const input = modalRoot.querySelector('#picker-amount');
+      if (input) input.value = state.pickerAmount;
+      haptic('selection');
+      renderPaymentPickerResults();
+    } else if (action === 'picker-op') {
+      const op = el.dataset.op;
+      if (op === 'purchase' || op === 'transfer' || op === 'atm') {
+        state.pickerOpType = op;
+        updatePickerSegmentedUi();
+        haptic('selection');
+        renderPaymentPickerResults();
+      }
+    } else if (action === 'select-picker-card') {
+      const id = Number(el.dataset.id);
+      const rawAmount = String(state.pickerAmount || '').trim();
+      const parsedAmount = parseDecimal(rawAmount);
+      const amountVal =
+        Number.isFinite(parsedAmount) && parsedAmount > 0 ? round2(parsedAmount) : '';
+      haptic('selection');
+      closeModal();
+      openSpendModal(id, { amount: amountVal, operationType: state.pickerOpType });
     }
   }
 
@@ -7040,6 +7284,9 @@ import {
     } else if (target && target.id === 'subscription-search') {
       state.subscriptionQuery = target.value || '';
       renderSubscriptionTemplateList();
+    } else if (target && target.id === 'picker-amount') {
+      state.pickerAmount = target.value || '';
+      renderPaymentPickerResults();
     }
   }
 

@@ -28,6 +28,12 @@ import {
 } from './dates.js';
 import { round2, escapeHtml, formatMoney, utf8Encode } from './format.js';
 import {
+  calculateMissedGracePenalty,
+  normalizeInterestRate,
+  normalizeGraceType,
+  normalizeFrozen,
+} from './picker.js';
+import {
   ensureSeeded,
   saveCards,
   mutateCards,
@@ -646,6 +652,45 @@ export function paymentReminderOffsets(card) {
   return [3, 2, 1, 0];
 }
 
+/**
+ * Дедлайн и число беспроцентных дней, если совершить трату сегодня.
+ * Использует существующие хелперы расчёта дедлайнов (формулы не меняются).
+ */
+function computeSpendTodayPick(card, today) {
+  let due = null;
+  switch (card.type) {
+    case 'floating_grace':
+      due = floatingGraceDueFrom(today, card);
+      break;
+    case 'tranche_monthly':
+      due = monthlyTrancheDueDate(today, card);
+      break;
+    case 'tranche_grace':
+      due = nextTrancheDefaultDate(today);
+      break;
+    case 'kubyshka':
+      due = addDays(today, Number(card.default_days) || 6);
+      break;
+    case 'installment_schedule': {
+      const list = sortDated(card.schedule).filter((s) => s.date >= today);
+      due = list.length ? list[0].date : null;
+      break;
+    }
+    case 'fixed_cycle':
+    case 'end_of_month':
+    case 'end_of_month_offset':
+    default:
+      due = effectiveDueDate(card, today);
+      break;
+  }
+  if (!due) return { pick_due_date: null, pick_free_days: null };
+  const freeDays = daysBetween(today, due);
+  return {
+    pick_due_date: due,
+    pick_free_days: Number.isFinite(freeDays) && freeDays >= 0 ? freeDays : null,
+  };
+}
+
 export function enrichCard(card, today) {
   const debt = round2(card.debt);
   const due = effectiveDueDate(card, today);
@@ -746,8 +791,20 @@ export function enrichCard(card, today) {
 
   const cash = cashAllowanceView(card, today);
 
+  const pick = computeSpendTodayPick(card, today);
+  const gracePenalty =
+    debt > 0.005
+      ? calculateMissedGracePenalty({ ...card, due_date_effective: due }, null, today)
+      : 0;
+
   return {
     ...card,
+    interest_rate_purchase: normalizeInterestRate(card.interest_rate_purchase),
+    grace_type: normalizeGraceType(card.grace_type),
+    is_frozen: normalizeFrozen(card.is_frozen),
+    grace_penalty: round2(gracePenalty),
+    pick_due_date: pick.pick_due_date,
+    pick_free_days: pick.pick_free_days,
     cash_allowance: cash.config,
     cash_allowance_usage: cash.usage,
     cash_allowance_limit: cash.limit,
@@ -842,6 +899,7 @@ export function computeSavings(totalDebt, settings, today) {
     rate: safeRate,
     savings_override: hasOverride ? amount : null,
     amount,
+    balance: amount,
     days_in_month: dim,
     day_of_month: dom,
     daily,
@@ -1363,6 +1421,15 @@ export async function saveCard(rawInput) {
       note: hasOwn(input, 'note')
         ? String(input.note ?? '').trim().slice(0, 300)
         : existing?.note ?? '',
+      interest_rate_purchase: hasOwn(input, 'interest_rate_purchase')
+        ? normalizeInterestRate(input.interest_rate_purchase)
+        : normalizeInterestRate(existing?.interest_rate_purchase),
+      grace_type: hasOwn(input, 'grace_type')
+        ? normalizeGraceType(input.grace_type)
+        : normalizeGraceType(existing?.grace_type),
+      is_frozen: hasOwn(input, 'is_frozen')
+        ? normalizeFrozen(input.is_frozen)
+        : normalizeFrozen(existing?.is_frozen),
       created_at: existing?.created_at ?? new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };

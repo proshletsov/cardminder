@@ -540,6 +540,18 @@ try {
     'app.js: нет статистики подписок/раздельного .ics',
   );
   ok(
+    appJs.includes('openPaymentPickerModal') &&
+      appJs.includes('renderPaymentPickerResults') &&
+      appJs.includes('rankCardsForPayment') &&
+      appJs.includes('open-payment-picker') &&
+      appJs.includes('Какой картой платить сегодня?') &&
+      appJs.includes('Записать трату этой картой') &&
+      appJs.includes('grace-penalty-note') &&
+      appJs.includes('renderGracePenaltyFields') &&
+      appJs.includes('Цена пропуска грейса'),
+    'app.js: нет Smart Card Picker / цены пропуска грейса',
+  );
+  ok(
     html.includes('<span>Настройки</span>') &&
       !html.includes('<span>Бэкап</span>') &&
       html.includes('<span>Сводка</span>') &&
