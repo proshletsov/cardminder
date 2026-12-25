@@ -18,6 +18,7 @@ import {
   CARD_TEMPLATES,
   TEMPLATE_GROUPS,
   filterCardTemplates,
+  CASH_ALLOWANCE_LIMIT_PRESETS,
   SUBSCRIPTION_TEMPLATES,
   filterSubscriptionTemplates,
   addMonthsClamped,
@@ -4123,6 +4124,19 @@ import {
           fmtMoney(c.grace_penalty) +
           '</div>'
         : '';
+    const extensionDays = Number(c.grace_extension_days) || 0;
+    const extensionCost =
+      c.grace_extension_cost != null && Number(c.grace_extension_cost) > 0
+        ? Number(c.grace_extension_cost)
+        : null;
+    const graceExtensionLine =
+      extensionDays > 0
+        ? '<div class="card-note grace-extension-note">⏳ +' +
+          extensionDays +
+          ' дн. при платном продлении' +
+          (extensionCost ? ' · ' + fmtMoney(extensionCost) : '') +
+          '</div>'
+        : '';
     const debtSub =
       c.amount_due !== c.debt
         ? '<small>остаток ' + fmtMoney(c.debt) + '</small>'
@@ -4293,6 +4307,7 @@ import {
       '</span></div>' +
       actualLine +
       gracePenaltyLine +
+      graceExtensionLine +
       '</div>' +
       noteLine +
       limitLine +
@@ -5422,6 +5437,19 @@ import {
     if (entry.risk_gap && entry.gap_detail) {
       meta.push('⚠ ' + esc(entry.gap_detail));
     }
+    const extensionDays = Number(card.grace_extension_days) || 0;
+    const extensionCost =
+      card.grace_extension_cost != null && Number(card.grace_extension_cost) > 0
+        ? Number(card.grace_extension_cost)
+        : null;
+    if (extensionDays > 0) {
+      meta.push(
+        '+' +
+          extensionDays +
+          ' дн. при платном продлении' +
+          (extensionCost ? ' (' + fmtMoney(extensionCost) + ')' : ''),
+      );
+    }
     return (
       '<div class="picker-card' +
       (top ? ' top' : '') +
@@ -5885,6 +5913,20 @@ import {
       ca.first_month_limit != null && Number(ca.first_month_limit) > 0
         ? ca.first_month_limit
         : '';
+    const cashLimitChips = CASH_ALLOWANCE_LIMIT_PRESETS.map(function (preset) {
+      const active = Number(monthlyVal) === preset.value;
+      return (
+        '<button type="button" class="cash-limit-chip' +
+        (active ? ' active' : '') +
+        '" data-modal-action="cash-limit-chip" data-amount="' +
+        preset.value +
+        '" aria-pressed="' +
+        (active ? 'true' : 'false') +
+        '">' +
+        esc(preset.label) +
+        '</button>'
+      );
+    }).join('');
     return (
       '<div class="section-heading">💸 Бесплатный вывод в грейс</div>' +
       '<div class="field-row">' +
@@ -5894,6 +5936,10 @@ import {
       '<div class="field"><label>Лимит 1-го месяца, ₽ (опц.)</label><input name="cash_first_month_limit" type="number" min="0" step="0.01" inputmode="decimal" placeholder="например 100000" value="' +
       esc(firstVal) +
       '"></div></div>' +
+      '<div class="cash-limit-chips" role="group" aria-label="Быстрый выбор лимита вывода в грейс">' +
+      cashLimitChips +
+      '</div>' +
+      '<div class="field-hint">Т-Банк: 50 000 ₽ — База, 100 000 ₽ — Pro, 200 000 ₽ — Premium (в расчётный период).</div>' +
       '<div class="field-row">' +
       '<div class="field"><label>Сброс лимита</label><select name="cash_reset_type">' +
       '<option value="calendar"' +
@@ -5926,6 +5972,8 @@ import {
         : DEFAULT_INTEREST_RATE;
     const graceType = c.grace_type === 'fair' ? 'fair' : 'unfair';
     const frozen = c.is_frozen === true;
+    const extensionDays = Number(c.grace_extension_days) > 0 ? Number(c.grace_extension_days) : '';
+    const extensionCost = Number(c.grace_extension_cost) > 0 ? c.grace_extension_cost : '';
     return (
       '<div class="section-heading">💸 Грейс и просрочка</div>' +
       '<div class="field-row">' +
@@ -5943,7 +5991,14 @@ import {
       '<div class="checkbox-row"><input type="checkbox" name="is_frozen" id="card-is-frozen"' +
       (frozen ? ' checked' : '') +
       '><label for="card-is-frozen">Карта на заморозке / погашение грейса (новые траты нежелательны)</label></div>' +
-      '<div class="field-hint">«Цена пропуска грейса» — оценка процентов при непогашении выписки вовремя. Нечестный грейс начисляет проценты с даты покупки, честный — на остаток выписки (30 дней).</div>'
+      '<div class="field-row">' +
+      '<div class="field"><label>Продление грейса, дней (опц.)</label><input name="grace_extension_days" type="number" inputmode="numeric" min="0" max="3650" placeholder="например 40" value="' +
+      esc(extensionDays) +
+      '"></div>' +
+      '<div class="field"><label>Стоимость продления, ₽ (опц.)</label><input name="grace_extension_cost" type="number" min="0" step="0.01" inputmode="decimal" placeholder="например 1200" value="' +
+      esc(extensionCost) +
+      '"></div></div>' +
+      '<div class="field-hint">«Цена пропуска грейса» — оценка процентов при непогашении выписки вовремя. Нечестный грейс начисляет проценты с даты покупки, честный — на остаток выписки (30 дней). Если банк предлагает платное продление (например, Альфа-Банк 60 → 100 дней: +40 дн.), укажите дни и стоимость — подсказка появится на карточке и в пикере.</div>'
     );
   }
 
@@ -5978,6 +6033,8 @@ import {
       extra_days: 0,
       grace_calendar_months: 0,
       grace_start_day: '',
+      grace_extension_days: '',
+      grace_extension_cost: '',
       min_payment_day: '',
       min_payment_percent: '',
       min_payment_min: '',
@@ -6305,6 +6362,8 @@ import {
       interest_rate_purchase: String(fd.get('interest_rate_purchase') || '').trim(),
       grace_type: String(fd.get('grace_type') || 'unfair').trim(),
       is_frozen: fd.has('is_frozen'),
+      grace_extension_days: String(fd.get('grace_extension_days') || '').trim(),
+      grace_extension_cost: String(fd.get('grace_extension_cost') || '').trim(),
     };
     if (
       rawDebt !== '' ||
@@ -7009,6 +7068,17 @@ import {
       if (e.target === el) closeModal();
     } else if (action === 'close') {
       closeModal();
+    } else if (action === 'cash-limit-chip') {
+      const presetValue = Number(el.dataset.amount) || 0;
+      const limitInput = modalRoot.querySelector('input[name="cash_monthly_limit"]');
+      if (limitInput) limitInput.value = presetValue > 0 ? String(presetValue) : '';
+      const limitChips = modalRoot.querySelectorAll('.cash-limit-chip');
+      Array.prototype.forEach.call(limitChips, function (chip) {
+        const active = Number(chip.dataset.amount) === presetValue;
+        chip.classList.toggle('active', active);
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      haptic('selection');
     } else if (action === 'close-onboarding') {
       markOnboardingSeen();
       closeModal();
@@ -7316,6 +7386,14 @@ import {
     } else if (target && target.id === 'picker-amount') {
       state.pickerAmount = target.value || '';
       renderPaymentPickerResults();
+    } else if (target && target.name === 'cash_monthly_limit') {
+      const val = Number(String(target.value || '').replace(',', '.'));
+      const chips = modalRoot.querySelectorAll('.cash-limit-chip');
+      Array.prototype.forEach.call(chips, function (chip) {
+        const active = Number(chip.dataset.amount) === val;
+        chip.classList.toggle('active', active);
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
     }
   }
 

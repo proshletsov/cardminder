@@ -45,6 +45,7 @@ try {
     'Яндекс Плюс',
     'СберПрайм',
     'Т-Банк Pro',
+    'Т-Банк Premium',
     'МТС Premium',
     'Ozon Premium',
     'ВК Музыка / VK Combo',
@@ -94,7 +95,7 @@ try {
   for (const label of ['ChatGPT Plus', 'Claude Pro', 'Midjourney', 'GitHub Copilot']) {
     ok(searchLabels('ии').includes(label), `поиск "ии" должен находить ${label}`);
   }
-  for (const label of ['Яндекс Плюс', 'СберПрайм', 'Т-Банк Pro', 'МТС Premium', 'Ozon Premium']) {
+  for (const label of ['Яндекс Плюс', 'СберПрайм', 'Т-Банк Pro', 'Т-Банк Premium', 'МТС Premium', 'Ozon Premium']) {
     ok(searchLabels('экосистемы').includes(label), `поиск по категории "экосистемы" должен находить ${label}`);
   }
   ok(searchLabels('ЯНДЕКС').includes('Яндекс Плюс'), 'поиск по названию Яндекс');

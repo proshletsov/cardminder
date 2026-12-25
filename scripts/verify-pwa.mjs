@@ -275,6 +275,10 @@ check('Шаблоны карт, унифицированные типы и cash_
     'first_month_limit',
     'reset_type',
     'allowed_channels',
+    'CASH_ALLOWANCE_LIMIT_PRESETS',
+    '50 000 ₽ (База)',
+    '100 000 ₽ (Pro)',
+    '200 000 ₽ (Premium)',
     'installment_rule',
     'grace_cycles',
     'grace_start_day',
@@ -293,6 +297,8 @@ check('Шаблоны карт, унифицированные типы и cash_
     'cash_allowance_remaining',
     'cash_allowance_exceeded',
     'operation_type',
+    'grace_extension_days',
+    'grace_extension_cost',
   ]) {
     assert(cards.includes(marker), `cards.js: нет логики ${marker}`);
   }
@@ -303,6 +309,12 @@ check('Шаблоны карт, унифицированные типы и cash_
     'cash_first_month_limit',
     'cash_reset_type',
     'cash_allowed_channels',
+    'CASH_ALLOWANCE_LIMIT_PRESETS',
+    'cash-limit-chip',
+    'cash-limit-chips',
+    'grace_extension_days',
+    'grace_extension_cost',
+    'grace-extension-note',
     'operation_type',
     'cash-allowance-note',
     'installment_interval',
@@ -311,6 +323,10 @@ check('Шаблоны карт, унифицированные типы и cash_
   }
   const css = read('webapp/style.css');
   assert(css.includes('.cash-allowance-note.danger'), 'style.css: нет стиля предупреждения лимита');
+  assert(
+    css.includes('.cash-limit-chip') && css.includes('.grace-extension-note'),
+    'style.css: нет стилей чипов лимита/продления грейса',
+  );
   return 'шаблоны (14+), новые типы, поля и UI cash_allowance на месте';
 });
 
@@ -725,6 +741,10 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'interest_rate_purchase',
     'grace_type',
     'is_frozen',
+    'grace_extension_days',
+    'grace_extension_cost',
+    'grace-extension-note',
+    ' дн. при платном продлении',
   ]) {
     assert(main.includes(marker), `main.js: нет UI пикера/грейса ${marker}`);
   }

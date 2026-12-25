@@ -57,6 +57,13 @@ function cashAllowance(monthlyLimit, resetType, firstMonthLimit = null, channels
   };
 }
 
+// Пресеты лимита бесплатного вывода в грейс для Т-Банка (в расчётный период).
+export const CASH_ALLOWANCE_LIMIT_PRESETS = [
+  { value: 50000, label: '50 000 ₽ (База)' },
+  { value: 100000, label: '100 000 ₽ (Pro)' },
+  { value: 200000, label: '200 000 ₽ (Premium)' },
+];
+
 // Шаблоны карт (обезличенные: без номеров карт, сумм долгов и владельцев).
 export const CARD_TEMPLATES = [
   {
@@ -120,7 +127,7 @@ export const CARD_TEMPLATES = [
     key: 'tbank10',
     label: 'Т-Банк Платинум · выписка 10, платёж 3',
     tags: ['тинькофф', 'тинькоф', 'т-банк', 'тбанк', 'tbank', 'tinkoff', 'платинум'],
-    hint: 'Фиксированный цикл + напоминание о лимите · вывод 50 000 ₽/мес (сброс в день выписки)',
+    hint: 'Фиксированный цикл + напоминание о лимите · вывод в грейс: 50 000 ₽/мес (База), 100 000 ₽ (Pro), 200 000 ₽ (Premium) · сброс в день выписки',
     card: {
       type: 'fixed_cycle',
       name: 'Т-Банк Платинум',
@@ -135,7 +142,7 @@ export const CARD_TEMPLATES = [
     key: 'tbank25',
     label: 'Т-Банк Кредитка · выписка 25, платёж 18',
     tags: ['тинькофф', 'тинькоф', 'т-банк', 'тбанк', 'tbank', 'tinkoff', 'кредитка'],
-    hint: 'Фиксированный цикл + напоминание о лимите · вывод 50 000 ₽/мес (сброс в день выписки)',
+    hint: 'Фиксированный цикл + напоминание о лимите · вывод в грейс: 50 000 ₽/мес (База), 100 000 ₽ (Pro), 200 000 ₽ (Premium) · сброс в день выписки',
     card: {
       type: 'fixed_cycle',
       name: 'Т-Банк Кредитка',
@@ -449,8 +456,19 @@ export const SUBSCRIPTION_TEMPLATES = [
     amount: 199,
     period: 'monthly',
     period_days: null,
-    hint: '199 ₽/мес · Экосистемы',
+    hint: '199 ₽/мес · Экосистемы · вывод в грейс до 100 000 ₽',
     tags: ['тинькофф', 'tbank', 'т-банк', 'pro', 'про'],
+  },
+  {
+    key: 'tbank_premium',
+    name: 'Т-Банк Premium',
+    label: 'Т-Банк Premium',
+    category: 'Экосистемы',
+    amount: 399,
+    period: 'monthly',
+    period_days: null,
+    hint: '399 ₽/мес · Экосистемы · вывод в грейс до 200 000 ₽',
+    tags: ['тинькофф', 'tbank', 'т-банк', 'premium', 'премиум'],
   },
   {
     key: 'mts_premium',

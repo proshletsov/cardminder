@@ -11,6 +11,12 @@ register('./mock-loader.mjs', import.meta.url);
 
 const picker = await import('../tgcloud/lib/picker.js');
 const cardsLib = await import('../tgcloud/lib/cards.js');
+const { kv } = await import('./mock-sdk.mjs');
+const {
+  CASH_ALLOWANCE_LIMIT_PRESETS,
+  CARD_TEMPLATES,
+  SUBSCRIPTION_TEMPLATES,
+} = await import('../webapp/src/constants.js');
 
 let checks = 0;
 function ok(cond, msg) {
@@ -358,5 +364,141 @@ const kubNew = cardsLib.enrichCard(
   '2026-12-25',
 );
 eq(kubNew.pick_due_date, '2026-12-31', 'kubyshka no debt pick due +6');
+
+/* 9. Т-Банк: лимиты вывода в грейс База/Pro/Premium и чипы */
+eq(
+  CASH_ALLOWANCE_LIMIT_PRESETS.map((p) => p.value + ':' + p.label).join('|'),
+  '50000:50 000 ₽ (База)|100000:100 000 ₽ (Pro)|200000:200 000 ₽ (Premium)',
+  'CASH_ALLOWANCE_LIMIT_PRESETS: значения и подписи чипов',
+);
+for (const key of ['tbank10', 'tbank25']) {
+  const tpl = CARD_TEMPLATES.find((t) => t.key === key);
+  ok(Boolean(tpl), `шаблон ${key} существует`);
+  eq(tpl.card.cash_allowance.monthly_limit, 50000, `${key}: базовый лимит 50 000`);
+  ok(
+    tpl.hint.includes('Pro') && tpl.hint.includes('Premium') && tpl.hint.includes('200 000'),
+    `${key}: подсказка про Pro/Premium`,
+  );
+}
+for (const label of ['Т-Банк Pro', 'Т-Банк Premium']) {
+  ok(
+    SUBSCRIPTION_TEMPLATES.some((t) => t.label === label),
+    `каталог подписок: есть ${label}`,
+  );
+}
+
+function tbankCard(limit, extra = {}) {
+  return {
+    id: 20,
+    type: 'fixed_cycle',
+    name: 'Т-Банк',
+    owner: 'me',
+    debt: 0,
+    statement_day: 10,
+    due_day: 3,
+    next_due_date: '2027-02-03',
+    statement_amount: 0,
+    current_amount: 0,
+    cash_allowance: {
+      monthly_limit: limit,
+      reset_type: 'billing',
+      allowed_channels: 'both',
+      first_month_limit: null,
+    },
+    ...extra,
+  };
+}
+const tbankBase = cardsLib.enrichCard(tbankCard(50000), '2026-12-25');
+const tbankPro = cardsLib.enrichCard(tbankCard(100000), '2026-12-25');
+const tbankPremium = cardsLib.enrichCard(tbankCard(200000), '2026-12-25');
+eq(tbankBase.cash_allowance_limit, 50000, 'Т-Банк База limit 50k');
+eq(tbankPro.cash_allowance_limit, 100000, 'Т-Банк Pro limit 100k');
+eq(tbankPremium.cash_allowance_limit, 200000, 'Т-Банк Premium limit 200k');
+eq(tbankPremium.cash_allowance_remaining, 200000, 'Т-Банк Premium remaining 200k');
+
+const transfer80k = { amount: 80000, opType: 'transfer', savingsBalance: 1e9, savingsRate: 0, today: '2026-12-25' };
+const rankBase80 = rankCardsForPayment([tbankBase], transfer80k);
+eq(rankBase80.eligible.length, 0, 'База: перевод 80k не проходит лимит 50k');
+ok(
+  rankBase80.ineligible.some((r) => /Лимит вывода в грейс превышен/.test(r.reason)),
+  'База: причина по лимиту вывода',
+);
+eq(rankCardsForPayment([tbankPro], transfer80k).eligible.length, 1, 'Pro: перевод 80k проходит 100k');
+eq(rankCardsForPayment([tbankPremium], transfer80k).eligible.length, 1, 'Premium: перевод 80k проходит 200k');
+const atm150k = { amount: 150000, opType: 'atm', savingsBalance: 1e9, savingsRate: 0, today: '2026-12-25' };
+eq(rankCardsForPayment([tbankBase], atm150k).eligible.length, 0, 'База: наличные 150k не проходят');
+eq(rankCardsForPayment([tbankPro], atm150k).eligible.length, 0, 'Pro: наличные 150k не проходят');
+eq(rankCardsForPayment([tbankPremium], atm150k).eligible.length, 1, 'Premium: наличные 150k проходят');
+
+const proUsed = cardsLib.enrichCard(
+  tbankCard(100000, {
+    cash_allowance_usage: {
+      period_key: 'billing-2026-12-10',
+      first_period_key: 'billing-2026-12-10',
+      used: 60000,
+    },
+  }),
+  '2026-12-25',
+);
+eq(proUsed.cash_allowance_remaining, 40000, 'Pro: остаток 40k после расхода 60k');
+eq(
+  rankCardsForPayment([proUsed], { ...transfer80k, amount: 40000 }).eligible.length,
+  1,
+  'Pro: перевод 40k в остаток проходит',
+);
+eq(
+  rankCardsForPayment([proUsed], { ...transfer80k, amount: 50000 }).eligible.length,
+  0,
+  'Pro: перевод 50k сверх остатка не проходит',
+);
+
+/* 10. Платное продление грейса: поля модели и безопасные дефолты */
+const extDefaults = cardsLib.enrichCard(oldCard, '2026-12-25');
+eq(extDefaults.grace_extension_days, 0, 'grace_extension_days default 0');
+eq(extDefaults.grace_extension_cost, null, 'grace_extension_cost default null');
+eq(
+  extDefaults.grace_penalty > 0 && extDefaults.pick_due_date === '2027-01-15',
+  true,
+  'продление не ломает базовый расчёт грейса',
+);
+const extCard = cardsLib.enrichCard(
+  { ...oldCard, grace_extension_days: 40, grace_extension_cost: 1200 },
+  '2026-12-25',
+);
+eq(extCard.grace_extension_days, 40, 'grace_extension_days preserved');
+eq(extCard.grace_extension_cost, 1200, 'grace_extension_cost preserved');
+const extBad = cardsLib.enrichCard(
+  { ...oldCard, grace_extension_days: 'abc', grace_extension_cost: -5 },
+  '2026-12-25',
+);
+eq(extBad.grace_extension_days, 0, 'grace_extension_days invalid → 0');
+eq(extBad.grace_extension_cost, null, 'grace_extension_cost invalid → null');
+
+kv._reset();
+const savedExt = await cardsLib.saveCard({
+  name: 'Альфа 60 → 100',
+  owner: 'me',
+  type: 'floating_grace',
+  grace_days: 60,
+  grace_extension_days: 40,
+  grace_extension_cost: 1200,
+});
+eq(savedExt.card.grace_extension_days, 40, 'saveCard: grace_extension_days');
+eq(savedExt.card.grace_extension_cost, 1200, 'saveCard: grace_extension_cost');
+const savedDefaults = await cardsLib.saveCard({
+  name: 'Без продления',
+  owner: 'me',
+  type: 'floating_grace',
+  grace_days: 100,
+});
+eq(savedDefaults.card.grace_extension_days, 0, 'saveCard: grace_extension_days default 0');
+eq(savedDefaults.card.grace_extension_cost, null, 'saveCard: grace_extension_cost default null');
+const clearedExt = await cardsLib.saveCard({
+  id: savedExt.card.id,
+  grace_extension_days: '',
+  grace_extension_cost: '',
+});
+eq(clearedExt.card.grace_extension_days, 0, 'saveCard: очистка grace_extension_days');
+eq(clearedExt.card.grace_extension_cost, null, 'saveCard: очистка grace_extension_cost');
 
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);

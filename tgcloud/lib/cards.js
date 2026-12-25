@@ -859,6 +859,8 @@ export function enrichCard(card, today) {
     interest_rate_purchase: normalizeInterestRate(card.interest_rate_purchase),
     grace_type: normalizeGraceType(card.grace_type),
     is_frozen: normalizeFrozen(card.is_frozen),
+    grace_extension_days: normalizeExtraDays(card.grace_extension_days, 0),
+    grace_extension_cost: parseOptionalAmount(card.grace_extension_cost),
     grace_penalty: round2(gracePenalty),
     pick_due_date: pick.pick_due_date,
     pick_free_days: pick.pick_free_days,
@@ -1468,6 +1470,31 @@ export async function saveCard(rawInput) {
       ? Number(existing.id)
       : cards.reduce((max, c) => Math.max(max, Number(c.id) || 0), 0) + 1;
 
+    let graceExtensionDays = normalizeExtraDays(existing?.grace_extension_days, 0);
+    if (hasOwn(input, 'grace_extension_days')) {
+      const raw = input.grace_extension_days;
+      if (raw === null || raw === undefined || String(raw).trim() === '') {
+        graceExtensionDays = 0;
+      } else {
+        const parsed = parseIntInRange(raw, 0, 3650);
+        if (parsed === null) throw bad('Продление грейса: 0–3650 дней', 'INVALID_DAYS');
+        graceExtensionDays = parsed;
+      }
+    }
+    let graceExtensionCost = parseOptionalAmount(existing?.grace_extension_cost);
+    if (hasOwn(input, 'grace_extension_cost')) {
+      const raw = input.grace_extension_cost;
+      if (raw === null || raw === undefined || String(raw).trim() === '') {
+        graceExtensionCost = null;
+      } else {
+        const parsed = parseAmount(raw);
+        if (parsed === null) {
+          throw bad('Некорректная стоимость продления грейса', 'INVALID_AMOUNT');
+        }
+        graceExtensionCost = parsed > 0 ? parsed : null;
+      }
+    }
+
     const base = {
       id: nextId,
       owner,
@@ -1487,6 +1514,8 @@ export async function saveCard(rawInput) {
       is_frozen: hasOwn(input, 'is_frozen')
         ? normalizeFrozen(input.is_frozen)
         : normalizeFrozen(existing?.is_frozen),
+      grace_extension_days: graceExtensionDays,
+      grace_extension_cost: graceExtensionCost,
       created_at: existing?.created_at ?? new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -3006,6 +3035,16 @@ export async function restoreBackup(rawInput) {
     }
     if (c.installment_rule !== undefined) {
       out.installment_rule = normalizeInstallmentRule(c.installment_rule, null);
+    }
+    if (c.grace_extension_days !== undefined) {
+      const ged = Number(c.grace_extension_days);
+      out.grace_extension_days = Number.isFinite(ged)
+        ? Math.max(0, Math.min(3650, Math.round(ged)))
+        : 0;
+    }
+    if (c.grace_extension_cost !== undefined) {
+      const gec = Number(c.grace_extension_cost);
+      out.grace_extension_cost = Number.isFinite(gec) && gec > 0 ? round2(gec) : null;
     }
     return out;
   });

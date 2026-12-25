@@ -627,6 +627,113 @@ test('iPhone 17 (402×874): верхние кнопки добавления и 
   expect(sticky.viewBg).not.toBe('rgba(0, 0, 0, 0)');
 });
 
+test('Т-Банк лимиты Pro/Premium, продление грейса и пикер (390×844)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  // 1. T-Банк: базовый лимит 50 000 и быстрые чипы 50k/100k/200k.
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="tbank10"]');
+  await expect(page.locator('#card-form')).toBeVisible();
+  await page.fill('#card-form input[name="name"]', 'Т-Банк Платинум');
+  await page.fill('#card-form input[name="debt"]', '1000');
+  await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('50000');
+  const chips = page.locator('.cash-limit-chip');
+  await expect(chips).toHaveCount(3);
+  await expect(chips.nth(0)).toContainText('50 000 ₽ (База)');
+  await expect(chips.nth(1)).toContainText('100 000 ₽ (Pro)');
+  await expect(chips.nth(2)).toContainText('200 000 ₽ (Premium)');
+  await expect(chips.nth(0)).toHaveClass(/active/);
+
+  // Pro → 100 000, затем Premium → 200 000, возвращаем Pro и сохраняем.
+  await page.click('[data-modal-action="cash-limit-chip"][data-amount="100000"]');
+  await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('100000');
+  await expect(chips.nth(1)).toHaveClass(/active/);
+  await page.click('[data-modal-action="cash-limit-chip"][data-amount="200000"]');
+  await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('200000');
+  await page.click('[data-modal-action="cash-limit-chip"][data-amount="100000"]');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  await expect(page.locator('.card', { hasText: 'Т-Банк Платинум' })).toContainText('100 000');
+
+  // Пикер: перевод 80 000 проходит при лимите Pro 100 000.
+  await page.click('.payments-picker-btn');
+  await page.click('[data-modal-action="picker-op"][data-op="transfer"]');
+  await page.fill('#picker-amount', '80000');
+  await expect(page.locator('.picker-card')).toHaveCount(1);
+  await expect(page.locator('.picker-ineligible')).toHaveCount(0);
+  await page.click('.modal-close[data-modal-action="close"]');
+
+  // Переключаем на Базовый 50 000 → перевод 80 000 не проходит.
+  await page
+    .locator('.card', { hasText: 'Т-Банк Платинум' })
+    .locator('[data-action="edit-card"]')
+    .click();
+  await page.click('[data-modal-action="cash-limit-chip"][data-amount="50000"]');
+  await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('50000');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  await page.click('.payments-picker-btn');
+  await page.click('[data-modal-action="picker-op"][data-op="transfer"]');
+  await page.fill('#picker-amount', '80000');
+  await expect(page.locator('.picker-card')).toHaveCount(0);
+  await expect(page.locator('.picker-ineligible')).toContainText(
+    'Лимит вывода в грейс превышен',
+  );
+  await page.click('.modal-close[data-modal-action="close"]');
+
+  // Переключаем на Premium 200 000 → перевод 150 000 проходит.
+  await page
+    .locator('.card', { hasText: 'Т-Банк Платинум' })
+    .locator('[data-action="edit-card"]')
+    .click();
+  await page.click('[data-modal-action="cash-limit-chip"][data-amount="200000"]');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  await page.click('.payments-picker-btn');
+  await page.click('[data-modal-action="picker-op"][data-op="transfer"]');
+  await page.fill('#picker-amount', '150000');
+  await expect(page.locator('.picker-card')).toHaveCount(1);
+  await page.click('.modal-close[data-modal-action="close"]');
+
+  // 2. Платное продление грейса: подсказка на карточке и в пикере.
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await expect(page.locator('#card-form')).toBeVisible();
+  await page.fill('#card-form input[name="name"]', 'Альфа 60 → 100');
+  await page.fill('#card-form input[name="debt"]', '10000');
+  await page.selectOption('#card-form select[name="type"]', 'floating_grace');
+  await page.fill('#card-form input[name="grace_days"]', '60');
+  await page.fill('#card-form input[name="grace_extension_days"]', '40');
+  await page.fill('#card-form input[name="grace_extension_cost"]', '1200');
+  const formOverflow = await page.evaluate(function () {
+    const form = document.querySelector('#card-form');
+    return form ? form.scrollWidth - form.clientWidth : -1;
+  });
+  expect(formOverflow).toBeLessThanOrEqual(1);
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  const alfaCard = page.locator('.card', { hasText: 'Альфа 60 → 100' });
+  await expect(alfaCard).toContainText('+40 дн. при платном продлении');
+  await expect(alfaCard).toContainText('1 200');
+
+  await page.click('.payments-picker-btn');
+  const alfaPickerCard = page.locator('.picker-card', { hasText: 'Альфа 60 → 100' });
+  await expect(alfaPickerCard).toContainText('+40 дн. при платном продлении');
+  await expect(alfaPickerCard).toContainText('1 200');
+  const finalOverflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(finalOverflow).toBeLessThanOrEqual(1);
+});
+
 test('Модалки поиска: visualViewport offsetTop не сдвигает шторку (подписки и рассрочки/BNPL)', async ({
   page,
 }) => {

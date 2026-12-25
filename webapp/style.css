@@ -722,6 +722,42 @@ button {
   font-weight: 600;
 }
 
+.cash-limit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cash-limit-chip {
+  flex: 1 1 auto;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.cash-limit-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text-strong);
+}
+
+.cash-limit-chip:active {
+  transform: scale(0.98);
+}
+
+.grace-extension-note {
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
 .card-inline-actions {
   display: flex;
   flex-wrap: wrap;
