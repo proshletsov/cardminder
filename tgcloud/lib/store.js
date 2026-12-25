@@ -176,9 +176,24 @@ export async function withKvLock(name, fn, options = {}) {
       : 'OPERATION_IN_PROGRESS';
   const key = lockKeyFor(name);
   const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const lockValue = { id: owner, at: Date.now() };
   let acquired = false;
   try {
-    acquired = await kv.add(key, { id: owner, at: Date.now() }, { ttl });
+    acquired = await kv.add(key, lockValue, { ttl });
+    if (!acquired) {
+      // Локальное KV (офлайн-режим) не истекает ключи по TTL: если вкладку
+      // закрыли посреди операции, старую блокировку снимаем по возрасту.
+      const existing = await kv.get(key);
+      if (
+        existing &&
+        typeof existing === 'object' &&
+        Number.isFinite(Number(existing.at)) &&
+        Date.now() - Number(existing.at) > ttl * 1000
+      ) {
+        await kv.delete(key);
+        acquired = await kv.add(key, lockValue, { ttl });
+      }
+    }
   } catch (err) {
     acquired = false;
   }
