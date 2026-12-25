@@ -1984,8 +1984,9 @@ test('Операции: пополнение кредитки (income) и пер
   await page.fill('#tx-amount', '2000');
   await page.selectOption('#tx-type', 'transfer');
   await expect(page.locator('#tx-category-field')).toHaveClass(/hidden/);
-  await expect(page.locator('#tx-source option[value="card:1"]')).toHaveCount(0);
+  await expect(page.locator('#tx-source option[value="card:1"]')).toHaveCount(1);
   await expect(page.locator('#tx-source option[value="account:1"]')).toHaveCount(1);
+  await page.selectOption('#tx-source', 'account:1');
   await expect(page.locator('#tx-to option[value="card:1"]')).toHaveCount(1);
   await page.selectOption('#tx-to', 'card:1');
   await page.click('#transaction-form button[type="submit"]');
@@ -2017,6 +2018,262 @@ test('Операции: пополнение кредитки (income) и пер
     const card = st.cards.find((c) => c.name === 'Кредитка');
     return Number(acc.balance) === 9700 && Number(card.debt) === 5000;
   });
+});
+
+test('Бухгалтерия: перевод с кредитки на НС, правка с чеком и синхронизация Карт с Операциями', async ({
+  page,
+}) => {
+  page.on('dialog', function (dialog) {
+    dialog.accept();
+  });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  // Счета: дебетовый (id=1) и основной накопительный (id=2).
+  await page.click('[data-tab="accounts"]');
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Дебетовая');
+  await page.fill('#account-balance', '10000');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Дебетовая' })).toBeVisible();
+
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Копилка');
+  await page.selectOption('#account-type', 'savings');
+  await page.fill('#account-balance', '50000');
+  await page.check('#account-primary');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Копилка' })).toContainText('основной НС');
+
+  // Кредитная карта с лимитом бесплатного вывода в грейс (шаблон Альфа 100 дней).
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="alfa100"]');
+  await page.fill('#card-form input[name="name"]', 'Кредитка Альфа');
+  await page.fill('#card-form input[name="debt"]', '5000');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  // 1. Перевод с кредитной карты на накопительный счёт.
+  await page.click('[data-tab="operations"]');
+  await page.click('[data-action="add-transaction"]');
+  await page.selectOption('#tx-type', 'transfer');
+  await expect(page.locator('#tx-source option[value="card:1"]')).toHaveCount(1);
+  await expect(page.locator('#tx-source option[value="account:2"]')).toHaveCount(1);
+  await page.selectOption('#tx-source', 'card:1');
+  // Ту же самую карту нельзя выбрать получателем.
+  await expect(page.locator('#tx-to option[value="card:1"]')).toHaveCount(0);
+  await expect(page.locator('#tx-to option[value="account:2"]')).toHaveCount(1);
+  await page.selectOption('#tx-to', 'account:2');
+  await page.fill('#tx-amount', '3000');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  const cardToAcc = page.locator('.tx-item', { hasText: 'Кредитка Альфа' }).filter({
+    hasText: 'Копилка',
+  });
+  await expect(cardToAcc.locator('.tx-badge')).toContainText(
+    '💳 Кредитка Альфа → 🏦 Копилка',
+  );
+  await expect(cardToAcc).toContainText('3 000 ₽');
+
+  let state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  let cardNow = state.cards.find((c) => c.name === 'Кредитка Альфа');
+  expect(cardNow.debt).toBe(8000);
+  expect(cardNow.cash_allowance_used).toBe(3000);
+  expect(state.accounts.find((a) => a.name === 'Копилка').balance).toBe(53000);
+
+  await cardToAcc.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Копилка' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    const acc = st.accounts.find((a) => a.name === 'Копилка');
+    return (
+      Number(card.debt) === 5000 &&
+      Number(card.cash_allowance_used) === 0 &&
+      Number(acc.balance) === 50000
+    );
+  });
+
+  // 2. Редактирование операции с QR-чеком: сумма, категория и счёт меняются, чек остаётся.
+  await page.click('[data-action="add-transaction"]');
+  await page.selectOption('#tx-category', 'Прочее');
+  await page.fill('#receipt-qr-text', QR_STR);
+  await page.click('[data-modal-action="receipt-parse-paste"]');
+  await expect(page.locator('#receipt-pending-preview')).toContainText('Чек распознан');
+  await expect(page.locator('#tx-amount')).toHaveValue('3450');
+  await page.fill('#tx-merchant', 'Чек-правка');
+  await page.selectOption('#tx-source', 'account:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  const createdTx = await page.evaluate(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    return st.transactions.find((t) => t.merchant === 'Чек-правка') || null;
+  });
+  expect(createdTx).toBeTruthy();
+  expect(createdTx.receipt_json.qr_raw).toBe(QR_STR);
+  expect(createdTx.receipt_json.fn).toBe(QR_FN);
+
+  const receiptItem = page.locator('.tx-item', { hasText: 'Чек-правка' });
+  await expect(receiptItem).toContainText('−3 450 ₽');
+  await receiptItem.locator('[data-action="edit-transaction"]').click();
+  await expect(page.locator('#transaction-form')).toBeVisible();
+  await expect(page.locator('#tx-amount')).toHaveValue('3450');
+  await expect(page.locator('#tx-merchant')).toHaveValue('Чек-правка');
+  await expect(page.locator('#tx-source')).toHaveValue('account:1');
+  await expect(page.locator('#tx-date')).toHaveValue(createdTx.date);
+  await expect(page.locator('#transaction-form button[type="submit"]')).toContainText(
+    'Сохранить изменения',
+  );
+  await page.fill('#tx-amount', '4000');
+  await page.selectOption('#tx-category', 'Кафе и рестораны');
+  await page.selectOption('#tx-source', 'account:2');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  const editedItem = page.locator('.tx-item', { hasText: 'Чек-правка' });
+  await expect(editedItem).toContainText('−4 000 ₽');
+  await expect(editedItem.locator('[data-action="open-receipt"]')).toHaveCount(1);
+  await editedItem.locator('[data-action="open-receipt"]').click();
+  const receiptModal = page.locator('#modal-root .modal');
+  await expect(receiptModal).toContainText(QR_FN);
+  await receiptModal.locator('.modal-close').click();
+
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  const editedTx = state.transactions.find((t) => t.id === createdTx.id);
+  expect(editedTx.amount).toBe(4000);
+  expect(editedTx.category).toBe('Кафе и рестораны');
+  expect(editedTx.account_id).toBe(2);
+  expect(editedTx.card_id).toBeNull();
+  expect(editedTx.receipt_json.qr_raw).toBe(QR_STR);
+  expect(editedTx.receipt_json.fn).toBe(QR_FN);
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(10000);
+  expect(state.accounts.find((a) => a.name === 'Копилка').balance).toBe(46000);
+
+  // Удаление правленой операции возвращает баланс счёта.
+  await editedItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Чек-правка' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    return Number(st.accounts.find((a) => a.name === 'Копилка').balance) === 50000;
+  });
+
+  // 3a. Быстрая трата из «Карт» автоматически появляется в «Операциях» без дублей.
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="add-spend"]');
+  await expect(page.locator('#spend-form')).toBeVisible();
+  await expect(page.locator('#spend-category')).toHaveValue('Прочее');
+  await page.selectOption('#spend-category', 'Продукты');
+  await page.fill('#spend-form input[name="amount"]', '777');
+  await page.click('#spend-form button[type="submit"]');
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    return Boolean(card && Number(card.debt) === 5777);
+  });
+  await page.click('[data-tab="operations"]');
+  const spendItem = page.locator('.tx-item', { hasText: 'Продукты' });
+  await expect(spendItem).toHaveCount(1);
+  await expect(spendItem).toContainText('−777 ₽');
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.transactions.filter((t) => t.type === 'expense' && t.amount === 777).length).toBe(
+    1,
+  );
+  expect(state.cards.find((c) => c.name === 'Кредитка Альфа').debt).toBe(5777);
+  await spendItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Продукты' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    return (
+      Number(card.debt) === 5000 &&
+      st.transactions.filter((t) => t.amount === 777).length === 0
+    );
+  });
+
+  // 3b. Погашение из «Карт»: по умолчанию списание с основного НС → transfer в ленте.
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="pay"]');
+  await expect(page.locator('#pay-form')).toBeVisible();
+  await expect(page.locator('#pay-account')).toHaveValue('2');
+  await page.check('#pay-form input[name="mode"][value="partial"]');
+  await page.fill('#pay-form input[name="amount"]', '2000');
+  await page.click('#pay-form button[type="submit"]');
+  await expect(page.locator('#pay-form')).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    const acc = st.accounts.find((a) => a.name === 'Копилка');
+    return Number(card.debt) === 3000 && Number(acc.balance) === 48000;
+  });
+  await page.click('[data-tab="operations"]');
+  const payTransferItem = page.locator('.tx-item', { hasText: 'Копилка → Кредитка Альфа' });
+  await expect(payTransferItem).toHaveCount(1);
+  await expect(payTransferItem).toContainText('2 000 ₽');
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(
+    state.transactions.filter((t) => t.type === 'transfer' && t.amount === 2000).length,
+  ).toBe(1);
+  expect(state.transactions.find((t) => t.type === 'transfer' && t.amount === 2000).account_id).toBe(2);
+
+  await payTransferItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Копилка → Кредитка Альфа' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    const acc = st.accounts.find((a) => a.name === 'Копилка');
+    return Number(card.debt) === 5000 && Number(acc.balance) === 50000;
+  });
+
+  // 3c. Погашение «извне» создаёт income (пополнение карты) без списания счёта.
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="pay"]');
+  await expect(page.locator('#pay-account')).toHaveValue('2');
+  await page.selectOption('#pay-account', '');
+  await page.check('#pay-form input[name="mode"][value="partial"]');
+  await page.fill('#pay-form input[name="amount"]', '500');
+  await page.click('#pay-form button[type="submit"]');
+  await expect(page.locator('#pay-form')).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка Альфа');
+    const acc = st.accounts.find((a) => a.name === 'Копилка');
+    return Number(card.debt) === 4500 && Number(acc.balance) === 50000;
+  });
+  await page.click('[data-tab="operations"]');
+  const externalPayItem = page.locator('.tx-item', { hasText: 'Погашение: Кредитка Альфа' });
+  await expect(externalPayItem).toHaveCount(1);
+  await expect(externalPayItem).toContainText('+500 ₽');
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.transactions.filter((t) => t.type === 'income' && t.amount === 500).length).toBe(1);
+  expect(state.transactions.find((t) => t.type === 'income' && t.amount === 500).account_id).toBeNull();
+
+  await externalPayItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Погашение: Кредитка Альфа' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    return Number(st.cards.find((c) => c.name === 'Кредитка Альфа').debt) === 5000;
+  });
+
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
 });
 
 test('Чек: вставка QR в + Операция, проверка товаров по токену и карточка чека', async ({

@@ -790,6 +790,306 @@ try {
     'main.js: парольная фраза не сохраняется в открытом виде',
   );
 
+  /* 11. Сквозная бухгалтерия: новые поля, лимиты, редактирование и экранирование */
+  kv._reset();
+  const secAcc1 = (
+    await ledger.saveAccount({
+      name: '<img src=x onerror=alert(1)>',
+      type: 'savings',
+      balance: 10000,
+    })
+  ).account;
+  const secAcc2 = (
+    await ledger.saveAccount({ name: 'Дебет', type: 'debit', balance: 5000 })
+  ).account;
+  const secCard1 = (
+    await cardsLib.saveCard({
+      name: '<script>alert(1)</script>',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 1000,
+      cash_allowance: {
+        monthly_limit: 50000,
+        reset_type: 'calendar',
+        allowed_channels: 'both',
+      },
+    })
+  ).card;
+
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        id: 'x'.repeat(81),
+        type: 'expense',
+        amount: 10,
+        date: '2026-12-25',
+        account_id: secAcc2.id,
+      }),
+    'INVALID_ID',
+    'saveTransaction: слишком длинный id',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        id: 'missing-operation',
+        type: 'expense',
+        amount: 10,
+        date: '2026-12-25',
+        account_id: secAcc2.id,
+      }),
+    'NOT_FOUND',
+    'saveTransaction: редактирование несуществующей операции',
+  );
+  const secTx = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 100,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: secAcc2.id,
+  });
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        id: secTx.transaction.id,
+        month: '../../2026-12',
+        amount: 200,
+      }),
+    'INVALID_MONTH',
+    'saveTransaction edit: path traversal в month отклонён',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        from_card_id: 999,
+        to_account_id: secAcc1.id,
+      }),
+    'CARD_NOT_FOUND',
+    'transfer с карты: несуществующая карта отклонена',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        from_card_id: secCard1.id,
+        to_account_id: 999,
+      }),
+    'ACCOUNT_NOT_FOUND',
+    'transfer с карты: несуществующий счёт получателя отклонён',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        from_card_id: '1; DROP',
+        to_account_id: secAcc1.id,
+      }),
+    'INVALID_CARD',
+    'transfer с карты: инъекция в from_card_id отклонена',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        from_card_id: secCard1.id,
+        to_card_id: secCard1.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer: та же карта источник и получатель запрещена',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        account_id: secAcc2.id,
+        from_card_id: secCard1.id,
+        to_account_id: secAcc1.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer: два источника отклонены',
+  );
+
+  const secTransfer = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 500,
+    date: '2026-12-25',
+    from_card_id: secCard1.id,
+    to_account_id: secAcc1.id,
+  });
+  eq(secTransfer.transaction.from_card_id, secCard1.id, 'security transfer: from_card_id');
+  ok(
+    secTransfer.transaction.from_card_effect &&
+      secTransfer.transaction.from_card_effect.amount === 500,
+    'security transfer: from_card_effect сохранён',
+  );
+  let secState = await cardsLib.buildState();
+  eq(
+    secState.cards.find((c) => c.id === secCard1.id).debt,
+    1500,
+    'security transfer: долг карты 1500',
+  );
+  eq(
+    secState.cards.find((c) => c.id === secCard1.id).cash_allowance_used,
+    500,
+    'security transfer: лимит вывода 500',
+  );
+  eq(
+    secState.accounts.find((a) => a.id === secAcc1.id).balance,
+    10500,
+    'security transfer: баланс НС 10500',
+  );
+
+  ok(
+    !format.escapeHtml(secCard1.name).includes('<script'),
+    'XSS-карта: имя экранируется перед выводом',
+  );
+  ok(
+    !format.escapeHtml(secAcc1.name).includes('<img'),
+    'XSS-счёт: имя экранируется перед выводом',
+  );
+  const secMainSrc = read('webapp/src/main.js');
+  for (const marker of [
+    'esc(badge)',
+    'txBadgeLabel(tx)',
+    'from_card_id',
+    'data-action="edit-transaction"',
+    'tx-edit',
+    'esc(transactionSourceLabel(initialType))',
+    "txCategoryOptionsHtml('expense', 'Прочее')",
+  ]) {
+    ok(secMainSrc.includes(marker), `UI бухгалтерии: маркер ${marker}`);
+  }
+  ok(
+    !/innerHTML\s*=\s*[^;]*txBadgeLabel[^;]*\+[^;]*name/.test(secMainSrc),
+    'UI бухгалтерии: бейджи не вставляются в innerHTML без экранирования',
+  );
+
+  const beforeInvalidPay = JSON.stringify(kv._dump());
+  await rejectsCode(
+    () =>
+      cardsLib.payCard({
+        id: secCard1.id,
+        mode: 'partial',
+        amount: 100,
+        account_id: 999,
+      }),
+    'ACCOUNT_NOT_FOUND',
+    'payCard: несуществующий счёт списания отклонён',
+  );
+  await rejectsCode(
+    () =>
+      cardsLib.payCard({
+        id: secCard1.id,
+        mode: 'partial',
+        amount: 100,
+        account_id: 'bad;account',
+      }),
+    'INVALID_ACCOUNT',
+    'payCard: некорректный account_id отклонён',
+  );
+  eq(
+    JSON.stringify(kv._dump()),
+    beforeInvalidPay,
+    'payCard: невалидный счёт не пишет в KV',
+  );
+  await rejectsCode(
+    () =>
+      cardsLib.addSpending({
+        id: secCard1.id,
+        amount: 100,
+        category: '<script>alert(1)</script>',
+      }),
+    'INVALID_CATEGORY',
+    'addSpending: XSS-категория отклонена',
+  );
+  eq(
+    JSON.stringify(kv._dump()),
+    beforeInvalidPay,
+    'addSpending: невалидная категория не пишет в KV',
+  );
+
+  const secReceipt = {
+    qr_raw: TEST_QR,
+    items: [{ name: '<img src=x onerror=alert(1)>', price: 1, quantity: 1, sum: 1 }],
+    yadisk_path: 'app:/receipts/2026-12/sec.jpg',
+    merchant: '<script>alert(2)</script>',
+  };
+  const secReceiptTx = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 50,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: secAcc2.id,
+    receipt_json: secReceipt,
+  });
+  const secEdited = await ledger.saveTransaction({
+    id: secReceiptTx.transaction.id,
+    month: '2026-12',
+    type: 'expense',
+    amount: 60,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: secAcc2.id,
+  });
+  eq(
+    secEdited.transaction.receipt_json.yadisk_path,
+    secReceipt.yadisk_path,
+    'edit: yadisk_path чека сохранён',
+  );
+  eq(
+    secEdited.transaction.receipt_json.qr_raw,
+    TEST_QR,
+    'edit: строка QR чека сохранена',
+  );
+  ok(
+    secEdited.transaction.receipt_json.items[0].name.includes('<img'),
+    'edit: название товара сохранено как текст',
+  );
+  ok(
+    !format.escapeHtml(secEdited.transaction.receipt_json.items[0].name).includes('<img'),
+    'edit: название товара экранируется при выводе',
+  );
+
+  const secBackup = await cardsLib.buildBackup();
+  const badTransferBackup = JSON.parse(JSON.stringify(secBackup));
+  badTransferBackup.transactions = [
+    {
+      ...secTransfer.transaction,
+      id: 'bad-transfer-both-sources',
+      account_id: secAcc2.id,
+    },
+  ];
+  await rejectsCode(
+    () => cardsLib.restoreBackup(badTransferBackup),
+    'INVALID_BACKUP',
+    'restoreBackup: transfer с двумя источниками отклонён',
+  );
+  const badSameCardBackup = JSON.parse(JSON.stringify(secBackup));
+  badSameCardBackup.transactions = [
+    {
+      ...secTransfer.transaction,
+      id: 'bad-same-card',
+      to_account_id: null,
+      to_card_id: secCard1.id,
+    },
+  ];
+  await rejectsCode(
+    () => cardsLib.restoreBackup(badSameCardBackup),
+    'INVALID_BACKUP',
+    'restoreBackup: transfer на ту же карту отклонён',
+  );
+
   console.log(`ALL SECURITY TESTS PASSED (${checks} assertions)`);
 } finally {
   setMockFetch(null);

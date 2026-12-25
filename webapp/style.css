@@ -3150,7 +3150,8 @@ body.is-tg-miniapp .toast {
   color: var(--muted);
 }
 
-.tx-del {
+.tx-del,
+.tx-edit {
   width: 44px;
   height: 44px;
   min-width: 44px;

@@ -538,6 +538,539 @@ try {
   eq(bkState.accounts.find((a) => a.id === bkAcc.id).balance, 4000, 'restore+delete: счёт 4000');
   eq(bkState.cards.find((c) => c.id === bkCard.id).debt, 2000, 'restore+delete: долг 2000');
 
+  /* 3d. Перевод с кредитной карты на накопительный счёт (грейс-вывод) */
+  await resetEmptyCards();
+  const nsAcc = (
+    await ledger.saveAccount({
+      name: 'Накопительный',
+      type: 'savings',
+      balance: 10000,
+      is_primary_savings: true,
+    })
+  ).account;
+  const nsCard = (
+    await cardsLib.saveCard({
+      name: 'Т-Банк Кредитка',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 1000,
+      due_date: '2027-01-15',
+      cash_allowance: {
+        monthly_limit: 50000,
+        reset_type: 'calendar',
+        allowed_channels: 'both',
+      },
+    })
+  ).card;
+  const nsTx = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 5000,
+    date: '2026-12-25',
+    from_card_id: nsCard.id,
+    to_account_id: nsAcc.id,
+  });
+  eq(nsTx.transaction.from_card_id, nsCard.id, 'transfer с карты: from_card_id');
+  eq(nsTx.transaction.account_id, null, 'transfer с карты: account_id null');
+  eq(nsTx.transaction.card_effect, null, 'transfer с карты: card_effect получателя null');
+  ok(
+    nsTx.transaction.from_card_effect && nsTx.transaction.from_card_effect.v === 1,
+    'transfer с карты: from_card_effect сохранён',
+  );
+  let nsState = await cardsLib.buildState();
+  let nsCardNow = nsState.cards.find((c) => c.id === nsCard.id);
+  eq(nsCardNow.debt, 6000, 'transfer с карты: долг вырос до 6000');
+  eq(nsCardNow.cash_allowance_used, 5000, 'transfer с карты: лимит вывода израсходован на 5000');
+  eq(nsCardNow.cash_allowance_remaining, 45000, 'transfer с карты: остаток лимита 45000');
+  eq(nsCardNow.due_date, '2027-04-04', 'transfer с карты: дедлайн по дате операции');
+  eq(
+    nsState.accounts.find((a) => a.id === nsAcc.id).balance,
+    15000,
+    'transfer с карты: накопительный счёт вырос до 15000',
+  );
+  const nsMonth = await ledger.getTransactionsMonth({ month: '2026-12' });
+  const nsSummary = money.summarizeTransactions(nsMonth.transactions);
+  eq(nsSummary.income, 0, 'transfer с карты: не доход в аналитике');
+  eq(nsSummary.expense, 0, 'transfer с карты: не расход в аналитике');
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        from_card_id: nsCard.id,
+        to_card_id: nsCard.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer с карты на ту же карту запрещён',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'transfer',
+        amount: 100,
+        date: '2026-12-25',
+        account_id: nsAcc.id,
+        from_card_id: nsCard.id,
+        to_account_id: nsAcc.id,
+      }),
+    'INVALID_SOURCE',
+    'transfer: нельзя указать и счёт, и карту списания',
+  );
+  await ledger.deleteTransaction({ id: nsTx.transaction.id, month: '2026-12' });
+  nsState = await cardsLib.buildState();
+  nsCardNow = nsState.cards.find((c) => c.id === nsCard.id);
+  eq(nsCardNow.debt, 1000, 'откат transfer с карты: долг 1000');
+  eq(nsCardNow.cash_allowance_used, 0, 'откат transfer с карты: лимит вывода 0');
+  eq(nsCardNow.due_date, '2027-01-15', 'откат transfer с карты: дедлайн восстановлен');
+  eq(
+    nsState.accounts.find((a) => a.id === nsAcc.id).balance,
+    10000,
+    'откат transfer с карты: счёт 10000',
+  );
+
+  /* 3e. Редактирование операции: смена суммы/счёта/карты, шарда и сохранение чека */
+  await resetEmptyCards();
+  const eAcc = (await ledger.saveAccount({ name: 'Дебет', type: 'debit', balance: 10000 })).account;
+  const eCard = (
+    await cardsLib.saveCard({
+      name: 'Кредитка для правки',
+      owner: 'me',
+      type: 'fixed_cycle',
+      statement_day: 10,
+      due_day: 20,
+      debt: 5000,
+    })
+  ).card;
+  const eReceipt = {
+    qr_raw: 't=20261225T1200&s=1500.00&fn=123&fd=456&fp=789&n=1',
+    items: [{ name: 'Хлеб', price: 50, quantity: 1, sum: 50 }],
+    yadisk_path: 'app:/receipts/2026-12/e1.jpg',
+    merchant: 'Пятёрочка',
+  };
+  const editOrig = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 1500,
+    category: 'Продукты',
+    merchant: 'Пятёрочка',
+    date: '2026-12-25',
+    account_id: eAcc.id,
+    receipt_json: eReceipt,
+  });
+  const editId = editOrig.transaction.id;
+  const editCreatedAt = editOrig.transaction.created_at;
+  eq(
+    editOrig.transaction.receipt_json.yadisk_path,
+    'app:/receipts/2026-12/e1.jpg',
+    'редактирование: исходный чек сохранён',
+  );
+  let eState = await cardsLib.buildState();
+  eq(
+    eState.accounts.find((a) => a.id === eAcc.id).balance,
+    8500,
+    'редактирование: исходный расход списал 1500',
+  );
+
+  const editSameMonth = await ledger.saveTransaction({
+    id: editId,
+    month: '2026-12',
+    type: 'expense',
+    amount: 2000,
+    category: 'Кафе и рестораны',
+    date: '2026-12-25',
+    account_id: eAcc.id,
+  });
+  eq(editSameMonth.ok, true, 'редактирование: ok');
+  eq(editSameMonth.edited, true, 'редактирование: edited=true');
+  eq(editSameMonth.transaction.id, editId, 'редактирование: id сохранён');
+  eq(editSameMonth.transaction.amount, 2000, 'редактирование: новая сумма 2000');
+  eq(
+    editSameMonth.transaction.category,
+    'Кафе и рестораны',
+    'редактирование: новая категория',
+  );
+  eq(
+    editSameMonth.transaction.merchant,
+    'Пятёрочка',
+    'редактирование: магазин сохранён из старой версии',
+  );
+  eq(editSameMonth.transaction.created_at, editCreatedAt, 'редактирование: created_at сохранён');
+  eq(
+    editSameMonth.transaction.receipt_json.qr_raw,
+    eReceipt.qr_raw,
+    'редактирование: receipt_json.qr_raw сохранён без повторной передачи',
+  );
+  eq(
+    editSameMonth.transaction.receipt_json.items.length,
+    1,
+    'редактирование: позиции чека сохранены',
+  );
+  eq(
+    editSameMonth.transaction.receipt_json.yadisk_path,
+    eReceipt.yadisk_path,
+    'редактирование: yadisk_path сохранён',
+  );
+  eState = await cardsLib.buildState();
+  eq(
+    eState.accounts.find((a) => a.id === eAcc.id).balance,
+    8000,
+    'редактирование: счёт пересчитан на 2000 (8000)',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.filter(
+      (t) => t.id === editId,
+    ).length,
+    1,
+    'редактирование: в месяце ровно одна запись',
+  );
+
+  const editMove = await ledger.saveTransaction({
+    id: editId,
+    month: '2026-12',
+    type: 'expense',
+    amount: 1200,
+    category: 'Маркетплейсы',
+    date: '2027-01-10',
+    card_id: eCard.id,
+  });
+  eq(editMove.month, '2027-01', 'редактирование: перенос в шард 2027-01');
+  eq(editMove.transaction.card_id, eCard.id, 'редактирование: новый источник — карта');
+  eq(editMove.transaction.account_id, null, 'редактирование: старый счёт очищен');
+  eq(
+    editMove.transaction.receipt_json.yadisk_path,
+    eReceipt.yadisk_path,
+    'редактирование: чек сохранён при смене месяца и карты',
+  );
+  eq(
+    editMove.transaction.receipt_json.items.length,
+    1,
+    'редактирование: товары чека сохранены при переносе',
+  );
+  eState = await cardsLib.buildState();
+  eq(
+    eState.accounts.find((a) => a.id === eAcc.id).balance,
+    10000,
+    'редактирование: старый эффект счёта откатан (10000)',
+  );
+  eq(
+    eState.cards.find((c) => c.id === eCard.id).debt,
+    6200,
+    'редактирование: новый расход по карте увеличил долг до 6200',
+  );
+  const decIds = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.map(
+    (t) => t.id,
+  );
+  ok(!decIds.includes(editId), 'редактирование: старой записи в декабре нет');
+  const janIds = (await ledger.getTransactionsMonth({ month: '2027-01' })).transactions.map(
+    (t) => t.id,
+  );
+  ok(janIds.includes(editId), 'редактирование: новая запись в январе');
+
+  // Компенсирующий откат при сбое записи нового шарда.
+  const failOrig = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 700,
+    category: 'Прочее',
+    merchant: 'Сбой',
+    date: '2026-12-25',
+    account_id: eAcc.id,
+    receipt_json: eReceipt,
+  });
+  eState = await cardsLib.buildState();
+  eq(
+    eState.accounts.find((a) => a.id === eAcc.id).balance,
+    9300,
+    'правка при сбое: исходный расход 700 списан (9300)',
+  );
+  failNext('compareAndSwap', (key) => key === 'cardminder:tx:2026-12');
+  let editError = null;
+  try {
+    await ledger.saveTransaction({
+      id: failOrig.transaction.id,
+      month: '2026-12',
+      type: 'expense',
+      amount: 900,
+      category: 'Прочее',
+      date: '2026-12-25',
+      account_id: eAcc.id,
+    });
+  } catch (err) {
+    editError = err;
+  }
+  ok(editError, 'правка при сбое: ошибка проброшена');
+  eState = await cardsLib.buildState();
+  eq(
+    eState.accounts.find((a) => a.id === eAcc.id).balance,
+    9300,
+    'правка при сбое: баланс счёта восстановлен (9300)',
+  );
+  const failRow = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.find(
+    (t) => t.id === failOrig.transaction.id,
+  );
+  ok(failRow, 'правка при сбое: старая операция на месте');
+  eq(failRow.amount, 700, 'правка при сбое: сумма старой версии 700');
+  eq(
+    failRow.receipt_json.yadisk_path,
+    eReceipt.yadisk_path,
+    'правка при сбое: чек старой версии сохранён',
+  );
+  await ledger.deleteTransaction({ id: editId, month: '2027-01' });
+  await ledger.deleteTransaction({ id: failOrig.transaction.id, month: '2026-12' });
+
+  /* 3f. Синхронизация payCard: счёт → transfer, извне → income, без дублей */
+  await resetEmptyCards();
+  const syncAcc = (
+    await ledger.saveAccount({
+      name: 'Копилка',
+      type: 'savings',
+      balance: 100000,
+      is_primary_savings: true,
+    })
+  ).account;
+  const syncCard = (
+    await cardsLib.saveCard({
+      name: 'Кредитка синхро',
+      owner: 'me',
+      type: 'fixed_cycle',
+      statement_day: 10,
+      due_day: 20,
+      debt: 10000,
+    })
+  ).card;
+  const payAccRes = await cardsLib.payCard({
+    id: syncCard.id,
+    mode: 'partial',
+    amount: 3000,
+    account_id: syncAcc.id,
+  });
+  eq(payAccRes.paid, 3000, 'payCard со счёта: paid 3000');
+  eq(payAccRes.card.debt, 7000, 'payCard со счёта: долг 7000');
+  eq(payAccRes.transaction.type, 'transfer', 'payCard со счёта: создан transfer');
+  eq(payAccRes.transaction.account_id, syncAcc.id, 'payCard со счёта: account_id');
+  eq(payAccRes.transaction.to_card_id, syncCard.id, 'payCard со счёта: to_card_id');
+  eq(
+    payAccRes.transaction.card_effect && payAccRes.transaction.card_effect.kind,
+    'repayment',
+    'payCard со счёта: card_effect.kind=repayment',
+  );
+  eq(payAccRes.history_entry.transaction_id, payAccRes.transaction.id, 'payCard: история связана с операцией');
+  let syncState = await cardsLib.buildState();
+  eq(
+    syncState.accounts.find((a) => a.id === syncAcc.id).balance,
+    97000,
+    'payCard со счёта: счёт списан до 97000',
+  );
+  let syncMonth = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions;
+  eq(syncMonth.length, 1, 'payCard со счёта: ровно одна запись в ленте');
+  eq(syncMonth[0].id, payAccRes.transaction.id, 'payCard со счёта: запись совпадает');
+  await ledger.deleteTransaction({ id: payAccRes.transaction.id, month: payAccRes.month });
+  syncState = await cardsLib.buildState();
+  eq(
+    syncState.accounts.find((a) => a.id === syncAcc.id).balance,
+    100000,
+    'удаление payCard-transfer: счёт восстановлен',
+  );
+  eq(
+    syncState.cards.find((c) => c.id === syncCard.id).debt,
+    10000,
+    'удаление payCard-transfer: долг восстановлен',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.length,
+    0,
+    'удаление payCard-transfer: лента пуста',
+  );
+
+  const payExt = await cardsLib.payCard({ id: syncCard.id, mode: 'partial', amount: 1000 });
+  eq(payExt.transaction.type, 'income', 'payCard извне: создан income');
+  eq(payExt.transaction.card_id, syncCard.id, 'payCard извне: card_id');
+  eq(payExt.transaction.account_id, null, 'payCard извне: account_id null');
+  eq(
+    payExt.transaction.card_effect && payExt.transaction.card_effect.kind,
+    'repayment',
+    'payCard извне: card_effect.kind=repayment',
+  );
+  syncState = await cardsLib.buildState();
+  eq(
+    syncState.cards.find((c) => c.id === syncCard.id).debt,
+    9000,
+    'payCard извне: долг 9000',
+  );
+  eq(
+    syncState.accounts.find((a) => a.id === syncAcc.id).balance,
+    100000,
+    'payCard извне: счёт не меняется',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.length,
+    1,
+    'payCard извне: одна запись без дублей',
+  );
+  await ledger.deleteTransaction({ id: payExt.transaction.id, month: payExt.month });
+  syncState = await cardsLib.buildState();
+  eq(
+    syncState.cards.find((c) => c.id === syncCard.id).debt,
+    10000,
+    'удаление payCard-income: долг восстановлен',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.length,
+    0,
+    'удаление payCard-income: лента пуста',
+  );
+
+  /* 3g. Синхронизация addSpending: автоматический expense и откат */
+  await resetEmptyCards();
+  const spendCard = (
+    await cardsLib.saveCard({
+      name: 'Карта трат',
+      owner: 'me',
+      type: 'fixed_cycle',
+      statement_day: 10,
+      due_day: 20,
+      debt: 1000,
+    })
+  ).card;
+  const spendRes = await cardsLib.addSpending({
+    id: spendCard.id,
+    amount: 500,
+    spend_date: '2026-12-25',
+    category: 'Продукты',
+  });
+  eq(spendRes.card.debt, 1500, 'addSpending: долг 1500');
+  eq(spendRes.transaction.type, 'expense', 'addSpending: создан expense');
+  eq(spendRes.transaction.card_id, spendCard.id, 'addSpending: card_id');
+  eq(spendRes.transaction.amount, 500, 'addSpending: сумма 500');
+  eq(spendRes.transaction.date, '2026-12-25', 'addSpending: дата операции');
+  eq(spendRes.transaction.category, 'Продукты', 'addSpending: выбранная категория');
+  ok(spendRes.transaction.card_effect, 'addSpending: card_effect сохранён');
+  let spMonth = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions;
+  eq(spMonth.length, 1, 'addSpending: одна запись в ленте (без дублей)');
+  await ledger.deleteTransaction({ id: spendRes.transaction.id, month: spendRes.month });
+  let spState = await cardsLib.buildState();
+  eq(
+    spState.cards.find((c) => c.id === spendCard.id).debt,
+    1000,
+    'удаление addSpending-expense: долг восстановлен',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.length,
+    0,
+    'удаление addSpending-expense: лента пуста',
+  );
+  const spendDefault = await cardsLib.addSpending({
+    id: spendCard.id,
+    amount: 100,
+    spend_date: '2026-12-25',
+  });
+  eq(spendDefault.transaction.category, 'Прочее', 'addSpending: категория по умолчанию Прочее');
+  await rejectsCode(
+    () => cardsLib.addSpending({ id: spendCard.id, amount: 100, category: 'Неизвестно' }),
+    'INVALID_CATEGORY',
+    'addSpending: неизвестная категория отклонена',
+  );
+  spState = await cardsLib.buildState();
+  eq(
+    spState.cards.find((c) => c.id === spendCard.id).debt,
+    1100,
+    'addSpending: ошибка категории не изменила долг',
+  );
+  eq(
+    (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.length,
+    1,
+    'addSpending: ошибка категории не создала запись',
+  );
+  await ledger.deleteTransaction({ id: spendDefault.transaction.id, month: spendDefault.month });
+
+  /* 3h. Бэкап/восстановление transfer с карты и старых записей */
+  await resetEmptyCards();
+  const bAcc = (
+    await ledger.saveAccount({ name: 'НС-бэкап', type: 'savings', balance: 20000 })
+  ).account;
+  const bCard = (
+    await cardsLib.saveCard({
+      name: 'Кредитка-бэкап',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 2000,
+      cash_allowance: { monthly_limit: 50000, reset_type: 'calendar', allowed_channels: 'both' },
+    })
+  ).card;
+  const bTx = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 1500,
+    date: '2026-12-25',
+    from_card_id: bCard.id,
+    to_account_id: bAcc.id,
+  });
+  const bBackup = await cardsLib.buildBackup();
+  const bBackupTx = bBackup.transactions.find((t) => t.id === bTx.transaction.id);
+  eq(bBackupTx.from_card_id, bCard.id, 'бэкап: from_card_id сохранён');
+  ok(
+    bBackupTx.from_card_effect && bBackupTx.from_card_effect.v === 1,
+    'бэкап: from_card_effect сохранён',
+  );
+  await resetEmptyCards();
+  await cardsLib.restoreBackup(bBackup);
+  let bState = await cardsLib.buildState();
+  eq(
+    bState.accounts.find((a) => a.id === bAcc.id).balance,
+    21500,
+    'restore: баланс НС 21500',
+  );
+  const bCardState = bState.cards.find((c) => c.id === bCard.id);
+  eq(bCardState.debt, 3500, 'restore: долг карты 3500');
+  eq(bCardState.cash_allowance_used, 1500, 'restore: лимит вывода 1500');
+  const bRestoredTx = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.find(
+    (t) => t.id === bTx.transaction.id,
+  );
+  eq(bRestoredTx.from_card_id, bCard.id, 'restore: from_card_id восстановлен');
+  eq(bRestoredTx.to_account_id, bAcc.id, 'restore: to_account_id восстановлен');
+  eq(bRestoredTx.from_card_effect.kind, undefined, 'restore: from_card_effect — расход');
+  eq(bRestoredTx.from_card_effect.card_type, 'floating_grace', 'restore: тип карты в эффекте');
+  await ledger.deleteTransaction({ id: bTx.transaction.id, month: '2026-12' });
+  bState = await cardsLib.buildState();
+  eq(
+    bState.accounts.find((a) => a.id === bAcc.id).balance,
+    20000,
+    'restore+delete: счёт 20000',
+  );
+  eq(
+    bState.cards.find((c) => c.id === bCard.id).debt,
+    2000,
+    'restore+delete: долг карты 2000',
+  );
+
+  // Старый бэкап без from_card_id/from_card_effect по-прежнему читается.
+  const legacyBackup = JSON.parse(JSON.stringify(bBackup));
+  legacyBackup.transactions = [
+    {
+      id: 'legacy-expense-1',
+      type: 'expense',
+      amount: 100,
+      currency: 'RUB',
+      category: 'Прочее',
+      merchant: 'Старая запись',
+      note: '',
+      date: '2026-12-20',
+      account_id: bAcc.id,
+      card_id: null,
+      to_account_id: null,
+      to_card_id: null,
+      receipt_json: null,
+      created_at: '2026-12-20T10:00:00.000Z',
+      updated_at: '2026-12-20T10:00:00.000Z',
+    },
+  ];
+  await cardsLib.restoreBackup(legacyBackup);
+  const legacyTx = (await ledger.getTransactionsMonth({ month: '2026-12' })).transactions.find(
+    (t) => t.id === 'legacy-expense-1',
+  );
+  ok(legacyTx, 'старый бэкап: операция восстановлена');
+  eq(legacyTx.from_card_id, null, 'старый бэкап: from_card_id=null');
+  eq(legacyTx.from_card_effect, null, 'старый бэкап: from_card_effect=null');
+
     /* 4. Помесячное шардирование, индекс и ленивая загрузка */
   await resetEmptyCards();
   const shAcc = (await ledger.saveAccount({ name: 'Основной', type: 'debit', balance: 100000 }))

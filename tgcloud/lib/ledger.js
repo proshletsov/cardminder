@@ -1,5 +1,5 @@
 // Бизнес-логика счетов и операций: валидация, связка с картами и балансами,
-// помесячные шарды операций и откат при удалении.
+// помесячные шарды операций, редактирование и откат при удалении.
 
 import { EndpointError } from 'sdk';
 import { mskDateString } from './dates.js';
@@ -7,6 +7,9 @@ import { round2 } from './format.js';
 import {
   ensureSeeded,
   getAccounts,
+  getCards,
+  saveAccounts,
+  saveCards,
   mutateAccounts,
   mutateCards,
   getTransactionsMonth as getTransactionsMonthData,
@@ -29,7 +32,9 @@ import {
   normalizeMonth,
   normalizeReceipt,
   summarizeTransactions,
+  monthOfDate,
 } from './money.js';
+import { applyAccountTransaction } from './posting.js';
 
 function bad(description, code) {
   return new EndpointError(description, { code });
@@ -41,6 +46,10 @@ function asRecord(value) {
 
 function hasOwn(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function clone(value) {
+  return value === undefined || value === null ? value : JSON.parse(JSON.stringify(value));
 }
 
 function requireMonthIfProvided(rawInput) {
@@ -117,133 +126,257 @@ export async function deleteAccount(rawInput) {
   });
 }
 
-async function applyAccountTransaction(tx, sign) {
-  // sign = 1 — прямое применение, -1 — откат.
-  const s = sign === -1 ? -1 : 1;
-  return mutateAccounts((accounts) => {
-    const find = (id) => accounts.findIndex((a) => a && Number(a.id) === Number(id));
-    const sourceIdx = tx.account_id != null ? find(tx.account_id) : -1;
-    const destIdx = tx.to_account_id != null ? find(tx.to_account_id) : -1;
-    const hasCardDest = tx.type === 'transfer' && tx.to_card_id != null;
-    if (tx.type === 'expense' && sourceIdx < 0) throw bad('Счёт не найден', 'ACCOUNT_NOT_FOUND');
-    if (tx.type === 'income' && sourceIdx < 0) throw bad('Счёт не найден', 'ACCOUNT_NOT_FOUND');
-    if (tx.type === 'transfer') {
-      if (sourceIdx < 0) throw bad('Счёт списания не найден', 'ACCOUNT_NOT_FOUND');
-      if (!hasCardDest && destIdx < 0) {
-        throw bad('Счёт зачисления не найден', 'ACCOUNT_NOT_FOUND');
-      }
+/* ---------------- Эффекты операций на карты ---------------- */
+
+/** Список эффектов карт, которые нужно откатить при удалении/редактировании записи. */
+function cardOperationsForRecord(tx) {
+  const ops = [];
+  const amount = round2(tx.amount);
+  if (tx.type === 'expense' && tx.card_id != null) {
+    ops.push({
+      cardId: Number(tx.card_id),
+      effect:
+        tx.card_effect && typeof tx.card_effect === 'object'
+          ? tx.card_effect
+          : { v: 1, amount, card_type: null },
+    });
+  } else if (tx.type === 'income' && tx.card_id != null) {
+    ops.push({
+      cardId: Number(tx.card_id),
+      effect:
+        tx.card_effect && typeof tx.card_effect === 'object'
+          ? tx.card_effect
+          : { v: 1, kind: 'repayment', amount },
+    });
+  } else if (tx.type === 'transfer') {
+    if (tx.from_card_id != null) {
+      ops.push({
+        cardId: Number(tx.from_card_id),
+        effect:
+          tx.from_card_effect && typeof tx.from_card_effect === 'object'
+            ? tx.from_card_effect
+            : { v: 1, amount, card_type: null },
+      });
     }
-    const nextAccounts = accounts.map((a) => ({ ...a }));
-    const amount = round2(tx.amount);
-    if (tx.type === 'expense') {
-      nextAccounts[sourceIdx].balance = round2(
-        (Number(nextAccounts[sourceIdx].balance) || 0) - s * amount,
-      );
-      nextAccounts[sourceIdx].updated_at = new Date().toISOString();
-    } else if (tx.type === 'income') {
-      nextAccounts[sourceIdx].balance = round2(
-        (Number(nextAccounts[sourceIdx].balance) || 0) + s * amount,
-      );
-      nextAccounts[sourceIdx].updated_at = new Date().toISOString();
-    } else if (tx.type === 'transfer') {
-      nextAccounts[sourceIdx].balance = round2(
-        (Number(nextAccounts[sourceIdx].balance) || 0) - s * amount,
-      );
-      if (destIdx >= 0) {
-        nextAccounts[destIdx].balance = round2(
-          (Number(nextAccounts[destIdx].balance) || 0) + s * amount,
-        );
-      }
-      const now = new Date().toISOString();
-      nextAccounts[sourceIdx].updated_at = now;
-      if (destIdx >= 0) nextAccounts[destIdx].updated_at = now;
+    if (tx.to_card_id != null) {
+      ops.push({
+        cardId: Number(tx.to_card_id),
+        effect:
+          tx.card_effect && typeof tx.card_effect === 'object'
+            ? tx.card_effect
+            : { v: 1, kind: 'repayment', amount },
+      });
     }
-    const affected = [];
-    if (sourceIdx >= 0) affected.push(decorateAccount(nextAccounts[sourceIdx]));
-    if (destIdx >= 0) affected.push(decorateAccount(nextAccounts[destIdx]));
-    return { nextAccounts, result: { accounts: affected } };
-  });
+  }
+  return ops;
 }
 
-async function rollbackCardMutation(cardId, effect) {
-  return mutateCards((currentCards) => {
-    const idx = currentCards.findIndex((c) => c && Number(c.id) === Number(cardId));
-    if (idx < 0) return { result: { card: null, missing: true } };
-    const reverted = reverseCardSpendingEffect(currentCards[idx], effect);
+/** Откатывает карточные эффекты записи (по сохранённым card_effect). */
+async function revertCardEffects(tx) {
+  const ops = cardOperationsForRecord(tx);
+  if (!ops.length) return { cards: [] };
+  const res = await mutateCards((currentCards) => {
+    const nextCards = currentCards.slice();
+    const affected = [];
+    for (const op of ops) {
+      const idx = nextCards.findIndex((c) => c && Number(c.id) === op.cardId);
+      if (idx < 0) continue;
+      const reverted = reverseCardSpendingEffect(nextCards[idx], op.effect);
+      nextCards[idx] = reverted;
+      affected.push(reverted);
+    }
+    return { nextCards, result: { cards: affected } };
+  });
+  return { cards: (res && Array.isArray(res.cards) ? res.cards : []).map(clone) };
+}
+
+/** Применяет карточные эффекты новой/изменённой операции и возвращает card_effect. */
+async function applyCardEffects(tx) {
+  const date = tx.date || mskDateString();
+  const hasExpenseCard = tx.type === 'expense' && tx.card_id != null;
+  const hasIncomeCard = tx.type === 'income' && tx.card_id != null;
+  const hasTransferFrom = tx.type === 'transfer' && tx.from_card_id != null;
+  const hasTransferTo = tx.type === 'transfer' && tx.to_card_id != null;
+  if (!hasExpenseCard && !hasIncomeCard && !hasTransferFrom && !hasTransferTo) {
+    return { card_effect: null, from_card_effect: null, cards: [] };
+  }
+  const res = await mutateCards((currentCards) => {
+    let nextCards = currentCards.slice();
+    let cardEffect = null;
+    let fromCardEffect = null;
+    const affected = [];
+    if (hasExpenseCard) {
+      const computed = applySpendingToCards(
+        nextCards,
+        {
+          id: Number(tx.card_id),
+          amount: tx.amount,
+          spend_date: date,
+          operation_type: 'purchase',
+        },
+        date,
+      );
+      cardEffect = computed.result.card_effect;
+      nextCards = computed.nextCards;
+      affected.push(computed.result.card);
+    } else if (hasIncomeCard) {
+      const computed = applyCardRepaymentToCards(
+        nextCards,
+        { id: Number(tx.card_id), amount: tx.amount, mode: 'partial' },
+        date,
+      );
+      cardEffect = computed.result.card_effect;
+      nextCards = computed.nextCards;
+      affected.push(computed.result.card);
+    } else {
+      if (hasTransferFrom) {
+        const computed = applySpendingToCards(
+          nextCards,
+          {
+            id: Number(tx.from_card_id),
+            amount: tx.amount,
+            spend_date: date,
+            operation_type: 'transfer',
+          },
+          date,
+        );
+        fromCardEffect = computed.result.card_effect;
+        nextCards = computed.nextCards;
+        affected.push(computed.result.card);
+      }
+      if (hasTransferTo) {
+        const computed = applyCardRepaymentToCards(
+          nextCards,
+          { id: Number(tx.to_card_id), amount: tx.amount, mode: 'partial' },
+          date,
+        );
+        cardEffect = computed.result.card_effect;
+        nextCards = computed.nextCards;
+        affected.push(computed.result.card);
+      }
+    }
     return {
-      nextCards: currentCards.map((c, i) => (i === idx ? reverted : c)),
-      result: { card: reverted, missing: false },
+      nextCards,
+      result: {
+        card_effect: cardEffect,
+        from_card_effect: fromCardEffect,
+        cards: affected,
+      },
     };
   });
+  return {
+    card_effect: res && res.card_effect ? res.card_effect : null,
+    from_card_effect: res && res.from_card_effect ? res.from_card_effect : null,
+    cards: res && Array.isArray(res.cards) ? res.cards : [],
+  };
+}
+
+function prepareEditInput(input, existing) {
+  const cleaned = { ...input };
+  const type = hasOwn(input, 'type') ? String(input.type) : existing.type;
+  const typeChanged = hasOwn(input, 'type') && String(input.type) !== existing.type;
+  if (type === 'expense' || type === 'income') {
+    if (typeChanged || hasOwn(input, 'card_id') || hasOwn(input, 'account_id')) {
+      if (!hasOwn(input, 'card_id')) cleaned.card_id = null;
+      if (!hasOwn(input, 'account_id')) cleaned.account_id = null;
+    }
+  } else if (type === 'transfer') {
+    if (typeChanged || hasOwn(input, 'account_id') || hasOwn(input, 'from_card_id')) {
+      if (!hasOwn(input, 'account_id')) cleaned.account_id = null;
+      if (!hasOwn(input, 'from_card_id')) cleaned.from_card_id = null;
+    }
+    if (typeChanged || hasOwn(input, 'to_account_id') || hasOwn(input, 'to_card_id')) {
+      if (!hasOwn(input, 'to_account_id')) cleaned.to_account_id = null;
+      if (!hasOwn(input, 'to_card_id')) cleaned.to_card_id = null;
+    }
+  }
+  if (type !== 'transfer') {
+    cleaned.to_account_id = null;
+    cleaned.to_card_id = null;
+    cleaned.from_card_id = null;
+  }
+  return cleaned;
 }
 
 export async function saveTransaction(rawInput) {
   const input = asRecord(rawInput);
-  const seeded = await ensureSeeded();
-  const cards = Array.isArray(seeded.cards) ? seeded.cards : [];
-  const accounts = Array.isArray(seeded.accounts) ? seeded.accounts : [];
-  const tx = normalizeTransactionInput(input, {
-    cards,
-    accounts,
-    id: input.id && typeof input.id === 'string' ? input.id.trim().slice(0, 80) : undefined,
-  });
+  await ensureSeeded();
+  const cards = clone(await getCards());
+  const accounts = clone(await getAccounts());
+  const rawIdCandidate =
+    input.id !== undefined && input.id !== null ? String(input.id).trim() : '';
+  if (rawIdCandidate.length > 80) throw bad('Некорректный id операции', 'INVALID_ID');
+  const rawId = rawIdCandidate;
 
-  const isCardExpense = tx.type === 'expense' && tx.card_id != null;
-  const isCardIncome = tx.type === 'income' && tx.card_id != null;
-  const isCardTransfer = tx.type === 'transfer' && tx.to_card_id != null;
-  const targetCardId = isCardExpense
-    ? Number(tx.card_id)
-    : isCardIncome
-      ? Number(tx.card_id)
-      : isCardTransfer
-        ? Number(tx.to_card_id)
-        : null;
-  const affectsAccount = tx.account_id != null;
-
-  let cardEffect = null;
-  let affectedCard = null;
-  if (targetCardId != null) {
-    const cardResult = await mutateCards((currentCards) => {
-      if (isCardExpense) {
-        const computed = applySpendingToCards(
-          currentCards,
-          {
-            id: targetCardId,
-            amount: tx.amount,
-            spend_date: tx.date,
-            operation_type: 'purchase',
-          },
-          tx.date,
-        );
-        cardEffect = computed.result.card_effect;
-        return { nextCards: computed.nextCards, result: { card: computed.result.card } };
-      }
-      const idx = currentCards.findIndex((c) => c && Number(c.id) === targetCardId);
-      if (idx < 0) {
-        throw bad(
-          tx.type === 'income' ? 'Карта зачисления не найдена' : 'Карта получателя не найдена',
-          'CARD_NOT_FOUND',
-        );
-      }
-      const computed = applyCardRepaymentToCards(
-        currentCards,
-        { id: targetCardId, amount: tx.amount, mode: 'partial' },
-        tx.date,
-      );
-      cardEffect = computed.result.card_effect;
-      return { nextCards: computed.nextCards, result: { card: computed.result.card } };
-    });
-    affectedCard = cardResult && cardResult.card ? cardResult.card : null;
+  let existing = null;
+  let existingMonth = '';
+  if (rawId) {
+    const requestedMonth = requireMonthIfProvided(rawInput);
+    const found = await getTransactionById(rawId, requestedMonth);
+    if (!found) throw bad('Операция не найдена', 'NOT_FOUND');
+    existing = found.transaction;
+    existingMonth = found.month;
   }
 
-  let accountResult = null;
-  if (affectsAccount) {
+  const normalizedInput = existing ? prepareEditInput(input, existing) : input;
+  const tx = normalizeTransactionInput(normalizedInput, {
+    cards,
+    accounts,
+    id: existing ? existing.id : undefined,
+    base: existing || null,
+  });
+
+  if (!existing) {
+    const applied = await applyCardEffects(tx);
+    const rollbackProvider = () => ({
+      ...tx,
+      card_effect: applied.card_effect,
+      from_card_effect: applied.from_card_effect,
+    });
+    let accountResult = null;
     try {
       accountResult = await applyAccountTransaction(tx, 1);
     } catch (err) {
-      if (targetCardId != null && cardEffect) {
+      if (applied.card_effect || applied.from_card_effect) {
         try {
-          await rollbackCardMutation(targetCardId, cardEffect);
+          await revertCardEffects(rollbackProvider());
+        } catch (rollbackErr) {
+          console.error('saveTransaction rollback card failed', rollbackErr);
+        }
+      }
+      throw err;
+    }
+    const record = {
+      ...tx,
+      card_effect: applied.card_effect,
+      from_card_effect: applied.from_card_effect,
+    };
+    try {
+      const added = await addTransactionRecord(record);
+      const result = {
+        ok: true,
+        transaction: added.transaction,
+        month: added.month,
+      };
+      if (applied.cards.length) {
+        result.card = applied.cards[applied.cards.length - 1];
+        result.cards = applied.cards;
+      }
+      if (accountResult && accountResult.accounts && accountResult.accounts.length) {
+        result.accounts = accountResult.accounts;
+      }
+      return result;
+    } catch (err) {
+      if (accountResult && accountResult.accounts && accountResult.accounts.length) {
+        try {
+          await applyAccountTransaction(tx, -1);
+        } catch (rollbackErr) {
+          console.error('saveTransaction rollback account failed', rollbackErr);
+        }
+      }
+      if (applied.card_effect || applied.from_card_effect) {
+        try {
+          await revertCardEffects(rollbackProvider());
         } catch (rollbackErr) {
           console.error('saveTransaction rollback card failed', rollbackErr);
         }
@@ -252,31 +385,79 @@ export async function saveTransaction(rawInput) {
     }
   }
 
-  const record = { ...tx, card_effect: cardEffect };
+  /* Редактирование существующей операции: откат старого эффекта → применение нового */
+  const cardsBefore = clone(await getCards());
+  const accountsBefore = clone(await getAccounts());
+  const newMonth = monthOfDate(tx.date);
   try {
-    const added = await addTransactionRecord(record);
+    await revertCardEffects(existing);
+    await applyAccountTransaction(existing, -1);
+    const applied = await applyCardEffects(tx);
+    const accountResult = await applyAccountTransaction(tx, 1);
+    const nowIso = new Date().toISOString();
+    const newRecord = {
+      ...tx,
+      id: existing.id,
+      card_effect: applied.card_effect,
+      from_card_effect: applied.from_card_effect,
+      created_at: existing.created_at || tx.created_at || nowIso,
+      updated_at: nowIso,
+    };
+    let saved;
+    let savedMonth;
+    if (newMonth === existingMonth) {
+      saved = await updateTransactionRecord(newRecord, existingMonth);
+      if (!saved) throw bad('Операция не найдена', 'NOT_FOUND');
+      savedMonth = saved.month;
+    } else {
+      const removed = await removeTransactionRecord(existing.id, existingMonth);
+      if (!removed) throw bad('Операция не найдена', 'NOT_FOUND');
+      const added = await addTransactionRecord(newRecord);
+      saved = added;
+      savedMonth = added.month;
+    }
     const result = {
       ok: true,
-      transaction: added.transaction,
-      month: added.month,
+      edited: true,
+      transaction: saved && saved.transaction ? saved.transaction : newRecord,
+      month: savedMonth || newMonth,
     };
-    if (affectedCard) result.card = affectedCard;
-    if (accountResult) result.accounts = accountResult.accounts;
+    if (applied.cards.length) {
+      result.card = applied.cards[applied.cards.length - 1];
+      result.cards = applied.cards;
+    }
+    if (accountResult && accountResult.accounts && accountResult.accounts.length) {
+      result.accounts = accountResult.accounts;
+    }
     return result;
   } catch (err) {
-    if (accountResult) {
-      try {
-        await applyAccountTransaction(tx, -1);
-      } catch (rollbackErr) {
-        console.error('saveTransaction rollback account failed', rollbackErr);
-      }
+    try {
+      await saveCards(cardsBefore);
+    } catch (rollbackErr) {
+      console.error('saveTransaction edit rollback cards failed', rollbackErr);
     }
-    if (targetCardId != null && cardEffect) {
-      try {
-        await rollbackCardMutation(targetCardId, cardEffect);
-      } catch (rollbackErr) {
-        console.error('saveTransaction rollback card failed', rollbackErr);
+    try {
+      await saveAccounts(accountsBefore);
+    } catch (rollbackErr) {
+      console.error('saveTransaction edit rollback accounts failed', rollbackErr);
+    }
+    try {
+      if (newMonth !== existingMonth) {
+        try {
+          await removeTransactionRecord(existing.id, newMonth);
+        } catch (removeErr) {
+          /* записи в новом месяце могло ещё не быть */
+        }
+        const foundOld = await getTransactionById(existing.id, existingMonth);
+        if (foundOld) await updateTransactionRecord(existing, existingMonth);
+        else await addTransactionRecord(existing);
+      } else {
+        const foundOld = await getTransactionById(existing.id, existingMonth);
+        if (foundOld) await updateTransactionRecord(existing, existingMonth);
+        else await addTransactionRecord(existing);
       }
+    } catch (rollbackErr) {
+      console.error('saveTransaction edit rollback record failed', rollbackErr);
     }
     throw err;
   }
@@ -292,32 +473,11 @@ export async function deleteTransaction(rawInput) {
   // Сначала убираем запись, затем откатываем эффект. При сбое отката возвращаем запись.
   const removed = await removeTransactionRecord(id, found.month);
   if (!removed) throw bad('Операция не найдена', 'NOT_FOUND');
-  let affectedCard = null;
-  let affectedAccounts = null;
-  const cardId =
-    tx.type === 'expense'
-      ? tx.card_id
-      : tx.type === 'income'
-        ? tx.card_id
-        : tx.type === 'transfer'
-          ? tx.to_card_id
-          : null;
-  const isRepayment = tx.type === 'income' || (tx.type === 'transfer' && tx.to_card_id != null);
-  const affectsAccount = tx.account_id != null;
+  let cardResult = { cards: [] };
+  let accountResult = { accounts: [] };
   try {
-    if (cardId != null) {
-      const effect =
-        tx.card_effect ||
-        (isRepayment
-          ? { v: 1, kind: 'repayment', amount: tx.amount }
-          : { amount: tx.amount, card_type: null });
-      const result = await rollbackCardMutation(cardId, effect);
-      affectedCard = result && result.card ? result.card : null;
-    }
-    if (affectsAccount) {
-      const result = await applyAccountTransaction(tx, -1);
-      affectedAccounts = result.accounts;
-    }
+    cardResult = await revertCardEffects(tx);
+    accountResult = await applyAccountTransaction(tx, -1);
   } catch (err) {
     try {
       await addTransactionRecord(tx);
@@ -332,8 +492,9 @@ export async function deleteTransaction(rawInput) {
     id,
     month: found.month,
     transaction: tx,
-    card: affectedCard,
-    accounts: affectedAccounts,
+    card: cardResult.cards.length ? cardResult.cards[cardResult.cards.length - 1] : null,
+    cards: cardResult.cards,
+    accounts: accountResult.accounts,
   };
 }
 
@@ -376,3 +537,5 @@ export async function updateTransactionReceipt(rawInput) {
   if (!res) throw bad('Операция не найдена', 'NOT_FOUND');
   return { ok: true, transaction: res.transaction, month: res.month };
 }
+
+export { applyAccountTransaction };

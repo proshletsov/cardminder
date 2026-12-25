@@ -5649,11 +5649,21 @@ import {
       return acc ? '→ ' + acc.name : 'Счёт удалён';
     }
     if (tx.type === 'transfer') {
-      const from = tx.account_id != null ? findAccount(tx.account_id) : null;
+      const fromCard = tx.from_card_id != null ? getCard(tx.from_card_id) : null;
+      const fromAcc = tx.account_id != null ? findAccount(tx.account_id) : null;
       const toCard = tx.to_card_id != null ? getCard(tx.to_card_id) : null;
       const toAcc = tx.to_account_id != null ? findAccount(tx.to_account_id) : null;
-      const toName = toCard ? toCard.name : toAcc ? toAcc.name : 'Счёт удалён';
-      return (from ? from.name : 'Счёт удалён') + ' → ' + toName;
+      const fromName = fromCard
+        ? '💳 ' + fromCard.name
+        : fromAcc
+          ? fromAcc.name
+          : 'Счёт удалён';
+      const toName = toCard
+        ? (tx.from_card_id != null ? '💳 ' : '') + toCard.name
+        : toAcc
+          ? (tx.from_card_id != null ? '🏦 ' : '') + toAcc.name
+          : 'Счёт удалён';
+      return fromName + ' → ' + toName;
     }
     const acc = tx.account_id != null ? findAccount(tx.account_id) : null;
     return acc ? acc.name : 'Счёт удалён';
@@ -5665,6 +5675,15 @@ import {
       return 'Погашение: ' + (card ? card.name : 'карта удалена');
     }
     if (tx.type === 'transfer') {
+      if (tx.from_card_id != null) {
+        const fromCard = getCard(tx.from_card_id);
+        const toCard = tx.to_card_id != null ? getCard(tx.to_card_id) : null;
+        const toAcc = tx.to_account_id != null ? findAccount(tx.to_account_id) : null;
+        const fromLabel = fromCard ? '💳 ' + fromCard.name : '💳 карта удалена';
+        if (toAcc) return fromLabel + ' → 🏦 ' + toAcc.name;
+        if (toCard) return fromLabel + ' → 💳 ' + toCard.name;
+        return fromLabel + ' → получатель удалён';
+      }
       return txSourceLabel(tx);
     }
     return '';
@@ -5706,6 +5725,11 @@ import {
           esc(String(tx.date || '').slice(0, 7)) +
           '" aria-label="Открыть чек">🧾</button>'
         : '') +
+      '<button type="button" class="icon-btn tx-edit" data-action="edit-transaction" data-id="' +
+      esc(String(tx.id)) +
+      '" data-month="' +
+      esc(String(tx.date || '').slice(0, 7)) +
+      '" aria-label="Редактировать операцию">✏️</button>' +
       '<button type="button" class="icon-btn danger tx-del" data-action="delete-transaction" data-id="' +
       esc(String(tx.id)) +
       '" data-month="' +
@@ -5958,8 +5982,10 @@ import {
     );
   }
 
-  function txCardsOptionsHtml(selected, label) {
-    const cards = Array.isArray(state.data.cards) ? state.data.cards : [];
+  function txCardsOptionsHtml(selected, label, excludeCardId) {
+    const cards = (Array.isArray(state.data.cards) ? state.data.cards : []).filter(function (c) {
+      return c && (excludeCardId == null || Number(c.id) !== Number(excludeCardId));
+    });
     if (!cards.length) return '';
     let html = '<optgroup label="' + esc(label) + '">';
     cards.forEach(function (c) {
@@ -6006,7 +6032,10 @@ import {
 
   function txSourceOptionsHtml(type, selected) {
     if (type === 'transfer') {
-      return txAccountsOptionsHtml(selected, null, 'Счёт списания') || '<option value="">Нет счетов</option>';
+      let transferHtml = '';
+      transferHtml += txCardsOptionsHtml(selected, 'Кредитные карты (списание)');
+      transferHtml += txAccountsOptionsHtml(selected, null, 'Счёт списания');
+      return transferHtml || '<option value="">Нет карт и счетов</option>';
     }
     let html = '';
     if (type === 'income') {
@@ -6020,11 +6049,20 @@ import {
     return html;
   }
 
-  function txDestinationOptionsHtml(selected, excludeAccountId) {
+  function txDestinationOptionsHtml(selected, excludeAccountId, excludeCardId) {
     let html = txAccountsOptionsHtml(selected, excludeAccountId, 'Счёт зачисления');
-    html += txCardsOptionsHtml(selected, 'Кредитная карта (погашение долга)');
+    html += txCardsOptionsHtml(selected, 'Кредитная карта (погашение долга)', excludeCardId);
     if (!html) html = '<option value="">Нет доступных счетов и карт</option>';
     return html;
+  }
+
+  function txSourceExcludes(source) {
+    const acc = /^account:(\d+)$/.exec(String(source || ''));
+    const card = /^card:(\d+)$/.exec(String(source || ''));
+    return {
+      excludeAccountId: acc ? Number(acc[1]) : null,
+      excludeCardId: card ? Number(card[1]) : null,
+    };
   }
 
   function txCategoryOptionsHtml(type, selected) {
@@ -6048,7 +6086,7 @@ import {
 
   function transactionSourceLabel(type) {
     if (type === 'income') return 'Счёт / Карта зачисления';
-    if (type === 'transfer') return 'Откуда (счёт)';
+    if (type === 'transfer') return 'Откуда (счёт или кредитная карта)';
     return 'Карта или счёт';
   }
 
@@ -6057,7 +6095,7 @@ import {
       return 'Для дохода выберите счёт (баланс увеличится) или кредитную карту (долг уменьшится — погашение).';
     }
     if (type === 'transfer') {
-      return 'Перевод со счёта на другой счёт или на кредитную карту (погашение долга).';
+      return 'Перевод со счёта или кредитной карты на другой счёт либо карту. С карты — долг вырастет, лимит вывода в грейс спишется.';
     }
     return 'Для расхода выберите кредитную карту (долг вырастет) или счёт (баланс уменьшится).';
   }
@@ -6086,8 +6124,12 @@ import {
       if (type === 'transfer') {
         const current = toSel.value || '';
         const source = sourceSel ? sourceSel.value || '' : '';
-        const m = /^account:(\d+)$/.exec(source);
-        toSel.innerHTML = txDestinationOptionsHtml(current, m ? Number(m[1]) : null);
+        const ex = txSourceExcludes(source);
+        toSel.innerHTML = txDestinationOptionsHtml(
+          current,
+          ex.excludeAccountId,
+          ex.excludeCardId,
+        );
       } else {
         toSel.innerHTML = '<option value="">—</option>';
       }
@@ -6106,8 +6148,14 @@ import {
     if (!toSel) return;
     const current = toSel.value || '';
     const source = sourceSel ? sourceSel.value || '' : '';
-    const m = /^account:(\d+)$/.exec(source);
-    toSel.innerHTML = txDestinationOptionsHtml(current, m ? Number(m[1]) : null);
+    const ex = txSourceExcludes(source);
+    const nextHtml = txDestinationOptionsHtml(
+      current,
+      ex.excludeAccountId,
+      ex.excludeCardId,
+    );
+    toSel.innerHTML = nextHtml;
+    if (current && !toSel.value) toSel.value = '';
   }
 
   let qrDecoderPromise = null;
@@ -6962,51 +7010,118 @@ import {
     }
   }
 
-  function openTransactionModal() {
+  function openTransactionModal(existing) {
     if (!state.data) return;
     stopReceiptScanner();
     state.pendingReceipt = null;
     state.receiptDetailsLoading = false;
     state.receiptDetailsError = '';
+    const editing = Boolean(existing && existing.id);
     const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
     const cards = Array.isArray(state.data.cards) ? state.data.cards : [];
-    const defaultType = 'expense';
-    const defaultSource =
-      cards.length > 0
-        ? 'card:' + cards[0].id
-        : accounts.length > 0
-          ? 'account:' + accounts[0].id
-          : '';
+    const rawType = editing ? String(existing.type || 'expense') : 'expense';
+    const initialType =
+      rawType === 'income' || rawType === 'transfer' || rawType === 'expense' ? rawType : 'expense';
+    let defaultSource = '';
+    if (editing) {
+      if (initialType === 'transfer') {
+        if (existing.from_card_id != null) defaultSource = 'card:' + existing.from_card_id;
+        else if (existing.account_id != null) defaultSource = 'account:' + existing.account_id;
+      } else if (existing.card_id != null) {
+        defaultSource = 'card:' + existing.card_id;
+      } else if (existing.account_id != null) {
+        defaultSource = 'account:' + existing.account_id;
+      }
+    }
+    if (!defaultSource) {
+      defaultSource =
+        cards.length > 0
+          ? 'card:' + cards[0].id
+          : accounts.length > 0
+            ? 'account:' + accounts[0].id
+            : '';
+    }
+    let defaultTo = '';
+    if (editing && initialType === 'transfer') {
+      if (existing.to_card_id != null) defaultTo = 'card:' + existing.to_card_id;
+      else if (existing.to_account_id != null) defaultTo = 'account:' + existing.to_account_id;
+    }
+    const excludes = txSourceExcludes(defaultSource);
     const noSources = !accounts.length && !cards.length;
+    const amountValue = editing && existing.amount != null ? String(existing.amount) : '';
+    const dateValue = editing && existing.date ? String(existing.date).slice(0, 10) : todayStr();
+    const merchantValue = editing ? String(existing.merchant || '') : '';
+    const noteValue = editing ? String(existing.note || '') : '';
+    const categoryValue = editing ? String(existing.category || '') : '';
+    const typeOptions = TRANSACTION_TYPES_UI.map(function (t) {
+      return (
+        '<option value="' +
+        t.value +
+        '"' +
+        (t.value === initialType ? ' selected' : '') +
+        '>' +
+        esc(t.label) +
+        '</option>'
+      );
+    }).join('');
+    const toOptions =
+      initialType === 'transfer'
+        ? txDestinationOptionsHtml(defaultTo, excludes.excludeAccountId, excludes.excludeCardId)
+        : '<option value="">—</option>';
+    const editAttrs = editing
+      ? ' data-id="' +
+        esc(String(existing.id)) +
+        '" data-month="' +
+        esc(String(existing.date || '').slice(0, 7)) +
+        '"'
+      : '';
+    const receiptPreserveHint =
+      editing && existing.receipt_json
+        ? '<div class="field-hint">🧾 Привязанный чек сохранится автоматически; новый QR заменит его.</div>'
+        : '';
     openModal(
-      '<div class="modal-header"><div class="modal-title">🧾 Новая операция</div>' +
-        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
-        '<form id="transaction-form" class="modal-form">' +
+      '<div class="modal-header"><div class="modal-title">' +
+        (editing ? '✏️ Редактировать операцию' : '🧾 Новая операция') +
+        '</div><button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<form id="transaction-form" class="modal-form"' +
+        editAttrs +
+        '>' +
         '<div class="field-row"><div class="field"><label for="tx-type">Тип</label><select id="tx-type" name="type">' +
-        TRANSACTION_TYPES_UI.map(function (t) {
-          return '<option value="' + t.value + '">' + esc(t.label) + '</option>';
-        }).join('') +
+        typeOptions +
         '</select></div>' +
-        '<div class="field"><label for="tx-amount">Сумма, ₽</label><input id="tx-amount" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0,00" required></div></div>' +
+        '<div class="field"><label for="tx-amount">Сумма, ₽</label><input id="tx-amount" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0,00" value="' +
+        esc(amountValue) +
+        '" required></div></div>' +
         '<div class="field-row"><div class="field"><label for="tx-date">Дата</label><input id="tx-date" name="date" type="date" value="' +
-        esc(todayStr()) +
+        esc(dateValue) +
         '" required></div>' +
-        '<div class="field" id="tx-category-field"><label for="tx-category">Категория</label><select id="tx-category" name="category">' +
-        txCategoryOptionsHtml(defaultType, '') +
+        '<div class="field' +
+        (initialType === 'transfer' ? ' hidden' : '') +
+        '" id="tx-category-field"><label for="tx-category">Категория</label><select id="tx-category" name="category">' +
+        txCategoryOptionsHtml(initialType, categoryValue) +
         '</select></div></div>' +
         '<div class="field"><label for="tx-source" id="tx-source-label">' +
-        esc(transactionSourceLabel(defaultType)) +
+        esc(transactionSourceLabel(initialType)) +
         '</label><select id="tx-source" name="source"' +
         (noSources ? ' disabled' : '') +
         '>' +
-        txSourceOptionsHtml(defaultType, defaultSource) +
+        txSourceOptionsHtml(initialType, defaultSource) +
         '</select></div>' +
-        '<div class="field hidden" id="tx-to-field"><label for="tx-to">Куда (счёт или кредитная карта)</label><select id="tx-to" name="to_source" disabled><option value="">—</option></select></div>' +
+        '<div class="field' +
+        (initialType === 'transfer' ? '' : ' hidden') +
+        '" id="tx-to-field"><label for="tx-to">Куда (счёт или кредитная карта)</label><select id="tx-to" name="to_source"' +
+        (initialType === 'transfer' ? '' : ' disabled') +
+        '>' +
+        toOptions +
+        '</select></div>' +
         (noSources
           ? '<div class="field-hint">Сначала добавьте счёт во вкладке «Счета» или карту во вкладке «Карты».</div>'
-          : '<div class="field-hint" id="tx-source-hint">' + esc(transactionSourceHint(defaultType)) + '</div>') +
+          : '<div class="field-hint" id="tx-source-hint">' +
+            esc(transactionSourceHint(initialType)) +
+            '</div>') +
         '<div class="receipt-scan-card">' +
         '<div class="receipt-scan-head"><b>🧾 Чек</b><span class="field-hint">QR чека ФНС подставит сумму и дату</span></div>' +
+        receiptPreserveHint +
         '<div class="receipt-scan-actions">' +
         '<button type="button" class="btn btn-ghost" data-modal-action="receipt-scan-camera">📷 Сканировать QR чека</button>' +
         '<button type="button" class="btn btn-ghost" data-modal-action="receipt-pick-file">🖼 Фото с QR</button>' +
@@ -7021,12 +7136,18 @@ import {
         '</div>' +
         '<div id="receipt-pending-preview" class="receipt-preview hidden"></div>' +
         '</div>' +
-        '<div class="field"><label for="tx-merchant">Магазин / место</label><input id="tx-merchant" name="merchant" type="text" maxlength="120" placeholder="Необязательно"></div>' +
-        '<div class="field"><label for="tx-note">Заметка</label><input id="tx-note" name="note" type="text" maxlength="500" placeholder="Необязательно"></div>' +
+        '<div class="field"><label for="tx-merchant">Магазин / место</label><input id="tx-merchant" name="merchant" type="text" maxlength="120" placeholder="Необязательно" value="' +
+        esc(merchantValue) +
+        '"></div>' +
+        '<div class="field"><label for="tx-note">Заметка</label><input id="tx-note" name="note" type="text" maxlength="500" placeholder="Необязательно" value="' +
+        esc(noteValue) +
+        '"></div>' +
         '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
         '<button type="submit" class="btn btn-primary"' +
         (noSources ? ' disabled' : '') +
-        '>💾 Сохранить</button></div>' +
+        '>' +
+        (editing ? '💾 Сохранить изменения' : '💾 Сохранить') +
+        '</button></div>' +
         '</form>',
     );
   }
@@ -7110,6 +7231,12 @@ import {
       note: String(fd.get('note') || '').trim(),
       date: date,
     };
+    const editId = String(form.dataset.id || '').trim();
+    const editMonth = String(form.dataset.month || '').trim();
+    if (editId) {
+      payload.id = editId;
+      if (editMonth) payload.month = editMonth;
+    }
     if (pendingReceipt) {
       payload.receipt_json = {
         ...pendingReceipt,
@@ -7117,20 +7244,33 @@ import {
       };
     }
     if (type === 'transfer') {
-      if (source.indexOf('account:') !== 0) {
-        toast('Выберите счёт списания', 'error');
+      if (source.indexOf('account:') === 0) {
+        payload.account_id = Number(source.slice(8));
+      } else if (source.indexOf('card:') === 0) {
+        payload.from_card_id = Number(source.slice(5));
+      } else {
+        toast('Выберите счёт или кредитную карту списания', 'error');
         return;
       }
-      payload.account_id = Number(source.slice(8));
       const toSource = String(fd.get('to_source') || '').trim();
       if (toSource.indexOf('account:') === 0) {
         payload.to_account_id = Number(toSource.slice(8));
-        if (payload.to_account_id === payload.account_id) {
+        if (
+          payload.account_id != null &&
+          Number(payload.to_account_id) === Number(payload.account_id)
+        ) {
           toast('Счета перевода должны различаться', 'error');
           return;
         }
       } else if (toSource.indexOf('card:') === 0) {
         payload.to_card_id = Number(toSource.slice(5));
+        if (
+          payload.from_card_id != null &&
+          Number(payload.to_card_id) === Number(payload.from_card_id)
+        ) {
+          toast('Нельзя перевести на ту же кредитную карту', 'error');
+          return;
+        }
       } else {
         toast('Выберите счёт или кредитную карту получателя', 'error');
         return;
@@ -7148,10 +7288,11 @@ import {
     if (btn) btn.disabled = true;
     try {
       await callEndpoint('saveTransaction', payload);
+      if (editMonth) clearMoneyMonthCache(editMonth);
       clearMoneyMonthCache(date.slice(0, 7));
       closeModal();
       haptic('success');
-      toast('✅ Операция добавлена');
+      toast(editId ? '✅ Операция обновлена' : '✅ Операция добавлена');
       await refresh();
     } catch (err) {
       haptic('error');
@@ -7487,6 +7628,9 @@ import {
       (prefillOp === 'transfer' ? ' selected' : '') +
       '>Перевод</option>' +
       '</select><div class="field-hint">Снятие наличных и переводы могут расходовать бесплатный лимит вывода в грейс.</div></div>' +
+      '<div class="field"><label for="spend-category">Категория расхода</label><select id="spend-category" name="category">' +
+      txCategoryOptionsHtml('expense', 'Прочее') +
+      '</select><div class="field-hint">Трата автоматически появится в ленте «Операции».</div></div>' +
       extra +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="submit" class="btn btn-primary">➕ Добавить</button></div>' +
@@ -7700,6 +7844,30 @@ import {
         options +
         '</select><div class="field-hint">При частичном погашении выбранный транш/списание закроется первым.</div></div>';
     }
+    const accounts = state.data && Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    const primaryAccount =
+      accounts.find(function (a) {
+        return a && a.type === 'savings' && a.is_primary_savings;
+      }) || null;
+    const accountOptions =
+      '<option value="">Не списывать со счёта / извне</option>' +
+      accounts
+        .map(function (a) {
+          return (
+            '<option value="' +
+            esc(a.id) +
+            '"' +
+            (primaryAccount && Number(primaryAccount.id) === Number(a.id) ? ' selected' : '') +
+            '>' +
+            accountIcon(a.type) +
+            ' ' +
+            esc(a.name) +
+            ' · ' +
+            fmtMoney(Number(a.balance) || 0) +
+            '</option>'
+          );
+        })
+        .join('');
     const html =
       '<div class="modal-header"><div class="modal-title">Погашение</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
@@ -7733,6 +7901,9 @@ import {
       '</div>' +
       targetHtml +
       '<div class="field"><label>Перенести дедлайн на (опционально)</label><input name="next_date" type="date"></div>' +
+      '<div class="field"><label for="pay-account">Списать со счёта</label><select id="pay-account" name="account_id">' +
+      accountOptions +
+      '</select><div class="field-hint">Если выбран счёт — его баланс уменьшится и в «Операциях» появится перевод «счёт → карта». Если «извне» — доход (пополнение карты).</div></div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="submit" class="btn btn-success">✅ Подтвердить</button></div>' +
       '</form>';
@@ -8383,6 +8554,15 @@ import {
     if (nextDate) payload.next_date = nextDate;
     const targetDate = String(fd.get('target_date') || '').trim();
     if (targetDate) payload.target_date = targetDate;
+    const accountRaw = String(fd.get('account_id') || '').trim();
+    if (accountRaw) {
+      const accountId = Number(accountRaw);
+      if (!Number.isInteger(accountId) || accountId <= 0) {
+        toast('Некорректный счёт списания', 'error');
+        return;
+      }
+      payload.account_id = accountId;
+    }
 
     state.busy = true;
     const btn = form.querySelector('button[type="submit"]');
@@ -8604,7 +8784,11 @@ import {
       toast('Укажите сумму траты больше нуля', 'error');
       return;
     }
-    const payload = { id: id, amount: round2(amount) };
+    const payload = {
+      id: id,
+      amount: round2(amount),
+      category: String(fd.get('category') || 'Прочее').trim() || 'Прочее',
+    };
     const spendDate = String(fd.get('spend_date') || '').trim();
     if (spendDate) payload.spend_date = spendDate;
     const trancheDate = String(fd.get('tranche_date') || '').trim();
@@ -9073,6 +9257,10 @@ import {
       refresh();
     } else if (action === 'add-transaction') {
       openTransactionModal();
+    } else if (action === 'edit-transaction') {
+      const tx = findTransactionById(btn.dataset.id, btn.dataset.month || '');
+      if (tx) openTransactionModal(tx);
+      else toast('Операция не найдена', 'error');
     } else if (action === 'delete-transaction') {
       deleteTransactionAction(btn.dataset.id, btn.dataset.month || '');
     } else if (action === 'shift-money-month') {

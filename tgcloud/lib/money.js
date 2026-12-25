@@ -344,6 +344,14 @@ function normalizeTransactionCore(rawInput, base) {
   if (toCardId !== null && (!Number.isInteger(toCardId) || toCardId <= 0)) {
     throw bad('Некорректная карта получателя', 'INVALID_CARD');
   }
+  const fromCardRaw = hasOwn(input, 'from_card_id') ? input.from_card_id : src.from_card_id;
+  const fromCardId =
+    fromCardRaw === null || fromCardRaw === undefined || fromCardRaw === ''
+      ? null
+      : Number(fromCardRaw);
+  if (fromCardId !== null && (!Number.isInteger(fromCardId) || fromCardId <= 0)) {
+    throw bad('Некорректная карта списания', 'INVALID_CARD');
+  }
 
   return {
     type,
@@ -357,6 +365,7 @@ function normalizeTransactionCore(rawInput, base) {
     card_id: cardId,
     to_account_id: type === 'transfer' ? toAccountId : null,
     to_card_id: type === 'transfer' ? toCardId : null,
+    from_card_id: type === 'transfer' ? fromCardId : null,
     receipt_json: receipt,
   };
 }
@@ -389,19 +398,25 @@ function assertReferences(tx, cards, accounts) {
     }
   } else {
     if (tx.card_id) {
-      throw bad('Перевод выполняется со счёта на счёт или кредитную карту', 'INVALID_SOURCE');
+      throw bad('Перевод выполняется со счёта или кредитной карты', 'INVALID_SOURCE');
     }
-    if (!tx.account_id || (!tx.to_account_id && !tx.to_card_id)) {
-      throw bad('Укажите счёт списания и получателя перевода', 'INVALID_SOURCE');
+    if (Boolean(tx.account_id) === Boolean(tx.from_card_id)) {
+      throw bad('Выберите один источник перевода: счёт или кредитную карту', 'INVALID_SOURCE');
     }
-    if (tx.to_account_id && tx.to_card_id) {
+    if (Boolean(tx.to_account_id) === Boolean(tx.to_card_id)) {
       throw bad('Выберите один счёт или карту получателя', 'INVALID_SOURCE');
     }
-    if (tx.account_id === tx.to_account_id) {
+    if (tx.account_id && tx.to_account_id && tx.account_id === tx.to_account_id) {
       throw bad('Счета перевода должны различаться', 'INVALID_SOURCE');
     }
-    if (!hasAccount(tx.account_id)) {
+    if (tx.from_card_id && tx.to_card_id && tx.from_card_id === tx.to_card_id) {
+      throw bad('Нельзя перевести средства на ту же кредитную карту', 'INVALID_SOURCE');
+    }
+    if (tx.account_id && !hasAccount(tx.account_id)) {
       throw bad('Счёт списания не найден', 'ACCOUNT_NOT_FOUND');
+    }
+    if (tx.from_card_id && !hasCard(tx.from_card_id)) {
+      throw bad('Карта списания не найдена', 'CARD_NOT_FOUND');
     }
     if (tx.to_account_id && !hasAccount(tx.to_account_id)) {
       throw bad('Счёт зачисления не найден', 'ACCOUNT_NOT_FOUND');
@@ -419,13 +434,14 @@ export function createTransactionId(nowMs = Date.now()) {
 }
 
 export function normalizeTransactionInput(rawInput, ctx = {}) {
-  const tx = normalizeTransactionCore(rawInput, null);
+  const tx = normalizeTransactionCore(rawInput, ctx.base || null);
   assertReferences(tx, ctx.cards, ctx.accounts);
   const now = new Date().toISOString();
   return {
     id: ctx.id || createTransactionId(),
     ...tx,
     card_effect: null,
+    from_card_effect: null,
     created_at: now,
     updated_at: now,
   };
@@ -441,10 +457,10 @@ export function normalizeTransactionRecord(raw, index = 0) {
   const tx = normalizeTransactionCore(rec, null);
   if (tx.type === 'transfer') {
     if (
-      !tx.account_id ||
-      (tx.to_account_id && tx.to_card_id) ||
-      (!tx.to_account_id && !tx.to_card_id) ||
-      tx.account_id === tx.to_account_id
+      Boolean(tx.account_id) === Boolean(tx.from_card_id) ||
+      Boolean(tx.to_account_id) === Boolean(tx.to_card_id) ||
+      (tx.account_id && tx.to_account_id && tx.account_id === tx.to_account_id) ||
+      (tx.from_card_id && tx.to_card_id && tx.from_card_id === tx.to_card_id)
     ) {
       throw bad(`transactions[${index}].transfer некорректен`, 'INVALID_BACKUP');
     }
@@ -459,6 +475,7 @@ export function normalizeTransactionRecord(raw, index = 0) {
     id: idRaw,
     ...tx,
     card_effect: normalizeCardEffect(rec.card_effect),
+    from_card_effect: normalizeCardEffect(rec.from_card_effect),
     created_at: typeof rec.created_at === 'string' ? rec.created_at : new Date().toISOString(),
     updated_at: typeof rec.updated_at === 'string' ? rec.updated_at : new Date().toISOString(),
   };

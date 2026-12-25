@@ -68,13 +68,19 @@ import {
   getTransactionMonths,
   getAllTransactions,
   replaceAllTransactions,
+  addTransactionRecord,
+  removeTransactionRecord,
+  getTransactionById,
 } from './store.js';
 import { DEFAULT_OWNERS, normalizeOwners, ownersToMap } from './owners.js';
 import {
   normalizeAccountRecord,
   normalizeTransactionRecord,
   decorateAccount,
+  createTransactionId,
+  EXPENSE_CATEGORIES,
 } from './money.js';
+import { applyAccountTransaction } from './posting.js';
 
 export const CARD_TYPES = [
   'fixed_cycle',
@@ -2714,6 +2720,41 @@ export function applyCardRepaymentToCards(cards, rawInput, today = mskDateString
   };
 }
 
+function makeAutoTransaction(fields) {
+  const now = new Date().toISOString();
+  return {
+    id: createTransactionId(),
+    currency: 'RUB',
+    merchant: '',
+    note: '',
+    receipt_json: null,
+    account_id: null,
+    card_id: null,
+    to_account_id: null,
+    to_card_id: null,
+    from_card_id: null,
+    card_effect: null,
+    from_card_effect: null,
+    ...fields,
+    created_at: now,
+    updated_at: now,
+  };
+}
+
+/** Откат уже применённого эффекта карты (если запись операции не удалась). */
+async function rollbackAppliedCardEffect(cardId, effect) {
+  if (cardId == null || !effect) return null;
+  return mutateCards((currentCards) => {
+    const idx = currentCards.findIndex((c) => c && Number(c.id) === Number(cardId));
+    if (idx < 0) return { nextCards: currentCards, result: null };
+    const reverted = reverseCardSpendingEffect(currentCards[idx], effect);
+    return {
+      nextCards: currentCards.map((c, i) => (i === idx ? reverted : c)),
+      result: reverted,
+    };
+  });
+}
+
 export async function payCard(rawInput) {
   await loadOwners();
   const input = asRecord(rawInput);
@@ -2722,31 +2763,97 @@ export async function payCard(rawInput) {
   const today = mskDateString();
   const targetDate = isValidDateOnly(input.target_date) ? input.target_date : null;
 
+  let sourceAccountId = null;
+  if (input.account_id !== undefined && input.account_id !== null && input.account_id !== '') {
+    const parsedAccount = Number(input.account_id);
+    if (!Number.isInteger(parsedAccount) || parsedAccount <= 0) {
+      throw bad('Некорректный счёт списания', 'INVALID_ACCOUNT');
+    }
+    const accounts = await getAccounts();
+    if (!accounts.some((a) => a && Number(a.id) === parsedAccount)) {
+      throw bad('Счёт списания не найден', 'ACCOUNT_NOT_FOUND');
+    }
+    sourceAccountId = parsedAccount;
+  }
+
   const payData = await mutateCards((cards) => {
     const computed = applyCardRepaymentToCards(cards, input, today);
     return { nextCards: computed.nextCards, result: computed.result };
   });
 
-  const entry = await appendHistory({
-    card_id: payData.card_snapshot.id,
-    card_name: payData.card_snapshot.name,
-    owner: payData.card_snapshot.owner,
-    type: payData.card_snapshot.type,
-    amount: payData.paid,
-    mode: payData.mode,
-    msk_date: today,
-    due_before: payData.due_before,
-    due_after: payData.due_after,
-    target_date: targetDate,
-    before: payData.before,
-  });
+  const txRecord = sourceAccountId != null
+    ? makeAutoTransaction({
+        type: 'transfer',
+        amount: payData.paid,
+        category: 'Перевод',
+        date: today,
+        account_id: sourceAccountId,
+        to_card_id: payData.card_snapshot.id,
+        card_effect: payData.card_effect,
+      })
+    : makeAutoTransaction({
+        type: 'income',
+        amount: payData.paid,
+        category: 'Прочее',
+        date: today,
+        card_id: payData.card_snapshot.id,
+        card_effect: payData.card_effect,
+      });
 
-  return {
-    card: payData.card,
-    history_entry: entry,
-    paid: payData.paid,
-    due_after: payData.due_after,
-  };
+  let accountApplied = false;
+  let txAdded = false;
+  try {
+    if (sourceAccountId != null) {
+      await applyAccountTransaction(txRecord, 1);
+      accountApplied = true;
+    }
+    const added = await addTransactionRecord(txRecord);
+    txAdded = true;
+    const entry = await appendHistory({
+      card_id: payData.card_snapshot.id,
+      card_name: payData.card_snapshot.name,
+      owner: payData.card_snapshot.owner,
+      type: payData.card_snapshot.type,
+      amount: payData.paid,
+      mode: payData.mode,
+      msk_date: today,
+      due_before: payData.due_before,
+      due_after: payData.due_after,
+      target_date: targetDate,
+      before: payData.before,
+      transaction_id: txRecord.id,
+      account_id: sourceAccountId,
+    });
+    return {
+      card: payData.card,
+      history_entry: entry,
+      paid: payData.paid,
+      due_after: payData.due_after,
+      transaction: added.transaction,
+      month: added.month,
+    };
+  } catch (err) {
+    if (txAdded) {
+      try {
+        await removeTransactionRecord(txRecord.id, txRecord.date.slice(0, 7));
+      } catch (rollbackErr) {
+        console.error('payCard rollback transaction failed', rollbackErr);
+      }
+    }
+    if (accountApplied) {
+      try {
+        await applyAccountTransaction(txRecord, -1);
+      } catch (rollbackErr) {
+        console.error('payCard rollback account failed', rollbackErr);
+      }
+    }
+    try {
+      await rollbackAppliedCardEffect(payData.card_snapshot.id, payData.card_effect);
+    } catch (rollbackErr) {
+      console.error('payCard rollback card failed', rollbackErr);
+    }
+    throw err;
+  }
 }
 
 /** Сигнатура финансово значимых полей карты — определяет, менялась ли карта после операции. */
@@ -3044,15 +3151,56 @@ export function reverseCardSpendingEffect(card, rawEffect) {
   return next;
 }
 
-/** Быстрое действие «+ трата / увеличить долг» с карточки. */
+/** Быстрое действие «+ трата / увеличить долг» с карточки + запись в ленту операций. */
 export async function addSpending(rawInput) {
   await loadOwners();
   const input = asRecord(rawInput);
   const today = mskDateString();
-  return mutateCards((cards) => {
-    const computed = applySpendingToCards(cards, input, today);
-    return { nextCards: computed.nextCards, result: computed.result };
+  const categoryRaw =
+    input.category === undefined || input.category === null || input.category === ''
+      ? 'Прочее'
+      : String(input.category).trim();
+  if (!EXPENSE_CATEGORIES.includes(categoryRaw)) {
+    throw bad('Неизвестная категория расхода', 'INVALID_CATEGORY');
+  }
+  const merchant = String(input.merchant == null ? '' : input.merchant)
+    .trim()
+    .slice(0, 120);
+  const note = String(input.note == null ? '' : input.note)
+    .trim()
+    .slice(0, 500);
+
+  const computed = await mutateCards((cards) => {
+    const result = applySpendingToCards(cards, input, today);
+    return { nextCards: result.nextCards, result: result.result };
   });
+
+  const txRecord = makeAutoTransaction({
+    type: 'expense',
+    amount: computed.amount,
+    category: categoryRaw,
+    merchant,
+    note,
+    date: computed.spend_date,
+    card_id: Number(input.id),
+    card_effect: computed.card_effect,
+  });
+
+  try {
+    const added = await addTransactionRecord(txRecord);
+    return {
+      ...computed,
+      transaction: added.transaction,
+      month: added.month,
+    };
+  } catch (err) {
+    try {
+      await rollbackAppliedCardEffect(Number(input.id), computed.card_effect);
+    } catch (rollbackErr) {
+      console.error('addSpending rollback card failed', rollbackErr);
+    }
+    throw err;
+  }
 }
 
 /** Быстрое редактирование долга и/или даты без полной формы. */
@@ -3225,8 +3373,25 @@ export async function undoPayment(rawInput) {
       result: { card: enrichCard(restored, mskDateString()), entry_id: entry.id },
     };
   });
+  let removedTransactionId = null;
+  if (entry.transaction_id) {
+    const foundTx = await getTransactionById(String(entry.transaction_id), '');
+    if (foundTx && foundTx.transaction) {
+      const linked = foundTx.transaction;
+      if (linked.account_id != null || linked.to_account_id != null) {
+        await applyAccountTransaction(linked, -1);
+      }
+      const removedTx = await removeTransactionRecord(linked.id, foundTx.month);
+      if (removedTx) removedTransactionId = linked.id;
+    }
+  }
   await removeHistoryEntry(entry.id);
-  return { undone: true, card: result.card, entry_id: result.entry_id };
+  return {
+    undone: true,
+    card: result.card,
+    entry_id: result.entry_id,
+    transaction_id: removedTransactionId,
+  };
 }
 
 /* ---------------- Настройки / бэкап ---------------- */
