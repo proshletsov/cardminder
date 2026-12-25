@@ -386,6 +386,285 @@ try {
     'код проверки чеков не логирует токен/ответы',
   );
 
+  /* 4b. Серверная автовыгрузка бэкапа на Яндекс Диск: токен, allowlist, owner-only */
+  const yandexBackup = await import('../tgcloud/lib/yandex-backup.js');
+  const syncBackupEndpoint = (
+    await import('../tgcloud/endpoints/syncBackupToYandex.js')
+  ).default;
+  const YB_TOKEN = 'yandex-backup-secret-token-12345';
+  await rejectsCode(
+    () => cardsLib.updateSettings({ yandex_backup_mode: 'dropbox' }),
+    'INVALID_SYNC_MODE',
+    'updateSettings: неизвестный режим синхронизации отклонён',
+  );
+  await rejectsCode(
+    () => cardsLib.updateSettings({ yandex_backup_token: 'x'.repeat(513) }),
+    'INVALID_TOKEN',
+    'updateSettings: слишком длинный токен Яндекса отклонён',
+  );
+  await rejectsCode(
+    () => cardsLib.updateSettings({ yandex_backup_token: 'abc\ndef' }),
+    'INVALID_TOKEN',
+    'updateSettings: перевод строки в токене Яндекса отклонён',
+  );
+  await rejectsCode(
+    () => syncBackupEndpoint({}, FOREIGN_CTX),
+    'FORBIDDEN',
+    'syncBackupToYandex: отказ не-владельцу',
+  );
+  eq(
+    (await store.getSettings()).yandex_backup_token,
+    undefined,
+    'syncBackupToYandex: отказ не пишет токен в KV',
+  );
+  const ybSave = await saveSettingsEndpoint(
+    { yandex_backup_token: '  ' + YB_TOKEN + '  ', yandex_backup_mode: 'yandex_disk' },
+    OWNER_CTX,
+  );
+  ok(!JSON.stringify(ybSave).includes(YB_TOKEN), 'saveSettings: токен Яндекса не возвращается');
+  eq(ybSave.settings.yandex_backup_token_set, true, 'saveSettings: флаг токена Яндекса true');
+  eq(ybSave.settings.yandex_backup_mode, 'yandex_disk', 'saveSettings: режим yandex_disk сохранён');
+  eq(
+    (await store.getSettings()).yandex_backup_token,
+    YB_TOKEN,
+    'updateSettings: токен Яндекса сохранён (trim)',
+  );
+  let ybState = await cardsLib.buildState();
+  ok(!JSON.stringify(ybState).includes(YB_TOKEN), 'buildState: токен Яндекса не утекает');
+  eq(ybState.settings.yandex_backup_token, undefined, 'buildState: поля токена Яндекса нет');
+  eq(ybState.settings.yandex_backup_token_set, true, 'buildState: флаг токена Яндекса true');
+  const ybGetState = await getStateEndpoint({}, OWNER_CTX);
+  ok(!JSON.stringify(ybGetState).includes(YB_TOKEN), 'getState: токен Яндекса не утекает');
+  const ybBackup = await cardsLib.buildBackup();
+  eq(ybBackup.settings.yandex_backup_token, undefined, 'buildBackup: токен Яндекса исключён');
+  ok(!JSON.stringify(ybBackup).includes(YB_TOKEN), 'buildBackup: JSON без токена Яндекса');
+  await cardsLib.updateSettings({ yandex_backup_token: 'local-yandex-token' });
+  const ybRestore = await cardsLib.restoreBackup(ybBackup);
+  ok(!JSON.stringify(ybRestore).includes('local-yandex-token'), 'restoreBackup: ответ без токена Яндекса');
+  eq(
+    (await store.getSettings()).yandex_backup_token,
+    'local-yandex-token',
+    'restoreBackup: локальный токен Яндекса сохранён',
+  );
+  eq(
+    (await store.getSettings()).yandex_backup_mode,
+    'yandex_disk',
+    'restoreBackup: локальный режим синхронизации сохранён',
+  );
+  await cardsLib.updateSettings({
+    yandex_backup_token: YB_TOKEN,
+    yandex_backup_mode: 'yandex_disk',
+  });
+
+  // Ссылки загрузки: разрешены HTTPS-хосты Яндекса, включая шарды dst/disk.
+  for (const goodUrl of [
+    'https://upload.disk.yandex.ru/upload-target',
+    'https://uploader7.dst.yandex.net/upload/abc',
+    'https://uploader12.disk.yandex.ru/upload/abc',
+  ]) {
+    ok(
+      Boolean(yandexBackup.assertYandexHttpsUrl(goodUrl)),
+      `allowlist: разрешён хост ${new URL(goodUrl).hostname}`,
+    );
+  }
+  for (const badUrl of [
+    'http://uploader7.dst.yandex.net/upload/abc',
+    'https://evil.example/upload',
+    'https://yandex.net.evil.example/upload',
+  ]) {
+    await rejectsCode(
+      () => yandexBackup.assertYandexHttpsUrl(badUrl),
+      'INVALID_URL',
+      `allowlist: отклонён ${badUrl}`,
+    );
+  }
+
+  const ybCalls = [];
+  const ybOkFetch = async (url, opts = {}) => {
+    const u = new URL(String(url));
+    const method = String(opts.method || 'GET').toUpperCase();
+    const headers = opts.headers || {};
+    ybCalls.push({
+      url: String(url),
+      method,
+      headers,
+      body: opts.body == null ? '' : String(opts.body),
+    });
+    if (u.origin === 'https://cloud-api.yandex.net') {
+      if (headers.Authorization !== 'OAuth ' + YB_TOKEN) {
+        return { ok: false, status: 401, text: async () => JSON.stringify({ description: 'unauthorized' }) };
+      }
+      if (u.pathname === '/v1/disk/resources/upload' && method === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              href: 'https://uploader7.dst.yandex.net/upload/abc?sign=1',
+              method: 'PUT',
+            }),
+        };
+      }
+    }
+    if (u.hostname.endsWith('.dst.yandex.net') && method === 'PUT') {
+      return { ok: true, status: 201, text: async () => '' };
+    }
+    return { ok: false, status: 404, text: async () => JSON.stringify({ message: 'unexpected' }) };
+  };
+  setMockFetch(ybOkFetch);
+  ybCalls.length = 0;
+  const ybSyncRes = await syncBackupEndpoint({}, OWNER_CTX);
+  eq(ybSyncRes.ok, true, 'syncBackupToYandex: выгрузка успешна');
+  eq(ybSyncRes.path, 'app:/backups/cardminder-tg-sync.json', 'syncBackupToYandex: путь бэкапа');
+  ok(!JSON.stringify(ybSyncRes).includes(YB_TOKEN), 'syncBackupToYandex: ответ без токена');
+  eq(ybCalls.length, 2, 'syncBackupToYandex: запрос метаданных + загрузка');
+  const ybMetaCall = ybCalls[0];
+  eq(ybMetaCall.method, 'GET', 'syncBackupToYandex: метаданные через GET');
+  ok(
+    ybMetaCall.url.startsWith('https://cloud-api.yandex.net/v1/disk/resources/upload?') &&
+      ybMetaCall.url.includes(
+        'path=' + encodeURIComponent('app:/backups/cardminder-tg-sync.json'),
+      ) &&
+      ybMetaCall.url.includes('overwrite=true'),
+    'syncBackupToYandex: upload URL с путём и overwrite=true',
+  );
+  eq(
+    ybMetaCall.headers.Authorization,
+    'OAuth ' + YB_TOKEN,
+    'syncBackupToYandex: токен только в Authorization',
+  );
+  ok(!ybMetaCall.url.includes(YB_TOKEN), 'syncBackupToYandex: токен не в URL');
+  const ybUploadCall = ybCalls[1];
+  eq(ybUploadCall.method, 'PUT', 'syncBackupToYandex: загрузка через PUT');
+  ok(
+    ybUploadCall.url.startsWith('https://uploader7.dst.yandex.net/'),
+    'syncBackupToYandex: региональный шард dst.yandex.net разрешён',
+  );
+  let ybUploaded = null;
+  try {
+    ybUploaded = JSON.parse(ybUploadCall.body);
+  } catch (err) {
+    ybUploaded = null;
+  }
+  ok(ybUploaded && Array.isArray(ybUploaded.cards), 'syncBackupToYandex: загружен JSON-бэкап');
+  ok(!ybUploadCall.body.includes(YB_TOKEN), 'syncBackupToYandex: в JSON-бэкапе нет токена');
+  eq(
+    ybUploaded && ybUploaded.settings && ybUploaded.settings.yandex_backup_token,
+    undefined,
+    'syncBackupToYandex: токен исключён из settings бэкапа',
+  );
+  ybState = await cardsLib.buildState();
+  ok(
+    ybState.settings.yandex_backup_last_sync &&
+      ybState.settings.yandex_backup_last_sync.ok === true &&
+      ybState.settings.yandex_backup_last_sync.path ===
+        'app:/backups/cardminder-tg-sync.json',
+    'syncBackupToYandex: статус последней выгрузки сохранён',
+  );
+  ok(!JSON.stringify(ybState).includes(YB_TOKEN), 'buildState после выгрузки: без токена');
+  eq(
+    (await store.getSettings()).yandex_backup_token,
+    YB_TOKEN,
+    'syncBackupToYandex: токен остался в настройках',
+  );
+
+  // Чужой домен в href загрузки отклоняется, статус ошибки без токена.
+  setMockFetch(async (url) => {
+    const u = new URL(String(url));
+    if (u.origin === 'https://cloud-api.yandex.net') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({ href: 'https://evil.example/steal', method: 'PUT' }),
+      };
+    }
+    return { ok: false, status: 500, text: async () => 'unexpected upload' };
+  });
+  const ybBadHrefErr = await rejectsCode(
+    () => syncBackupEndpoint({}, OWNER_CTX),
+    'INVALID_URL',
+    'syncBackupToYandex: чужой домен загрузки отклонён',
+  );
+  ok(!JSON.stringify(ybBadHrefErr).includes(YB_TOKEN), 'syncBackupToYandex: ошибка без токена');
+  const ybFailedStatus = (await store.getSettings()).yandex_backup_last_sync;
+  eq(ybFailedStatus && ybFailedStatus.ok, false, 'syncBackupToYandex: ошибка записана в статус');
+  ok(!JSON.stringify(ybFailedStatus).includes(YB_TOKEN), 'статус ошибки без токена');
+
+  // 401 от Яндекс API: ошибка без утечки токена.
+  setMockFetch(async () => ({
+    ok: false,
+    status: 401,
+    text: async () => JSON.stringify({ description: 'token invalid' }),
+  }));
+  const ybAuthErr = await rejectsCode(
+    () => syncBackupEndpoint({}, OWNER_CTX),
+    'YANDEX_AUTH',
+    'syncBackupToYandex: невалидный токен отклонён',
+  );
+  ok(!JSON.stringify(ybAuthErr).includes(YB_TOKEN), 'syncBackupToYandex: AUTH-ошибка без токена');
+
+  // Режим «только облако Telegram»: автовыгрузка пропускается без сети.
+  await cardsLib.updateSettings({ yandex_backup_mode: 'telegram' });
+  let ybFetches = 0;
+  const ybDirectFetch = async () => {
+    ybFetches++;
+    return { ok: true, status: 200, text: async () => '{}' };
+  };
+  const ybSkipped = await yandexBackup.maybeSyncBackupToYandex({ fetch: ybDirectFetch });
+  eq(ybSkipped.skipped, true, 'maybeSyncBackupToYandex: при режиме telegram пропуск');
+  eq(ybFetches, 0, 'maybeSyncBackupToYandex: при выключенном режиме нет запросов');
+  await rejectsCode(
+    () => syncBackupEndpoint({}, OWNER_CTX),
+    'MODE_DISABLED',
+    'syncBackupToYandex: при выключенном режиме выгрузка отклонена',
+  );
+  // Без токена при включённом режиме — отказ NO_TOKEN.
+  await cardsLib.updateSettings({ yandex_backup_mode: 'yandex_disk', yandex_backup_token: '' });
+  await rejectsCode(
+    () => syncBackupEndpoint({}, OWNER_CTX),
+    'NO_TOKEN',
+    'syncBackupToYandex: без токена отказ',
+  );
+  await cardsLib.updateSettings({
+    yandex_backup_mode: 'yandex_disk',
+    yandex_backup_token: YB_TOKEN,
+  });
+  setMockFetch(ybOkFetch);
+  const ybAuto = await yandexBackup.maybeSyncBackupToYandex();
+  eq(ybAuto.ok, true, 'maybeSyncBackupToYandex: автовыгрузка при режиме yandex_disk');
+  eq(ybAuto.skipped, false, 'maybeSyncBackupToYandex: не пропущена');
+  setMockFetch(null);
+  ok(
+    !/console\./.test(read('tgcloud/lib/yandex-backup.js')) ||
+      !/console\.(?:log|info|warn|error)\([^)]*token/i.test(
+        read('tgcloud/lib/yandex-backup.js'),
+      ),
+    'yandex-backup.js не логирует токен',
+  );
+  const ybMainSrc = read('webapp/src/main.js');
+  for (const marker of [
+    'renderTelegramSyncHtml',
+    'Синхронизация и бэкапы',
+    'Облако Telegram + бэкапы в чат',
+    'Облако Telegram + автовыгрузка на Яндекс Диск',
+    'Получить OAuth-токен Яндекс Диска',
+    'data-action="save-yandex-backup-token"',
+    'data-action="clear-yandex-backup-token"',
+    'data-action="sync-yandex-backup-now"',
+    'type="password"',
+    'Последняя выгрузка:',
+    'esc(lastSyncText)',
+    'syncBackupToYandex',
+    'openExternalUrl',
+  ]) {
+    ok(ybMainSrc.includes(marker), `UI Яндекс-бэкапа: маркер ${marker}`);
+  }
+  ok(
+    !/yandex-backup-token[^>]*value=/.test(ybMainSrc),
+    'UI Яндекс-бэкапа: поле токена не подставляет значение',
+  );
+
   /* 5. XSS: экранирование и безопасные шаблоны UI */
   const payloads = [
     '<script>alert(1)</script>',

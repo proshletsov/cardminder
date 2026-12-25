@@ -11,7 +11,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { webcrypto } from 'node:crypto';
+import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+register('./mock-loader.mjs', import.meta.url);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP_DIR = '/tmp/opencode';
@@ -534,6 +537,186 @@ async function main() {
 
   /* 6. Секретов в бандле нет */
   ok(!bundleSource.includes(TOKEN), 'токен не попал в бандл');
+
+  /* 7. Серверная автовыгрузка JSON-бэкапа на Яндекс Диск (Mini App) */
+  const { setMockFetch } = await import('./mock-sdk.mjs');
+  const { OWNER_ID } = await import('./mock-config.mjs');
+  const { kv } = await import('./mock-sdk.mjs');
+  const cardsLib = await import('../tgcloud/lib/cards.js');
+  const store = await import('../tgcloud/lib/store.js');
+  const yandexBackup = await import('../tgcloud/lib/yandex-backup.js');
+  const syncEndpoint = (await import('../tgcloud/endpoints/syncBackupToYandex.js')).default;
+  // tgcloud/tasks/ в .gitignore (локальные/облачные задачи), поэтому в публичном
+  // клоне CI проверки задач пропускаются, а в рабочем окружении выполняются.
+  let runDailyTask = null;
+  let autoBackupTask = null;
+  let tasksAvailable = true;
+  try {
+    runDailyTask = (await import('../tgcloud/tasks/runDaily.js')).default;
+    autoBackupTask = (await import('../tgcloud/tasks/autoBackup.js')).default;
+  } catch (err) {
+    if (!err || err.code !== 'ERR_MODULE_NOT_FOUND') throw err;
+    tasksAvailable = false;
+  }
+  const OWNER_CTX = { initData: { user: { id: OWNER_ID } } };
+  const SERVER_TOKEN = 'server-yandex-backup-token-777';
+  kv._reset();
+  await cardsLib.updateSettings({
+    yandex_backup_token: SERVER_TOKEN,
+    yandex_backup_mode: 'yandex_disk',
+  });
+  const tgSyncPath = 'app:/backups/cardminder-tg-sync.json';
+  const serverRequests = [];
+  const serverYandexFetch = async (url, options = {}) => {
+    const u = new URL(String(url));
+    const method = String(options.method || 'GET').toUpperCase();
+    const auth = (options.headers || {}).Authorization || '';
+    serverRequests.push({
+      url: String(url),
+      method,
+      auth,
+      body: options.body == null ? '' : String(options.body),
+    });
+    if (u.origin === 'https://cloud-api.yandex.net') {
+      if (auth !== 'OAuth ' + SERVER_TOKEN) {
+        return response(401, { description: 'invalid token' });
+      }
+      if (u.pathname === '/v1/disk/resources/upload' && method === 'GET') {
+        return response(200, {
+          href: 'https://upload.disk.yandex.ru/upload-target?sign=1',
+          method: 'PUT',
+        });
+      }
+    }
+    if (u.hostname === 'upload.disk.yandex.ru' && method === 'PUT') {
+      return response(201, {});
+    }
+    return response(404, { description: 'unexpected request' });
+  };
+  setMockFetch(serverYandexFetch);
+  serverRequests.length = 0;
+  const syncRes = await syncEndpoint({}, OWNER_CTX);
+  eq(syncRes.ok, true, 'syncBackupToYandex: выгрузка ok');
+  eq(syncRes.path, tgSyncPath, 'syncBackupToYandex: путь app:/backups/cardminder-tg-sync.json');
+  ok(!JSON.stringify(syncRes).includes(SERVER_TOKEN), 'syncBackupToYandex: токен не возвращается');
+  eq(serverRequests.length, 2, 'syncBackupToYandex: 2 запроса (upload URL + PUT)');
+  const metaReq = serverRequests[0];
+  eq(metaReq.method, 'GET', 'syncBackupToYandex: GET метаданных');
+  ok(
+    metaReq.url.startsWith('https://cloud-api.yandex.net/v1/disk/resources/upload?') &&
+      metaReq.url.includes('path=' + encodeURIComponent(tgSyncPath)) &&
+      metaReq.url.includes('overwrite=true'),
+    'syncBackupToYandex: path и overwrite=true в запросе',
+  );
+  eq(metaReq.auth, 'OAuth ' + SERVER_TOKEN, 'syncBackupToYandex: Authorization OAuth');
+  ok(!metaReq.url.includes(SERVER_TOKEN), 'syncBackupToYandex: токен не в URL');
+  const putReq = serverRequests[1];
+  eq(putReq.method, 'PUT', 'syncBackupToYandex: PUT файла на upload.disk.yandex.ru');
+  ok(
+    putReq.url.startsWith('https://upload.disk.yandex.ru/'),
+    'syncBackupToYandex: загрузка на разрешённый хост',
+  );
+  let uploadedBackup = null;
+  try {
+    uploadedBackup = JSON.parse(putReq.body);
+  } catch (err) {
+    uploadedBackup = null;
+  }
+  ok(
+    uploadedBackup &&
+      uploadedBackup.app === 'cardminder' &&
+      Array.isArray(uploadedBackup.cards) &&
+      uploadedBackup.cards.length > 0,
+    'syncBackupToYandex: загружен валидный JSON-бэкап',
+  );
+  eq(
+    uploadedBackup && uploadedBackup.settings
+      ? uploadedBackup.settings.yandex_backup_token
+      : undefined,
+    undefined,
+    'syncBackupToYandex: токен отсутствует в JSON-бэкапе',
+  );
+  ok(!putReq.body.includes(SERVER_TOKEN), 'syncBackupToYandex: тело без токена');
+  const syncStatus = (await store.getSettings()).yandex_backup_last_sync;
+  ok(
+    syncStatus && syncStatus.ok === true && syncStatus.path === tgSyncPath && syncStatus.at,
+    'syncBackupToYandex: статус yandex_backup_last_sync сохранён',
+  );
+
+  // Автовыгрузка из фоновых задач: runDaily и autoBackup обновляют бэкап.
+  if (tasksAvailable) {
+    serverRequests.length = 0;
+    const dailyRes = await runDailyTask({ force: true }, {});
+    eq(
+      dailyRes.yandex_backup && dailyRes.yandex_backup.ok,
+      true,
+      'runDaily: автовыгрузка на Яндекс Диск выполнена',
+    );
+    ok(
+      serverRequests.some(
+        (r) =>
+          r.method === 'GET' &&
+          r.url.startsWith('https://cloud-api.yandex.net/v1/disk/resources/upload?') &&
+          r.url.includes('overwrite=true'),
+      ),
+      'runDaily: запрос загрузки бэкапа на Яндекс Диск',
+    );
+    serverRequests.length = 0;
+    const backupTaskRes = await autoBackupTask({}, {});
+    eq(
+      backupTaskRes.yandex_backup && backupTaskRes.yandex_backup.ok,
+      true,
+      'autoBackup: автовыгрузка на Яндекс Диск выполнена',
+    );
+    ok(serverRequests.length === 2, 'autoBackup: 2 запроса на Яндекс Диск');
+
+    // В режиме telegram задачи не обращаются к Яндекс Диску.
+    await cardsLib.updateSettings({ yandex_backup_mode: 'telegram' });
+    serverRequests.length = 0;
+    const backupTelegram = await autoBackupTask({}, {});
+    eq(
+      backupTelegram.yandex_backup && backupTelegram.yandex_backup.skipped,
+      true,
+      'autoBackup: режим telegram пропускает выгрузку',
+    );
+    eq(serverRequests.length, 0, 'autoBackup: при режиме telegram нет запросов');
+    const skippedDaily = await runDailyTask({ force: true }, {});
+    eq(
+      skippedDaily.yandex_backup && skippedDaily.yandex_backup.skipped,
+      true,
+      'runDaily: режим telegram пропускает выгрузку',
+    );
+    eq(serverRequests.length, 0, 'runDaily: при режиме telegram нет запросов');
+  }
+  setMockFetch(null);
+
+  // Ошибка сети фиксируется в статусе и не ломает задачи.
+  await cardsLib.updateSettings({ yandex_backup_mode: 'yandex_disk' });
+  setMockFetch(async () => {
+    throw new TypeError('network down');
+  });
+  const syncFailure = await yandexBackup.maybeSyncBackupToYandex();
+  eq(syncFailure.ok, false, 'maybeSyncBackupToYandex: сетевая ошибка → ok false');
+  const failedStatus = (await store.getSettings()).yandex_backup_last_sync;
+  eq(failedStatus && failedStatus.ok, false, 'maybeSyncBackupToYandex: статус ошибки сохранён');
+  ok(
+    !JSON.stringify(failedStatus).includes(SERVER_TOKEN),
+    'maybeSyncBackupToYandex: статус без токена',
+  );
+  if (tasksAvailable) {
+    const backupWithError = await autoBackupTask({}, {});
+    eq(
+      backupWithError.sent,
+      true,
+      'autoBackup: ошибка Яндекс-выгрузки не мешает бэкапу в чат',
+    );
+    eq(
+      backupWithError.yandex_backup && backupWithError.yandex_backup.ok,
+      false,
+      'autoBackup: ошибка Яндекс-выгрузки отражена в результате',
+    );
+  }
+  setMockFetch(null);
 
   console.log(`ALL SYNC TESTS PASSED (${checks} assertions)`);
 }

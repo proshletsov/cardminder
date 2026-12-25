@@ -2585,3 +2585,294 @@ test('Telegram Mini App: валидный initData → облачный режи
   });
   expect(jsErrors).toEqual([]);
 });
+
+test('Telegram Mini App: режим синхронизации/бэкапов и автовыгрузка на Яндекс Диск', async ({
+  page,
+  context,
+}) => {
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', function (msg) {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', function (err) {
+    pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  await context.route('https://telegram.org/**', function (route) {
+    return route.abort();
+  });
+
+  const state = {
+    today: '2026-12-25',
+    owners: [
+      { key: 'me', label: 'Я' },
+      { key: 'wife', label: 'Жена' },
+      { key: 'father', label: 'Отец' },
+    ],
+    cards: [
+      {
+        id: 1,
+        name: 'Карта для синхронизации',
+        owner: 'me',
+        owner_label: 'Я',
+        type: 'floating_grace',
+        type_label: 'Плавающий грейс',
+        grace_days: 100,
+        debt: 100000,
+        amount_due: 100000,
+        active: true,
+        due_date: '2027-01-24',
+        due_date_effective: '2027-01-24',
+        days_left: 30,
+        status_text: 'Через 30 дн.',
+        urgency: 'green',
+        credit_limit: 0,
+        cash_allowance_limit: 0,
+        cash_allowance_remaining: 0,
+        is_frozen: false,
+        pick_due_date: '2027-01-24',
+        pick_free_days: 30,
+        grace_penalty: 0,
+      },
+    ],
+    subscriptions: [],
+    subscription_summary: {
+      total: 0,
+      active_count: 0,
+      trial_count: 0,
+      paused_count: 0,
+      long_term_count: 0,
+      monthly_load: 0,
+      long_term_total: 0,
+    },
+    settings: {
+      rate: 16.5,
+      savings_override: null,
+      notification_hour_msk: 10,
+      report_enabled: true,
+      yandex_backup_mode: 'telegram',
+      yandex_backup_token_set: false,
+      yandex_backup_last_sync: null,
+    },
+    history: [],
+    savings_history: [],
+    notification_timeline: [],
+    notification_timelines: { d30: [], d90: [], d180: [] },
+    payment_calendar: [],
+    cash_gap_forecast: [],
+    notification_log: [],
+    totals: {
+      total: 100000,
+      by_owner: { me: 100000, wife: 0, father: 0 },
+      active_counts: { me: 1, wife: 0, father: 0 },
+    },
+    savings: {
+      rate: 16.5,
+      savings_override: null,
+      amount: 100000,
+      balance: 100000,
+      days_in_month: 31,
+      day_of_month: 25,
+      daily: 45.21,
+      monthly: 1401.37,
+      accumulated: 1130.14,
+    },
+    carousel_profit: {
+      total_grace_debt: 100000,
+      working_amount: 100000,
+      monthly_profit: 1375,
+      until_due_profit: 2712.33,
+      rate: 16.5,
+    },
+    card_types: {},
+    mini_app_url: 'https://example.com/',
+    owner_id: 1,
+  };
+
+  await page.addInitScript(function (payload) {
+    window.__serverlessCalls = [];
+    window.__serverlessLog = [];
+    window.__openLinks = [];
+    window.confirm = function () {
+      return true;
+    };
+    function sanitize(settings) {
+      const copy = Object.assign({}, settings);
+      delete copy.yandex_backup_token;
+      delete copy.receipt_api_token;
+      return copy;
+    }
+    window.Telegram = {
+      WebApp: {
+        initData:
+          'user=' +
+          encodeURIComponent(JSON.stringify({ id: 1, first_name: 'Owner' })) +
+          '&auth_date=1&hash=' +
+          'a'.repeat(64),
+        initDataUnsafe: { user: { id: 1, first_name: 'Owner' }, auth_date: 1 },
+        platform: 'ios',
+        colorScheme: 'dark',
+        themeParams: {},
+        safeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        contentSafeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        ready: function () {},
+        expand: function () {},
+        disableVerticalSwipes: function () {},
+        BackButton: {
+          onClick: function () {},
+          show: function () {},
+          hide: function () {},
+        },
+        HapticFeedback: {
+          notificationOccurred: function () {},
+          selectionChanged: function () {},
+          impactOccurred: function () {},
+        },
+        onEvent: function () {},
+        setHeaderColor: function () {},
+        setBackgroundColor: function () {},
+        openLink: function (url) {
+          window.__openLinks.push(String(url));
+        },
+        Serverless: {
+          call: function (name, input, cb) {
+            window.__serverlessCalls.push(name);
+            window.__serverlessLog.push({ name: name, input: input || {} });
+            if (name === 'getState') {
+              cb(null, payload);
+              return;
+            }
+            if (name === 'saveSettings') {
+              if (input && input.yandex_backup_mode) {
+                payload.settings.yandex_backup_mode =
+                  input.yandex_backup_mode === 'yandex_disk' ? 'yandex_disk' : 'telegram';
+              }
+              if (
+                input &&
+                Object.prototype.hasOwnProperty.call(input, 'yandex_backup_token')
+              ) {
+                payload.settings.yandex_backup_token_set = Boolean(
+                  String(input.yandex_backup_token || '').trim(),
+                );
+              }
+              cb(null, { settings: sanitize(payload.settings) });
+              return;
+            }
+            if (name === 'syncBackupToYandex') {
+              payload.settings.yandex_backup_last_sync = {
+                at: '2026-12-25T20:10:00.000Z',
+                ok: true,
+                path: 'app:/backups/cardminder-tg-sync.json',
+                cards: 1,
+              };
+              cb(null, {
+                ok: true,
+                synced: true,
+                at: '2026-12-25T20:10:00.000Z',
+                path: 'app:/backups/cardminder-tg-sync.json',
+                cards: 1,
+              });
+              return;
+            }
+            cb({ message: 'not implemented' });
+          },
+        },
+      },
+    };
+    try {
+      localStorage.setItem('cardminder_onboarding_seen_v1', '1');
+    } catch (e) {}
+  }, state);
+
+  await page.goto('/#tgWebAppData=user%3D%7B%22id%22%3A1%7D', { waitUntil: 'load' });
+  await expect(page.locator('.tabbar')).toBeVisible({ timeout: 20000 });
+
+  // Настройки → Синхронизация и бэкапы в облачном Telegram-режиме.
+  await openSecondary(page, 'backup');
+  const settingsView = page.locator('#view');
+  await expect(settingsView).toContainText('☁️ Синхронизация и бэкапы');
+  const modeTelegram = page.locator('[data-action="set-sync-mode"][data-mode="telegram"]');
+  const modeYandex = page.locator('[data-action="set-sync-mode"][data-mode="yandex_disk"]');
+  await expect(modeTelegram).toHaveClass(/active/);
+  await expect(modeTelegram).toHaveAttribute('aria-checked', 'true');
+  await expect(modeYandex).toHaveAttribute('aria-checked', 'false');
+  await expect(settingsView).toContainText(
+    'Данные автоматически доступны на всех ваших устройствах внутри Telegram. Раз в неделю бот присылает резервный JSON-файл в личный чат. Чтобы перенести данные в PWA или APK, используйте ручной экспорт/импорт',
+  );
+  await expect(page.locator('#yandex-backup-token')).toHaveCount(0);
+
+  // Вариант Б: подсказка и блок токена раскрываются.
+  await modeYandex.click();
+  await expect(modeYandex).toHaveClass(/active/);
+  await expect(modeYandex).toHaveAttribute('aria-checked', 'true');
+  await expect(settingsView).toContainText('Сервер бота будет автоматически сохранять актуальный JSON-бэкап на ваш Яндекс Диск');
+  await expect(settingsView).toContainText('Приложения/CardMinder/backups/cardminder-tg-sync.json');
+  await expect(settingsView).toContainText('при ежедневном/недельном задании и по кнопке');
+  await expect(settingsView).toContainText('в автономный PWA или Android APK');
+  const tokenInput = page.locator('#yandex-backup-token');
+  await expect(tokenInput).toBeVisible();
+  await expect(tokenInput).toHaveAttribute('type', 'password');
+  await expect(settingsView).toContainText('Статус токена: токен не задан');
+  await expect(settingsView).toContainText('Последняя выгрузка: ещё не выгружался');
+  await expect(page.locator('[data-action="clear-yandex-backup-token"]')).toHaveCount(0);
+  await expect(page.locator('[data-action="sync-yandex-backup-now"]')).toBeDisabled();
+
+  // Ссылка на получение OAuth-токена открывается через tg.openLink с Client ID проекта.
+  await page.locator('[data-action="open-yandex-token-link"]').click();
+  const openLinks = await page.evaluate(function () {
+    return window.__openLinks;
+  });
+  expect(openLinks.length).toBe(1);
+  expect(openLinks[0]).toContain('https://oauth.yandex.ru/authorize?response_type=token&client_id=');
+  expect(openLinks[0]).toContain('client_id=fc908c9a6cb54b8bb14514c71d6025a4');
+  expect(openLinks[0]).toContain(
+    'redirect_uri=' + encodeURIComponent('https://proshletsov.github.io/cardminder/'),
+  );
+
+  // Сохранение токена (маскированное поле, токен не отображается в UI).
+  await tokenInput.fill('yandex-e2e-token-123');
+  await page.locator('[data-action="save-yandex-backup-token"]').click();
+  await expect(settingsView).toContainText('Статус токена: токен задан');
+  await expect(tokenInput).toHaveValue('');
+  await expect(tokenInput).toHaveAttribute('placeholder', /токен сохранён/);
+  await expect(settingsView).not.toContainText('yandex-e2e-token-123');
+  await expect(page.locator('[data-action="clear-yandex-backup-token"]')).toBeVisible();
+  await expect(page.locator('[data-action="sync-yandex-backup-now"]')).toBeEnabled();
+
+  // «Выгрузить сейчас» → статус последней выгрузки с датой/временем и OK.
+  await page.locator('[data-action="sync-yandex-backup-now"]').click();
+  await expect(settingsView).toContainText('Последняя выгрузка: 25.12.2026 23:10 • OK');
+  const callsAfterSync = await page.evaluate(function () {
+    return window.__serverlessLog;
+  });
+  expect(callsAfterSync.some(function (c) { return c.name === 'syncBackupToYandex'; })).toBe(true);
+  const tokenSaveCall = callsAfterSync.find(function (c) {
+    return c.name === 'saveSettings' && c.input && c.input.yandex_backup_token;
+  });
+  expect(tokenSaveCall).toBeTruthy();
+  expect(tokenSaveCall.input.yandex_backup_token).toBe('yandex-e2e-token-123');
+
+  // Очистка токена.
+  await page.locator('[data-action="clear-yandex-backup-token"]').click();
+  await expect(settingsView).toContainText('Статус токена: токен не задан');
+  await expect(page.locator('[data-action="clear-yandex-backup-token"]')).toHaveCount(0);
+  await expect(page.locator('[data-action="sync-yandex-backup-now"]')).toBeDisabled();
+
+  // Возврат к Варианту А: блок токена скрывается, подсказка меняется.
+  await modeTelegram.click();
+  await expect(modeTelegram).toHaveClass(/active/);
+  await expect(settingsView).toContainText(
+    'Данные автоматически доступны на всех ваших устройствах внутри Telegram. Раз в неделю бот присылает резервный JSON-файл в личный чат. Чтобы перенести данные в PWA или APK, используйте ручной экспорт/импорт',
+  );
+  await expect(page.locator('#yandex-backup-token')).toHaveCount(0);
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+
+  expect(pageErrors).toEqual([]);
+  const jsErrors = consoleErrors.filter(function (m) {
+    return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);
+  });
+  expect(jsErrors).toEqual([]);
+});

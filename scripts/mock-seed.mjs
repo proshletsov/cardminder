@@ -16,6 +16,8 @@ export const DEFAULT_SETTINGS =
         savings_override: null,
         notification_hour_msk: 10,
         report_enabled: true,
+        yandex_backup_mode: 'telegram',
+        yandex_backup_last_sync: null,
       };
 
 export const SEED_CARDS = Array.isArray(real.SEED_CARDS) ? real.SEED_CARDS : [];

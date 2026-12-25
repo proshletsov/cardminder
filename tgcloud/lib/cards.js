@@ -420,6 +420,10 @@ function sanitizeSettingsForClient(settings) {
   const token = typeof out.receipt_api_token === 'string' ? out.receipt_api_token.trim() : '';
   delete out.receipt_api_token;
   out.receipt_api_token_set = Boolean(token);
+  const yandexToken =
+    typeof out.yandex_backup_token === 'string' ? out.yandex_backup_token.trim() : '';
+  delete out.yandex_backup_token;
+  out.yandex_backup_token_set = Boolean(yandexToken);
   return out;
 }
 
@@ -3436,6 +3440,26 @@ export async function updateSettings(rawInput) {
       if (rawToken) next.receipt_api_token = rawToken;
       else delete next.receipt_api_token;
     }
+    if (hasOwn(input, 'yandex_backup_mode')) {
+      const rawMode = String(input.yandex_backup_mode == null ? '' : input.yandex_backup_mode).trim();
+      if (rawMode !== 'telegram' && rawMode !== 'yandex_disk') {
+        throw bad('Некорректный режим синхронизации и бэкапов', 'INVALID_SYNC_MODE');
+      }
+      next.yandex_backup_mode = rawMode;
+    }
+    if (hasOwn(input, 'yandex_backup_token')) {
+      const rawYandexToken = String(
+        input.yandex_backup_token == null ? '' : input.yandex_backup_token,
+      ).trim();
+      if (rawYandexToken.length > 512) {
+        throw bad('Токен Яндекс Диска слишком длинный (максимум 512 символов)', 'INVALID_TOKEN');
+      }
+      if (/[\r\n\0]/.test(rawYandexToken)) {
+        throw bad('Токен Яндекс Диска содержит недопустимые символы', 'INVALID_TOKEN');
+      }
+      if (rawYandexToken) next.yandex_backup_token = rawYandexToken;
+      else delete next.yandex_backup_token;
+    }
     return { next, result: next };
   });
 
@@ -3492,6 +3516,7 @@ export async function buildBackup() {
   const transactions = await getAllTransactions();
   const backupSettings = { ...settings };
   delete backupSettings.receipt_api_token;
+  delete backupSettings.yandex_backup_token;
   return {
     app: 'cardminder',
     version: 1,
@@ -3750,6 +3775,17 @@ export async function restoreBackup(rawInput) {
     existingSettingsForRestore.receipt_api_token != null
       ? String(existingSettingsForRestore.receipt_api_token)
       : '';
+  const preservedYandexBackupToken =
+    existingSettingsForRestore.yandex_backup_token != null
+      ? String(existingSettingsForRestore.yandex_backup_token)
+      : '';
+  const preservedYandexBackupMode =
+    existingSettingsForRestore.yandex_backup_mode === 'yandex_disk' ? 'yandex_disk' : 'telegram';
+  const preservedYandexBackupLastSync =
+    existingSettingsForRestore.yandex_backup_last_sync &&
+    typeof existingSettingsForRestore.yandex_backup_last_sync === 'object'
+      ? existingSettingsForRestore.yandex_backup_last_sync
+      : null;
   const settingsIn = asRecord(data.settings);
   const rateNum = Number(settingsIn.rate);
   const overrideRaw = settingsIn.savings_override;
@@ -3760,8 +3796,11 @@ export async function restoreBackup(rawInput) {
   const settings = {
     rate: Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 100 ? rateNum : 16.5,
     savings_override: overrideNum,
+    yandex_backup_mode: preservedYandexBackupMode,
+    yandex_backup_last_sync: preservedYandexBackupLastSync,
   };
   if (preservedReceiptApiToken) settings.receipt_api_token = preservedReceiptApiToken;
+  if (preservedYandexBackupToken) settings.yandex_backup_token = preservedYandexBackupToken;
 
   const history = Array.isArray(data.history) ? data.history.slice(0, 1000) : [];
   const savingsHistory = Array.isArray(data.savings_history)

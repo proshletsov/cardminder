@@ -2850,6 +2850,62 @@ a:focus-visible {
   transform: scale(0.97);
 }
 
+/* Переключатель режима синхронизации и бэкапов (Telegram Mini App) */
+.sync-mode-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.sync-mode-option {
+  min-width: 0;
+  min-height: var(--tap-size);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
+    transform 0.12s ease;
+}
+.sync-mode-option.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text-strong);
+}
+.sync-mode-option:active {
+  transform: scale(0.98);
+}
+.sync-mode-hint {
+  margin-top: 8px;
+}
+.yandex-backup-box {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 10px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
+.yandex-token-link {
+  justify-content: flex-start;
+  text-align: left;
+}
+.yandex-backup-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.yandex-backup-status {
+  margin-top: 2px;
+}
+
 /* Очень узкие экраны: широкие пары полей формы — в одну колонку */
 @media (max-width: 380px) {
   .field-row {

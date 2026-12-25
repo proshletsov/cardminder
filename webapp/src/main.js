@@ -989,11 +989,15 @@ import {
     if (APP_MODE === 'local') return;
     try {
       let safeData = data;
-      if (data && data.settings && data.settings.receipt_api_token) {
-        safeData = {
-          ...data,
-          settings: { ...data.settings, receipt_api_token: '' },
-        };
+      if (
+        data &&
+        data.settings &&
+        (data.settings.receipt_api_token || data.settings.yandex_backup_token)
+      ) {
+        const cleanSettings = { ...data.settings };
+        delete cleanSettings.receipt_api_token;
+        delete cleanSettings.yandex_backup_token;
+        safeData = { ...data, settings: cleanSettings };
       }
       localStorage.setItem(
         stateCacheKey(),
@@ -2888,6 +2892,124 @@ import {
     if (popup) return 'popup';
     window.location.href = url;
     return 'redirect';
+  }
+
+  function openExternalUrl(url) {
+    if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.openExternalUrl === 'function') {
+      try {
+        ANDROID_BRIDGE.openExternalUrl(url);
+        return 'external';
+      } catch (err) {
+        debugLog('openExternalUrl.android', err);
+      }
+    }
+    if (tg && isTelegramMiniApp(tg) && typeof tg.openLink === 'function') {
+      try {
+        tg.openLink(url);
+        return 'external';
+      } catch (err) {
+        debugLog('openExternalUrl.tg', err);
+      }
+    }
+    let popup = null;
+    try {
+      popup = window.open(url, 'cardminder-external', 'width=520,height=720');
+    } catch (err) {
+      popup = null;
+    }
+    if (popup) return 'popup';
+    window.location.href = url;
+    return 'redirect';
+  }
+
+  function hasYandexBackupToken() {
+    const settings = state.data && state.data.settings;
+    if (!settings || typeof settings !== 'object') return false;
+    if (settings.yandex_backup_token_set === true) return true;
+    return (
+      typeof settings.yandex_backup_token === 'string' &&
+      Boolean(settings.yandex_backup_token.trim())
+    );
+  }
+
+  function renderTelegramSyncHtml() {
+    if (APP_MODE === 'local') return '';
+    const settings = (state.data && state.data.settings) || {};
+    const mode = settings.yandex_backup_mode === 'yandex_disk' ? 'yandex_disk' : 'telegram';
+    const isYandex = mode === 'yandex_disk';
+    const hasToken = hasYandexBackupToken();
+    const lastSync =
+      settings.yandex_backup_last_sync && typeof settings.yandex_backup_last_sync === 'object'
+        ? settings.yandex_backup_last_sync
+        : null;
+    let lastSyncText = 'ещё не выгружался';
+    if (lastSync && lastSync.at) {
+      const when = formatDateTimeMsk(lastSync.at);
+      lastSyncText =
+        (when || String(lastSync.at)) +
+        ' • ' +
+        (lastSync.ok ? 'OK' : 'Ошибка' + (lastSync.error ? ': ' + lastSync.error : ''));
+    } else if (lastSync && lastSync.ok === false && lastSync.error) {
+      lastSyncText = 'Ошибка: ' + lastSync.error;
+    }
+    const hintTelegram =
+      'Данные автоматически доступны на всех ваших устройствах внутри Telegram. Раз в неделю бот присылает резервный JSON-файл в личный чат. Чтобы перенести данные в PWA или APK, используйте ручной экспорт/импорт';
+    const hintYandex =
+      'Сервер бота будет автоматически сохранять актуальный JSON-бэкап на ваш Яндекс Диск (<b>Приложения/CardMinder/backups/cardminder-tg-sync.json</b>) при ежедневном/недельном задании и по кнопке, чтобы вы могли легко импортировать его в автономный PWA или Android APK';
+    const disabled = state.busy ? ' disabled' : '';
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">☁️ Синхронизация и бэкапы</div>' +
+      '<div class="field-hint">Режим облачной синхронизации и резервных копий для Telegram Mini App.</div>' +
+      '<div class="sync-mode-switch" role="radiogroup" aria-label="Режим синхронизации и бэкапов">' +
+      '<button type="button" class="sync-mode-option' +
+      (!isYandex ? ' active' : '') +
+      '" data-action="set-sync-mode" data-mode="telegram" role="radio" aria-checked="' +
+      (!isYandex ? 'true' : 'false') +
+      '"' +
+      disabled +
+      '>Облако Telegram + бэкапы в чат</button>' +
+      '<button type="button" class="sync-mode-option' +
+      (isYandex ? ' active' : '') +
+      '" data-action="set-sync-mode" data-mode="yandex_disk" role="radio" aria-checked="' +
+      (isYandex ? 'true' : 'false') +
+      '"' +
+      disabled +
+      '>Облако Telegram + автовыгрузка на Яндекс Диск</button>' +
+      '</div>' +
+      '<div class="field-hint sync-mode-hint">' +
+      (isYandex ? hintYandex : esc(hintTelegram)) +
+      '</div>' +
+      (isYandex
+        ? '<div class="yandex-backup-box">' +
+          '<div class="field-hint">Серверная автовыгрузка сохраняет JSON-бэкап в <b>app:/backups/cardminder-tg-sync.json</b> (папка <b>Приложения/CardMinder/backups</b> на Яндекс Диске). Токен хранится в настройках владельца и не попадает в JSON-бэкап.</div>' +
+          '<button type="button" class="btn btn-ghost yandex-token-link" data-action="open-yandex-token-link">Получить OAuth-токен Яндекс Диска</button>' +
+          '<div class="field"><label for="yandex-backup-token">OAuth-токен Яндекс Диска</label><input id="yandex-backup-token" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+          (hasToken ? '•••••••• (токен сохранён)' : 'Вставьте OAuth-токен Яндекс Диска') +
+          '"></div>' +
+          '<div class="field-hint">Статус токена: <b>' +
+          (hasToken ? 'токен задан' : 'токен не задан') +
+          '</b>. Токен не возвращается в интерфейс и не включается в резервную копию.</div>' +
+          '<div class="yandex-backup-actions">' +
+          '<button type="button" class="btn btn-primary" data-action="save-yandex-backup-token"' +
+          disabled +
+          '>💾 Сохранить токен</button>' +
+          (hasToken
+            ? '<button type="button" class="btn btn-ghost danger" data-action="clear-yandex-backup-token"' +
+              disabled +
+              '>Очистить</button>'
+            : '') +
+          '<button type="button" class="btn btn-ghost" data-action="sync-yandex-backup-now"' +
+          (state.busy || !hasToken ? ' disabled' : '') +
+          '>☁️ Выгрузить сейчас</button>' +
+          '</div>' +
+          '<div class="field-hint yandex-backup-status">Последняя выгрузка: <b>' +
+          esc(lastSyncText) +
+          '</b></div>' +
+          '</div>'
+        : '') +
+      '</div>'
+    );
   }
 
   function openGoogleTokenModal(mode, note) {
@@ -5391,6 +5513,7 @@ import {
       '. Здесь можно переименовать владельцев и переназначить карты.</div>' +
       '<button type="button" class="btn btn-ghost" data-action="open-owners-editor">✏️ Редактировать владельцев</button>' +
       '</div>' +
+      renderTelegramSyncHtml() +
       renderYandexSyncHtml() +
       renderGoogleDriveHtml() +
       renderReceiptIntegrationHtml() +
@@ -7010,6 +7133,117 @@ import {
     } finally {
       state.busy = false;
     }
+  }
+
+  function openYandexTokenLink() {
+    const clientId = yandexClientId();
+    if (!clientId) {
+      toast('⚠️ Не указан Client ID приложения Яндекс OAuth', 'error');
+      return;
+    }
+    const url =
+      'https://oauth.yandex.ru/authorize?response_type=token&client_id=' +
+      encodeURIComponent(clientId) +
+      '&redirect_uri=' +
+      encodeURIComponent(yandexRedirectUri());
+    openExternalUrl(url);
+    haptic('selection');
+  }
+
+  async function setSyncBackupMode(mode, btn) {
+    if (state.busy) return;
+    const nextMode = mode === 'yandex_disk' ? 'yandex_disk' : 'telegram';
+    const current = state.data && state.data.settings ? state.data.settings.yandex_backup_mode : '';
+    if ((current === 'yandex_disk' ? 'yandex_disk' : 'telegram') === nextMode) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    let saved = false;
+    try {
+      await callEndpoint('saveSettings', { yandex_backup_mode: nextMode });
+      haptic('success');
+      toast(
+        nextMode === 'yandex_disk'
+          ? '☁️ Выбрана автовыгрузка на Яндекс Диск'
+          : '☁️ Выбран режим «Облако Telegram + бэкапы в чат»',
+      );
+      saved = true;
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+    if (saved) await refresh();
+  }
+
+  async function saveYandexBackupTokenAction(btn) {
+    if (state.busy) return;
+    const input = document.getElementById('yandex-backup-token');
+    const value = String(input ? input.value : '').trim();
+    if (!value) {
+      toast('Введите OAuth-токен Яндекс Диска', 'error');
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    let saved = false;
+    try {
+      await callEndpoint('saveSettings', { yandex_backup_token: value });
+      if (input) input.value = '';
+      haptic('success');
+      toast('☁️ Токен Яндекс Диска сохранён');
+      saved = true;
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+    if (saved) await refresh();
+  }
+
+  async function clearYandexBackupTokenAction(btn) {
+    if (state.busy) return;
+    if (!window.confirm('Очистить OAuth-токен Яндекс Диска?')) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    let cleared = false;
+    try {
+      await callEndpoint('saveSettings', { yandex_backup_token: '' });
+      haptic('success');
+      toast('☁️ Токен Яндекс Диска очищен');
+      cleared = true;
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+    if (cleared) await refresh();
+  }
+
+  async function syncYandexBackupNowAction(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('syncBackupToYandex', {});
+      haptic('success');
+      toast(
+        '☁️ Бэкап выгружен на Яндекс Диск' +
+          (res && res.cards != null ? ' · карт: ' + res.cards : ''),
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+    await refresh();
   }
 
   function openTransactionModal(existing) {
@@ -9279,6 +9513,16 @@ import {
       saveReceiptTokenAction(btn);
     } else if (action === 'clear-receipt-token') {
       clearReceiptTokenAction(btn);
+    } else if (action === 'set-sync-mode') {
+      setSyncBackupMode(btn.dataset.mode || 'telegram', btn);
+    } else if (action === 'open-yandex-token-link') {
+      openYandexTokenLink();
+    } else if (action === 'save-yandex-backup-token') {
+      saveYandexBackupTokenAction(btn);
+    } else if (action === 'clear-yandex-backup-token') {
+      clearYandexBackupTokenAction(btn);
+    } else if (action === 'sync-yandex-backup-now') {
+      syncYandexBackupNowAction(btn);
     } else if (action === 'set-owner') {
       state.ownerFilter = btn.dataset.owner || 'all';
       try {
