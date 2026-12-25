@@ -222,6 +222,54 @@ async function main() {
   });
   eq(resumedSub.subscription.paused, false, 'saveSubscription: возобновление');
 
+  /* 4c. Счета и помесячные операции в офлайн-сейфе */
+  const acc1 = await app1.backend.invoke('saveAccount', {
+    name: 'Дебетовая',
+    type: 'debit',
+    balance: 10000,
+  });
+  eq(acc1.account.balance, 10000, 'offline saveAccount: баланс');
+  const acc2 = await app1.backend.invoke('saveAccount', {
+    name: 'Копилка',
+    type: 'savings',
+    balance: 50000,
+    is_primary_savings: true,
+  });
+  eq(acc2.account.is_primary_savings, true, 'offline saveAccount: основной накопительный');
+  const incTx = await app1.backend.invoke('saveTransaction', {
+    type: 'income',
+    amount: 5000,
+    category: 'Зарплата',
+    date: '2026-12-23',
+    account_id: acc1.account.id,
+  });
+  eq(incTx.ok, true, 'offline saveTransaction: доход');
+  const cardTx = await app1.backend.invoke('saveTransaction', {
+    type: 'expense',
+    amount: 1000,
+    category: 'Кафе и рестораны',
+    date: '2026-12-23',
+    card_id: 1,
+  });
+  eq(cardTx.ok, true, 'offline saveTransaction: расход по карте');
+  state = await app1.backend.invoke('getState', {});
+  eq(state.accounts.find((a) => a.id === acc1.account.id).balance, 15000, 'offline: доход увеличил счёт');
+  eq(state.cards.find((c) => c.id === 1).debt, 41000, 'offline: расход увеличил долг карты');
+  eq(state.primary_savings_account_id, acc2.account.id, 'offline: основной счёт в state');
+  eq(state.savings.balance, 50000, 'offline: savings учитывает основной счёт');
+  eq(state.transactions.length, 2, 'offline: getState отдаёт операции текущего месяца');
+  const janTx = await app1.backend.invoke('saveTransaction', {
+    type: 'expense',
+    amount: 500,
+    category: 'Продукты',
+    date: '2026-01-15',
+    account_id: acc1.account.id,
+  });
+  eq(janTx.month, '2026-01', 'offline: историческая операция в шарде 2026-01');
+  const janMonth = await app1.backend.invoke('getTransactionsMonth', { month: '2026-01' });
+  eq(janMonth.transactions.length, 1, 'offline getTransactionsMonth: старый месяц');
+  eq(janMonth.months.includes('2026-01') && janMonth.months.includes('2026-12'), true, 'offline getTransactionsMonth: список месяцев');
+
   const settingsRes = await app1.backend.invoke('saveSettings', {
     rate: 17,
     notification_hour_msk: 9,
@@ -236,6 +284,9 @@ async function main() {
   const backupData = JSON.parse(backup.content);
   eq(backupData.cards.length, 4, 'exportBackupFile: 4 карты');
   eq(backupData.subscriptions.length, 1, 'exportBackupFile: 1 подписка');
+  eq(backupData.accounts.length, 2, 'exportBackupFile: 2 счёта');
+  eq(backupData.transactions.length, 3, 'exportBackupFile: все операции за все месяцы');
+  eq(backupData.transactions.some((t) => t.date === '2026-01-15'), true, 'exportBackupFile: включает старый шард');
 
   const ics = await app1.backend.invoke('exportIcsFile', { horizon: 90 });
   eq(ics.mime, 'text/calendar', 'exportIcsFile: mime');
@@ -272,6 +323,10 @@ async function main() {
   eq(state.cards.find((c) => c.id === 1).debt, 12345, 'importData применил долг');
   eq(state.history.length, 0, 'importData заменил историю');
   eq(state.subscriptions[0].amount, 777, 'importData применил подписки');
+  eq(imported.accounts, 2, 'importData: счета восстановлены');
+  eq(imported.transactions, 3, 'importData: операции восстановлены');
+  const janAfterImport = await app1.backend.invoke('getTransactionsMonth', { month: '2026-01' });
+  eq(janAfterImport.transactions.length, 1, 'importData: исторический шард восстановлен');
 
   /* 6. Уведомления: testNotify -> notifyNow, расписание на 90 дней */
   const testRes = await app1.backend.invoke('testNotify', {});
@@ -330,6 +385,8 @@ async function main() {
   eq(restarted.cards.length, 4, 'после перезапуска: 4 карты');
   eq(restarted.cards.find((c) => c.id === 1).debt, 12345, 'после перезапуска: долг сохранён');
   eq(restarted.settings.notification_hour_msk, 10, 'после перезапуска: настройки сохранены');
+  eq(restarted.accounts.length, 2, 'после перезапуска: 2 счёта');
+  eq(restarted.transactions.length, 2, 'после перезапуска: операции текущего месяца');
   await app2.backend.vault.lock();
   eq(await app2.backend.vault.status(), 'locked', 'lock(): сейф заблокирован');
 

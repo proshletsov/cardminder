@@ -24,6 +24,11 @@ import importData from '../tgcloud/endpoints/importData.js';
 import testNotify from '../tgcloud/endpoints/testNotify.js';
 import undoPayment from '../tgcloud/endpoints/undoPayment.js';
 import exportIcs from '../tgcloud/endpoints/exportIcs.js';
+import saveAccount from '../tgcloud/endpoints/saveAccount.js';
+import deleteAccount from '../tgcloud/endpoints/deleteAccount.js';
+import saveTransaction from '../tgcloud/endpoints/saveTransaction.js';
+import deleteTransaction from '../tgcloud/endpoints/deleteTransaction.js';
+import getTransactionsMonth from '../tgcloud/endpoints/getTransactionsMonth.js';
 
 const handlers = {
   getState,
@@ -43,6 +48,11 @@ const handlers = {
   testNotify,
   undoPayment,
   exportIcs,
+  saveAccount,
+  deleteAccount,
+  saveTransaction,
+  deleteTransaction,
+  getTransactionsMonth,
 };
 
 const ctx = { initData: { user: { id: OWNER_ID } } };

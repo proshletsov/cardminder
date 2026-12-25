@@ -909,3 +909,30 @@ export function filterSubscriptionTemplates(query = '', templates = SUBSCRIPTION
     return tokens.every((token) => haystack.includes(token));
   });
 }
+
+// Финансовый трекер: категории операций и типы счетов.
+export const EXPENSE_CATEGORIES = [
+  'Продукты',
+  'Кафе и рестораны',
+  'Транспорт',
+  'АЗС и авто',
+  'Дом и ЖКХ',
+  'Здоровье',
+  'Маркетплейсы',
+  'Подписки',
+  'Развлечения',
+  'Прочее',
+];
+
+export const INCOME_CATEGORIES = ['Зарплата', 'Кэшбэк и проценты', 'Переводы', 'Прочее'];
+
+export const ACCOUNT_TYPES = [
+  { value: 'debit', label: 'Дебетовая карта', icon: '💳' },
+  { value: 'cash', label: 'Наличные', icon: '💵' },
+  { value: 'savings', label: 'Накопительный счёт', icon: '🏦' },
+];
+
+export const TRANSACTION_TYPES_UI = [
+  { value: 'expense', label: 'Расход' },
+  { value: 'income', label: 'Доход' },
+];

@@ -62,8 +62,19 @@ import {
   getNotificationLog,
   getOwners,
   saveOwners,
+  getAccounts,
+  saveAccounts,
+  getRecentTransactions,
+  getTransactionMonths,
+  getAllTransactions,
+  replaceAllTransactions,
 } from './store.js';
 import { DEFAULT_OWNERS, normalizeOwners, ownersToMap } from './owners.js';
+import {
+  normalizeAccountRecord,
+  normalizeTransactionRecord,
+  decorateAccount,
+} from './money.js';
 
 export const CARD_TYPES = [
   'fixed_cycle',
@@ -1421,10 +1432,24 @@ export async function buildState() {
   const owners = await loadOwners();
   const today = mskDateString();
   const synced = await syncFixedCycleStatements(today);
-  const { settings, savings_history: savingsHistory, subscriptions: rawSubscriptions } =
-    await ensureSeeded();
+  const seeded = await ensureSeeded();
+  const {
+    settings,
+    savings_history: savingsHistory,
+    subscriptions: rawSubscriptions,
+    accounts: rawAccounts,
+  } = seeded;
+  const accounts = (Array.isArray(rawAccounts) ? rawAccounts : [])
+    .filter((a) => a && typeof a === 'object')
+    .map(decorateAccount);
+  const primarySavings = accounts.find((a) => a.type === 'savings' && a.is_primary_savings) || null;
+  const savingsSettings = primarySavings
+    ? { ...settings, savings_override: round2(primarySavings.balance) }
+    : settings;
   const cards = synced && Array.isArray(synced.cards) ? synced.cards : await ensureSeeded().then((s) => s.cards);
   const history = await getRecentHistory(60);
+  const recentTransactions = await getRecentTransactions(today);
+  const transactionMonths = await getTransactionMonths();
   const enriched = sortCardsForUi(cards.map((c) => enrichCard(c, today)));
   const subscriptions = (Array.isArray(rawSubscriptions) ? rawSubscriptions : [])
     .filter((s) => s && typeof s === 'object')
@@ -1439,7 +1464,7 @@ export async function buildState() {
     });
   const subscriptionSummary = computeSubscriptionSummary(subscriptions);
   const totals = computeTotals(cards);
-  const savings = computeSavings(totals.total, settings, today);
+  const savings = computeSavings(totals.total, savingsSettings, today);
   const carouselProfit = calculateCarouselProfit(enriched, savings);
   const notificationTimelines = {
     d30: buildNotificationTimeline(enriched, today, 30, settings, subscriptions),
@@ -1472,6 +1497,10 @@ export async function buildState() {
     totals,
     savings,
     carousel_profit: carouselProfit,
+    accounts,
+    primary_savings_account_id: primarySavings ? primarySavings.id : null,
+    transactions: recentTransactions,
+    transactions_months: transactionMonths,
     owners: owners,
     card_types: CARD_TYPE_LABELS,
     mini_app_url: MINI_APP_URL,
@@ -2655,9 +2684,78 @@ export async function payCard(rawInput) {
   };
 }
 
-/** Быстрое действие «+ трата / увеличить долг» с карточки. */
-export async function addSpending(rawInput) {
-  await loadOwners();
+/** Сигнатура финансово значимых полей карты — определяет, менялась ли карта после операции. */
+function cardEffectSignature(card) {
+  const c = card && typeof card === 'object' ? card : {};
+  return JSON.stringify({
+    debt: c.debt ?? null,
+    statement_amount: c.statement_amount ?? null,
+    current_amount: c.current_amount ?? null,
+    last_statement_date: c.last_statement_date ?? null,
+    due_date: c.due_date ?? null,
+    last_spend_date: c.last_spend_date ?? null,
+    tranches: c.tranches ?? null,
+    schedule: c.schedule ?? null,
+    cash_allowance: c.cash_allowance ?? null,
+    cash_allowance_usage: c.cash_allowance_usage ?? null,
+  });
+}
+
+function removeDatedItems(list, toRemove) {
+  const result = (Array.isArray(list) ? list : []).map((it) => ({ ...it }));
+  for (const target of Array.isArray(toRemove) ? toRemove : []) {
+    const idx = result.findIndex(
+      (it) => it && it.date === target.date && Math.abs(Number(it.amount) - Number(target.amount)) < 0.005,
+    );
+    if (idx >= 0) result.splice(idx, 1);
+  }
+  return sortDated(result);
+}
+
+function buildCardSpendingEffect(beforeCard, afterCard, meta) {
+  const before = {};
+  const type = beforeCard.type;
+  if (type === 'fixed_cycle') {
+    before.debt = beforeCard.debt ?? 0;
+    before.statement_amount = beforeCard.statement_amount ?? null;
+    before.current_amount = beforeCard.current_amount ?? 0;
+    before.last_statement_date = beforeCard.last_statement_date ?? null;
+  } else if (type === 'floating_grace') {
+    before.debt = beforeCard.debt ?? 0;
+    before.due_date = beforeCard.due_date ?? null;
+    before.last_spend_date = beforeCard.last_spend_date ?? null;
+  } else if (type === 'kubyshka') {
+    before.debt = beforeCard.debt ?? 0;
+    before.due_date = beforeCard.due_date ?? null;
+  } else {
+    before.debt = beforeCard.debt ?? 0;
+  }
+  if (beforeCard.cash_allowance !== undefined) {
+    before.cash_allowance = cloneValue(beforeCard.cash_allowance);
+  }
+  before.cash_used = Number.isFinite(Number(beforeCard.cash_allowance_usage && beforeCard.cash_allowance_usage.used))
+    ? round2(beforeCard.cash_allowance_usage.used)
+    : null;
+  const effect = {
+    v: 1,
+    amount: round2(meta.amount),
+    card_type: type,
+    after_sig: cardEffectSignature(afterCard),
+    cash_delta: round2(meta.cashDelta || 0),
+    before,
+  };
+  if (meta.createdTranche) effect.created_tranche = { ...meta.createdTranche };
+  if (Array.isArray(meta.createdSchedule) && meta.createdSchedule.length) {
+    effect.created_schedule = meta.createdSchedule.map((it) => ({ ...it }));
+  }
+  return effect;
+}
+
+/**
+ * Применяет трату к массиву карт (та же логика, что addSpending) и возвращает
+ * компактный card_effect для точного отката при удалении операции.
+ */
+export function applySpendingToCards(cards, rawInput, today = mskDateString()) {
   const input = asRecord(rawInput);
   const id = Number(input.id);
   if (!Number.isFinite(id)) throw bad('Не указан id карты', 'INVALID_ID');
@@ -2665,115 +2763,198 @@ export async function addSpending(rawInput) {
   if (amount === null || amount <= 0) {
     throw bad('Укажите сумму траты', 'INVALID_AMOUNT');
   }
-  const today = mskDateString();
   const spendDate = isValidDateOnly(input.spend_date) ? input.spend_date : today;
   const amt = round2(amount);
   const opRaw = String(input.operation_type || input.channel || 'purchase').trim().toLowerCase();
   const operationType = CASH_OPERATION_TYPES.includes(opRaw) ? opRaw : 'purchase';
 
-  return mutateCards((cards) => {
-    const idx = cards.findIndex((c) => Number(c.id) === id);
-    if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
-    const card = cards[idx];
-    const next = { ...card, updated_at: new Date().toISOString() };
-    const debtNow = round2(card.debt);
-    const cash = cashAllowanceView(card, today);
-    next.cash_allowance = cash.config;
-    next.cash_allowance_usage = { ...cash.usage };
-    let cashUsed = cash.used;
-    let cashLimit = cash.limit;
-    let cashRemaining = cash.remaining;
-    let cashExceeded = cash.exceeded;
-    const cashChannelAllowed =
-      cash.enabled &&
-      operationType !== 'purchase' &&
-      (cash.config.allowed_channels === 'both' || cash.config.allowed_channels === operationType);
-    if (cashChannelAllowed) {
-      cashUsed = round2(cash.used + amt);
-      cashExceeded = cashUsed > cash.limit + 0.005;
-      cashRemaining = round2(Math.max(0, cash.limit - cashUsed));
-      next.cash_allowance_usage = { ...cash.usage, used: cashUsed };
-    }
+  const idx = cards.findIndex((c) => Number(c.id) === id);
+  if (idx < 0) throw bad('Карта не найдена', 'NOT_FOUND');
+  const card = cards[idx];
+  const next = { ...card, updated_at: new Date().toISOString() };
+  const debtNow = round2(card.debt);
+  const cash = cashAllowanceView(card, today);
+  next.cash_allowance = cash.config;
+  next.cash_allowance_usage = { ...cash.usage };
+  let cashUsed = cash.used;
+  const cashLimit = cash.limit;
+  let cashRemaining = cash.remaining;
+  let cashExceeded = cash.exceeded;
+  let cashDelta = 0;
+  const cashChannelAllowed =
+    cash.enabled &&
+    operationType !== 'purchase' &&
+    (cash.config.allowed_channels === 'both' || cash.config.allowed_channels === operationType);
+  if (cashChannelAllowed) {
+    cashUsed = round2(cash.used + amt);
+    cashDelta = round2(cashUsed - cash.used);
+    cashExceeded = cashUsed > cash.limit + 0.005;
+    cashRemaining = round2(Math.max(0, cash.limit - cashUsed));
+    next.cash_allowance_usage = { ...cash.usage, used: cashUsed };
+  }
+  let createdTranche = null;
+  let createdSchedule = null;
 
-    switch (card.type) {
-      case 'fixed_cycle': {
-        const st = Number.isFinite(Number(card.statement_amount))
-          ? round2(card.statement_amount)
-          : debtNow;
-        const cur = Number.isFinite(Number(card.current_amount))
-          ? round2(card.current_amount)
-          : 0;
-        next.statement_amount = st;
-        next.current_amount = round2(cur + amt);
-        next.debt = round2(st + next.current_amount);
-        if (!isValidDateOnly(next.last_statement_date)) {
-          next.last_statement_date = previousFixedStatementDate(
-            Number(card.statement_day) || 1,
-            today,
-          );
-        }
-        break;
+  switch (card.type) {
+    case 'fixed_cycle': {
+      const st = Number.isFinite(Number(card.statement_amount))
+        ? round2(card.statement_amount)
+        : debtNow;
+      const cur = Number.isFinite(Number(card.current_amount))
+        ? round2(card.current_amount)
+        : 0;
+      next.statement_amount = st;
+      next.current_amount = round2(cur + amt);
+      next.debt = round2(st + next.current_amount);
+      if (!isValidDateOnly(next.last_statement_date)) {
+        next.last_statement_date = previousFixedStatementDate(
+          Number(card.statement_day) || 1,
+          today,
+        );
       }
-      case 'floating_grace': {
-        const wasInactive = debtNow <= 0.005 || !isValidDateOnly(card.due_date);
-        next.debt = round2(debtNow + amt);
-        if (wasInactive || input.recalc_due === true || hasOwn(input, 'spend_date')) {
-          next.last_spend_date = spendDate;
-          next.due_date = floatingGraceDueFrom(spendDate, card);
-        }
-        break;
-      }
-      case 'kubyshka': {
-        next.debt = round2(debtNow + amt);
-        if (!isValidDateOnly(next.due_date)) {
-          next.due_date = addDays(spendDate, Number(card.default_days) || 6);
-        }
-        break;
-      }
-      case 'tranche_grace':
-      case 'tranche_monthly': {
-        let trancheDate;
-        if (isValidDateOnly(input.tranche_date)) trancheDate = input.tranche_date;
-        else if (card.type === 'tranche_monthly') trancheDate = monthlyTrancheDueDate(spendDate, card);
-        else trancheDate = nextTrancheDefaultDate(today);
-        const list = sortDated(card.tranches);
-        list.push({ date: trancheDate, amount: amt });
-        next.tranches = sortDated(list);
-        next.debt = round2(debtNow + amt);
-        break;
-      }
-      case 'installment_schedule': {
-        next.debt = round2(debtNow + amt);
-        if (card.installment_rule && card.installment_rule.interval) {
-          const generated = buildInstallmentSchedule(amt, card.installment_rule, spendDate);
-          if (generated.length) {
-            next.schedule = sortDated([
-              ...(Array.isArray(card.schedule) ? card.schedule : []),
-              ...generated,
-            ]);
-          }
-        }
-        break;
-      }
-      default: {
-        next.debt = round2(debtNow + amt);
-        break;
-      }
+      break;
     }
+    case 'floating_grace': {
+      const wasInactive = debtNow <= 0.005 || !isValidDateOnly(card.due_date);
+      next.debt = round2(debtNow + amt);
+      if (wasInactive || input.recalc_due === true || hasOwn(input, 'spend_date')) {
+        next.last_spend_date = spendDate;
+        next.due_date = floatingGraceDueFrom(spendDate, card);
+      }
+      break;
+    }
+    case 'kubyshka': {
+      next.debt = round2(debtNow + amt);
+      if (!isValidDateOnly(next.due_date)) {
+        next.due_date = addDays(spendDate, Number(card.default_days) || 6);
+      }
+      break;
+    }
+    case 'tranche_grace':
+    case 'tranche_monthly': {
+      let trancheDate;
+      if (isValidDateOnly(input.tranche_date)) trancheDate = input.tranche_date;
+      else if (card.type === 'tranche_monthly') trancheDate = monthlyTrancheDueDate(spendDate, card);
+      else trancheDate = nextTrancheDefaultDate(today);
+      const list = sortDated(card.tranches);
+      createdTranche = { date: trancheDate, amount: amt };
+      list.push(createdTranche);
+      next.tranches = sortDated(list);
+      next.debt = round2(debtNow + amt);
+      break;
+    }
+    case 'installment_schedule': {
+      next.debt = round2(debtNow + amt);
+      if (card.installment_rule && card.installment_rule.interval) {
+        const generated = buildInstallmentSchedule(amt, card.installment_rule, spendDate);
+        if (generated.length) {
+          createdSchedule = generated.map((it) => ({ date: it.date, amount: round2(it.amount) }));
+          next.schedule = sortDated([
+            ...(Array.isArray(card.schedule) ? card.schedule : []),
+            ...generated,
+          ]);
+        }
+      }
+      break;
+    }
+    default: {
+      next.debt = round2(debtNow + amt);
+      break;
+    }
+  }
 
-    return {
-      nextCards: cards.map((c, i) => (i === idx ? next : c)),
-      result: {
-        card: enrichCard(next, today),
-        amount: amt,
-        spend_date: spendDate,
-        operation_type: operationType,
-        cash_allowance_used: cashUsed,
-        cash_allowance_limit: cashLimit,
-        cash_allowance_remaining: cashRemaining,
-        cash_allowance_exceeded: cashExceeded,
-      },
+  const effect = buildCardSpendingEffect(card, next, {
+    amount: amt,
+    cashDelta,
+    createdTranche,
+    createdSchedule,
+  });
+  return {
+    nextCards: cards.map((c, i) => (i === idx ? next : c)),
+    result: {
+      card: enrichCard(next, today),
+      amount: amt,
+      spend_date: spendDate,
+      operation_type: operationType,
+      cash_allowance_used: cashUsed,
+      cash_allowance_limit: cashLimit,
+      cash_allowance_remaining: cashRemaining,
+      cash_allowance_exceeded: cashExceeded,
+      card_effect: effect,
+    },
+  };
+}
+
+/** Откат траты по сохранённому card_effect (точный при отсутствии поздних изменений). */
+export function reverseCardSpendingEffect(card, rawEffect) {
+  const effect = rawEffect && typeof rawEffect === 'object' ? rawEffect : null;
+  const next = { ...card, updated_at: new Date().toISOString() };
+  if (!effect) return next;
+  const amt = round2(Number(effect.amount) || 0);
+  const exact = Boolean(effect.after_sig) && cardEffectSignature(card) === effect.after_sig;
+  if (exact && effect.before && typeof effect.before === 'object') {
+    const b = effect.before;
+    if (card.type === 'fixed_cycle') {
+      if (b.debt != null) next.debt = round2(b.debt);
+      if (b.statement_amount != null) next.statement_amount = round2(b.statement_amount);
+      if (b.current_amount != null) next.current_amount = round2(b.current_amount);
+      next.last_statement_date = b.last_statement_date == null ? null : b.last_statement_date;
+    } else if (card.type === 'floating_grace') {
+      if (b.debt != null) next.debt = round2(b.debt);
+      next.due_date = b.due_date == null ? null : b.due_date;
+      next.last_spend_date = b.last_spend_date == null ? null : b.last_spend_date;
+    } else if (card.type === 'kubyshka') {
+      if (b.debt != null) next.debt = round2(b.debt);
+      next.due_date = b.due_date == null ? null : b.due_date;
+    } else if (b.debt != null) {
+      next.debt = round2(b.debt);
+    }
+    if (b.cash_used != null) {
+      next.cash_allowance_usage = { ...(next.cash_allowance_usage || {}), used: round2(b.cash_used) };
+    }
+    if (b.cash_allowance != null) next.cash_allowance = cloneValue(b.cash_allowance);
+    if (effect.created_tranche) next.tranches = removeDatedItems(next.tranches, [effect.created_tranche]);
+    if (Array.isArray(effect.created_schedule) && effect.created_schedule.length) {
+      next.schedule = removeDatedItems(next.schedule, effect.created_schedule);
+    }
+    return next;
+  }
+
+  // Карта менялась после операции — безопасно снимаем только добавленный эффект.
+  if (card.type === 'fixed_cycle') {
+    const cur = Math.max(0, Number(card.current_amount) || 0);
+    const cut = Math.min(cur, amt);
+    next.current_amount = round2(cur - cut);
+    next.debt = round2(Math.max(0, (Number(card.debt) || 0) - cut));
+  } else {
+    next.debt = round2(Math.max(0, (Number(card.debt) || 0) - amt));
+    if ((card.type === 'floating_grace' || card.type === 'kubyshka') && next.debt <= 0.005) {
+      next.debt = 0;
+      next.due_date = null;
+    }
+  }
+  if (effect.created_tranche) next.tranches = removeDatedItems(next.tranches, [effect.created_tranche]);
+  if (Array.isArray(effect.created_schedule) && effect.created_schedule.length) {
+    next.schedule = removeDatedItems(next.schedule, effect.created_schedule);
+  }
+  if (Number(effect.cash_delta) > 0 && next.cash_allowance_usage) {
+    const used = Math.max(0, Number(next.cash_allowance_usage.used) || 0);
+    next.cash_allowance_usage = {
+      ...next.cash_allowance_usage,
+      used: round2(Math.max(0, used - Number(effect.cash_delta))),
     };
+  }
+  return next;
+}
+
+/** Быстрое действие «+ трата / увеличить долг» с карточки. */
+export async function addSpending(rawInput) {
+  await loadOwners();
+  const input = asRecord(rawInput);
+  const today = mskDateString();
+  return mutateCards((cards) => {
+    const computed = applySpendingToCards(cards, input, today);
+    return { nextCards: computed.nextCards, result: computed.result };
   });
 }
 
@@ -3032,15 +3213,18 @@ export async function updateOwners(rawInput) {
 
 export async function buildBackup() {
   const owners = await loadOwners();
-  const { cards, settings, savings_history: savingsHistory, subscriptions } =
+  const { cards, settings, savings_history: savingsHistory, subscriptions, accounts } =
     await ensureSeeded();
   const history = await getAllHistory();
+  const transactions = await getAllTransactions();
   return {
     app: 'cardminder',
     version: 1,
     exported_at: new Date().toISOString(),
     cards,
     subscriptions: Array.isArray(subscriptions) ? subscriptions : [],
+    accounts: Array.isArray(accounts) ? accounts : [],
+    transactions,
     settings,
     owners,
     history,
@@ -3059,7 +3243,7 @@ export async function sendBackupToChat(chatId = OWNER_ID) {
     msg = await api.sendDocument({
       chat_id: chatId,
       document: new InputFile(utf8Encode(json), filename, { type: 'application/json' }),
-      caption: `💾 Бэкап CardMinder: карт — ${backup.cards.length}, история — ${backup.history.length}, месяцев доходности — ${backup.savings_history.length}`,
+      caption: `💾 Бэкап CardMinder: карт — ${backup.cards.length}, счетов — ${backup.accounts.length}, операций — ${backup.transactions.length}, история — ${backup.history.length}, месяцев доходности — ${backup.savings_history.length}`,
     });
   } catch (err) {
     await mutateSettings((current) => ({
@@ -3085,6 +3269,8 @@ export async function sendBackupToChat(chatId = OWNER_ID) {
     last_backup_at: savedAt,
     cards: backup.cards.length,
     subscriptions: backup.subscriptions.length,
+    accounts: backup.accounts.length,
+    transactions: backup.transactions.length,
     history: backup.history.length,
     savings_history: backup.savings_history.length,
     message_id: msg && msg.message_id != null ? msg.message_id : null,
@@ -3231,6 +3417,59 @@ export async function restoreBackup(rawInput) {
     },
   );
 
+  const seenAccounts = new Set();
+  let primarySavingsSeen = false;
+  const accounts = (Array.isArray(data.accounts) ? data.accounts : []).map((raw, idx) => {
+    const a = asRecord(raw);
+    const id = Number(a.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw bad(`accounts[${idx}].id некорректен`, 'INVALID_BACKUP');
+    }
+    if (seenAccounts.has(id)) throw bad(`Повторяющийся id счёта ${id}`, 'INVALID_BACKUP');
+    seenAccounts.add(id);
+    let normalized;
+    try {
+      normalized = normalizeAccountRecord(
+        a,
+        {
+          id,
+          created_at: typeof a.created_at === 'string' ? a.created_at : undefined,
+          updated_at: typeof a.updated_at === 'string' ? a.updated_at : undefined,
+        },
+        { id },
+      );
+    } catch (err) {
+      throw bad(
+        `accounts[${idx}] некорректен (${(err && err.parameters && err.parameters.code) || 'INVALID'})`,
+        'INVALID_BACKUP',
+      );
+    }
+    if (normalized.is_primary_savings) {
+      if (primarySavingsSeen) normalized.is_primary_savings = false;
+      else primarySavingsSeen = true;
+    }
+    normalized.id = id;
+    return normalized;
+  });
+
+  const seenTransactions = new Set();
+  const transactions = (Array.isArray(data.transactions) ? data.transactions : []).map((raw, idx) => {
+    let normalized;
+    try {
+      normalized = normalizeTransactionRecord(raw, idx);
+    } catch (err) {
+      throw bad(
+        err && err.description ? err.description : `transactions[${idx}] некорректен`,
+        'INVALID_BACKUP',
+      );
+    }
+    if (seenTransactions.has(normalized.id)) {
+      throw bad(`Повторяющийся id операции ${normalized.id}`, 'INVALID_BACKUP');
+    }
+    seenTransactions.add(normalized.id);
+    return normalized;
+  });
+
   const settingsIn = asRecord(data.settings);
   const rateNum = Number(settingsIn.rate);
   const overrideRaw = settingsIn.savings_override;
@@ -3259,6 +3498,8 @@ export async function restoreBackup(rawInput) {
   const snapshot = {
     cards: (await ensureSeeded()).cards,
     subscriptions: (await ensureSeeded()).subscriptions,
+    accounts: await getAccounts(),
+    transactions: await getAllTransactions(),
     settings: await getSettings(),
     savingsHistory: await getSavingsHistory(),
     history: await getAllHistory(),
@@ -3269,6 +3510,8 @@ export async function restoreBackup(rawInput) {
     await saveOwners(incomingOwners);
     await saveCards(cards);
     await saveSubscriptions(subscriptions);
+    await saveAccounts(accounts);
+    await replaceAllTransactions(transactions);
     await saveSettings(settings);
     await replaceHistory(history);
     await saveSavingsHistory(savingsHistory);
@@ -3278,6 +3521,8 @@ export async function restoreBackup(rawInput) {
       await saveOwners(snapshot.owners);
       await saveCards(snapshot.cards);
       await saveSubscriptions(snapshot.subscriptions);
+      await saveAccounts(snapshot.accounts);
+      await replaceAllTransactions(snapshot.transactions);
       await saveSettings(snapshot.settings);
       await replaceHistory(snapshot.history);
       await saveSavingsHistory(snapshot.savingsHistory);
@@ -3293,6 +3538,8 @@ export async function restoreBackup(rawInput) {
     restored: true,
     cards: cards.length,
     subscriptions: subscriptions.length,
+    accounts: accounts.length,
+    transactions: transactions.length,
     history: history.length,
     savings_history: savingsHistory.length,
     settings,

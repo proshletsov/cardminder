@@ -1,6 +1,8 @@
 // Слой хранения CardMinder в Telegram Serverless KV.
 // Карты: cardminder:cards
 // Настройки: cardminder:settings
+// Счета: cardminder:accounts
+// Операции — по месяцам: cardminder:tx_months + cardminder:tx:YYYY-MM
 // История платежей — по месяцам: cardminder:history_index + cardminder:history:YYYY-MM
 // История доходности: cardminder:savings_history
 // Журнал отправленных уведомлений: cardminder:notification_log
@@ -22,6 +24,10 @@ export const KEYS = {
   savings_history: 'cardminder:savings_history',
   notification_log: 'cardminder:notification_log',
   owners: 'cardminder:owners',
+  accounts: 'cardminder:accounts',
+  transactions_legacy: 'cardminder:transactions',
+  tx_months: 'cardminder:tx_months',
+  tx_prefix: 'cardminder:tx:',
 };
 
 function clone(value) {
@@ -31,6 +37,85 @@ function clone(value) {
 
 function historyBucketKey(month) {
   return KEYS.history_prefix + month;
+}
+
+function normalizeTransactionMonth(value) {
+  const m = String(value == null ? '' : value).trim();
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(m) ? m : '';
+}
+
+function normalizeTxMonths(value) {
+  if (!Array.isArray(value)) return [];
+  const set = new Set();
+  for (const item of value) {
+    const m = normalizeTransactionMonth(item);
+    if (m) set.add(m);
+  }
+  return Array.from(set).sort().reverse();
+}
+
+function txShardKey(month) {
+  return KEYS.tx_prefix + month;
+}
+
+function txMonthOf(entry) {
+  if (entry && typeof entry.date === 'string' && /^\d{4}-\d{2}/.test(entry.date)) {
+    const m = normalizeTransactionMonth(entry.date.slice(0, 7));
+    if (m) return m;
+  }
+  if (entry && typeof entry.created_at === 'string') {
+    const t = Date.parse(entry.created_at);
+    if (Number.isFinite(t)) {
+      return new Date(t + MSK_OFFSET_MS).toISOString().slice(0, 7);
+    }
+  }
+  return new Date(Date.now() + MSK_OFFSET_MS).toISOString().slice(0, 7);
+}
+
+function sortTransactionsDesc(list) {
+  return (Array.isArray(list) ? list.slice() : []).sort((a, b) => {
+    const da = String((a && a.date) || '');
+    const db = String((b && b.date) || '');
+    if (da !== db) return da < db ? 1 : -1;
+    const ca = String((a && a.created_at) || '');
+    const cb = String((b && b.created_at) || '');
+    if (ca !== cb) return ca < cb ? 1 : -1;
+    return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+  });
+}
+
+/** Переносит старый единый ключ операций в помесячные шарды (однократно). */
+async function migrateLegacyTransactions() {
+  const legacy = await kv.get(KEYS.transactions_legacy);
+  if (legacy === null || legacy === undefined) return;
+  if (!Array.isArray(legacy)) {
+    await kv.delete(KEYS.transactions_legacy);
+    return;
+  }
+  if (legacy.length) {
+    const groups = new Map();
+    for (const entry of legacy) {
+      if (!entry || typeof entry !== 'object') continue;
+      const month = txMonthOf(entry);
+      if (!groups.has(month)) groups.set(month, []);
+      groups.get(month).push(entry);
+    }
+    for (const [month, items] of groups.entries()) {
+      const key = txShardKey(month);
+      await mutateKey(key, (current) => {
+        const existing = Array.isArray(current) ? current : [];
+        const ids = new Set(existing.map((e) => e && e.id));
+        const merged = existing.concat(items.filter((e) => e && !ids.has(e.id)));
+        return { next: sortTransactionsDesc(merged), result: null };
+      });
+    }
+    const months = Array.from(groups.keys());
+    await mutateKey(KEYS.tx_months, (current) => {
+      const next = normalizeTxMonths([...months, ...normalizeTxMonths(current)]);
+      return { next, result: null };
+    });
+  }
+  await kv.delete(KEYS.transactions_legacy);
 }
 
 /**
@@ -99,6 +184,24 @@ export async function ensureSeeded() {
     else subscriptions = Array.isArray(res.value) ? res.value : [];
   }
 
+  let accounts = await kv.get(KEYS.accounts);
+  if (!Array.isArray(accounts)) {
+    const res = await kv.compareAndSwap(KEYS.accounts, null, []);
+    if (res.ok) accounts = [];
+    else accounts = Array.isArray(res.value) ? res.value : [];
+  }
+
+  let txMonths = await kv.get(KEYS.tx_months);
+  if (!Array.isArray(txMonths)) {
+    const res = await kv.compareAndSwap(KEYS.tx_months, null, []);
+    if (res.ok) txMonths = [];
+    else txMonths = normalizeTxMonths(res.value);
+  } else {
+    txMonths = normalizeTxMonths(txMonths);
+  }
+  await migrateLegacyTransactions();
+  txMonths = normalizeTxMonths(await kv.get(KEYS.tx_months));
+
   let settings = await kv.get(KEYS.settings);
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     const res = await kv.compareAndSwap(KEYS.settings, null, DEFAULT_SETTINGS);
@@ -127,6 +230,8 @@ export async function ensureSeeded() {
   return {
     cards: normalizedCards,
     subscriptions: clone(subscriptions),
+    accounts: clone(accounts),
+    tx_months: txMonths,
     settings: { ...DEFAULT_SETTINGS, ...settings },
     savings_history: clone(savingsHistory),
     owners: clone(owners),
@@ -535,3 +640,194 @@ export async function mutateDigestMap(messageId, mutator) {
     { ttl: SNOOZE_TTL },
   );
 }
+
+
+/* ---------------- Счета и операции ---------------- */
+
+export async function getAccounts() {
+  const { accounts } = await ensureSeeded();
+  return clone(accounts);
+}
+
+export async function mutateAccounts(mutator) {
+  await ensureSeeded();
+  return mutateKey(KEYS.accounts, async (current) => {
+    if (!Array.isArray(current)) current = await kv.get(KEYS.accounts);
+    if (!Array.isArray(current)) current = [];
+    const { nextAccounts, result } = await mutator(clone(current));
+    if (nextAccounts === undefined) return { result };
+    return { next: nextAccounts, result };
+  });
+}
+
+export async function saveAccounts(accounts) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  return mutateKey(KEYS.accounts, () => ({ next: clone(list), result: list }));
+}
+
+export async function getTransactionMonths() {
+  await ensureSeeded();
+  const raw = await kv.get(KEYS.tx_months);
+  return normalizeTxMonths(raw);
+}
+
+/** Возвращает операции конкретного месяца (YYYY-MM), новые сверху. */
+export async function getTransactionsMonth(month) {
+  const m = normalizeTransactionMonth(month);
+  if (!m) return [];
+  await ensureSeeded();
+  const raw = await kv.get(txShardKey(m));
+  return clone(sortTransactionsDesc(Array.isArray(raw) ? raw : []));
+}
+
+export async function getTransactionsForMonths(months) {
+  await ensureSeeded();
+  const list = Array.from(new Set((Array.isArray(months) ? months : []).map(normalizeTransactionMonth).filter(Boolean)));
+  if (!list.length) return [];
+  const keys = list.map(txShardKey);
+  const buckets = [];
+  for (let i = 0; i < keys.length; i += 100) {
+    const chunk = keys.slice(i, i + 100);
+    const values = await kv.getMany(chunk);
+    for (const value of values) buckets.push(value);
+  }
+  const all = [];
+  for (const bucket of buckets) {
+    if (!Array.isArray(bucket)) continue;
+    for (const item of bucket) if (item && typeof item === 'object') all.push(item);
+  }
+  return clone(sortTransactionsDesc(all));
+}
+
+/** Текущий и предыдущий месяц: быстрый старт без чтения всей истории. */
+export async function getRecentTransactions(todayStr) {
+  const day = /^\d{4}-\d{2}-\d{2}/.test(String(todayStr || '')) ? String(todayStr) : new Date(Date.now() + MSK_OFFSET_MS).toISOString().slice(0, 10);
+  const month = day.slice(0, 7);
+  const y = Number(month.slice(0, 4));
+  const m = Number(month.slice(5, 7));
+  const py = m === 1 ? y - 1 : y;
+  const pm = m === 1 ? 12 : m - 1;
+  const prev = `${String(py).padStart(4, '0')}-${String(pm).padStart(2, '0')}`;
+  return getTransactionsForMonths([month, prev]);
+}
+
+/** Все операции за все месяцы — для полного бэкапа/экспорта. */
+export async function getAllTransactions() {
+  const months = await getTransactionMonths();
+  if (!months.length) {
+    await ensureSeeded();
+    return [];
+  }
+  return getTransactionsForMonths(months);
+}
+
+export async function getTransactionById(id, month) {
+  const target = String(id == null ? '' : id);
+  if (!target) return null;
+  await ensureSeeded();
+  const m = normalizeTransactionMonth(month);
+  const months = m ? [m] : await getTransactionMonths();
+  for (const mon of months) {
+    const raw = await kv.get(txShardKey(mon));
+    if (!Array.isArray(raw)) continue;
+    const found = raw.find((t) => t && String(t.id) === target);
+    if (found) return { transaction: clone(found), month: mon };
+  }
+  return null;
+}
+
+export async function addTransactionRecord(record) {
+  if (!record || typeof record !== 'object' || !record.id) {
+    throw new Error('Некорректная запись операции');
+  }
+  await ensureSeeded();
+  const month = txMonthOf(record);
+  const key = txShardKey(month);
+  await mutateKey(key, (current) => {
+    const existing = Array.isArray(current) ? current : [];
+    if (existing.some((e) => e && String(e.id) === String(record.id))) {
+      throw new Error('Операция с таким id уже существует');
+    }
+    return { next: sortTransactionsDesc([record, ...existing]), result: null };
+  });
+  const months = await getTransactionMonths();
+  if (!months.includes(month)) {
+    try {
+      await mutateKey(KEYS.tx_months, (current) => {
+        const next = normalizeTxMonths([month, ...normalizeTxMonths(current)]);
+        return { next, result: null };
+      });
+    } catch (err) {
+      // Индекс не обновился — убираем шард, чтобы операция не потерялась.
+      try {
+        await mutateKey(key, (current) => ({
+          next: (Array.isArray(current) ? current : []).filter((e) => !e || String(e.id) !== String(record.id)),
+          result: null,
+        }));
+      } catch (rollbackErr) {
+        /* noop */
+      }
+      throw err;
+    }
+  }
+  return { transaction: clone(record), month };
+}
+
+export async function removeTransactionRecord(id, month) {
+  const target = String(id == null ? '' : id);
+  if (!target) return null;
+  await ensureSeeded();
+  const found = await getTransactionById(target, month);
+  if (!found) return null;
+  const key = txShardKey(found.month);
+  const removed = await mutateKey(key, (current) => {
+    const list = Array.isArray(current) ? current : [];
+    const hit = list.find((e) => e && String(e.id) === target) || null;
+    if (!hit) return { result: null };
+    return {
+      next: list.filter((e) => !e || String(e.id) !== target),
+      result: hit,
+    };
+  });
+  if (!removed) return null;
+  const rawLeft = await kv.get(key);
+  if (!Array.isArray(rawLeft) || rawLeft.length === 0) {
+    try {
+      await mutateKey(KEYS.tx_months, (current) => ({
+        next: normalizeTxMonths(current).filter((m) => m !== found.month),
+        result: null,
+      }));
+      if (Array.isArray(rawLeft) && rawLeft.length === 0) await kv.delete(key);
+    } catch (err) {
+      /* индекс можно починить при следующем чтении; операция уже удалена */
+    }
+  }
+  return { transaction: clone(removed), month: found.month };
+}
+
+/** Полная замена всех операций (импорт/откат): пересобирает шарды и индекс. */
+export async function replaceAllTransactions(transactions) {
+  await ensureSeeded();
+  const list = Array.isArray(transactions) ? transactions.filter((t) => t && typeof t === 'object') : [];
+  const oldMonths = await getTransactionMonths();
+  for (const month of oldMonths) {
+    await kv.delete(txShardKey(month));
+  }
+  await kv.delete(KEYS.transactions_legacy);
+
+  const groups = new Map();
+  for (const entry of list) {
+    const month = txMonthOf(entry);
+    if (!groups.has(month)) groups.set(month, []);
+    groups.get(month).push(entry);
+  }
+  const months = normalizeTxMonths(Array.from(groups.keys()));
+  for (const month of months) {
+    const items = sortTransactionsDesc(groups.get(month) || []);
+    await mutateKey(txShardKey(month), () => ({ next: clone(items), result: null }));
+  }
+  await mutateKey(KEYS.tx_months, () => ({ next: months, result: null }));
+  return list.length;
+}
+
+export { normalizeTransactionMonth, normalizeTxMonths, txMonthOf };

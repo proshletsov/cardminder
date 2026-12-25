@@ -73,16 +73,28 @@
             <div class="brand-subtitle">Беспроцентные периоды</div>
           </div>
         </div>
-        <button
-          id="refresh-btn"
-          class="icon-btn"
-          type="button"
-          data-action="refresh"
-          title="Обновить"
-          aria-label="Обновить"
-        >
-          ⟳
-        </button>
+        <div class="header-actions">
+          <button
+            id="menu-btn"
+            class="icon-btn"
+            type="button"
+            data-action="open-secondary-menu"
+            title="Сводка, уведомления, настройки"
+            aria-label="Сводка, уведомления, настройки"
+          >
+            ☰
+          </button>
+          <button
+            id="refresh-btn"
+            class="icon-btn"
+            type="button"
+            data-action="refresh"
+            title="Обновить"
+            aria-label="Обновить"
+          >
+            ⟳
+          </button>
+        </div>
       </header>
 
       <main id="view" class="view" aria-live="polite">
@@ -90,43 +102,40 @@
       </main>
 
       <nav class="tabbar" id="tabbar" aria-label="Разделы">
-        <button class="tab-btn active" type="button" data-tab="payments">
+        <button class="tab-btn active" type="button" data-tab="cards">
           <span class="tab-ico">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <rect x="2.5" y="5" width="19" height="14" rx="3" />
               <path d="M2.5 10h19" />
             </svg>
           </span>
-          <span>Платежи</span>
+          <span>Карты</span>
         </button>
-        <button class="tab-btn" type="button" data-tab="debt">
+        <button class="tab-btn" type="button" data-tab="operations">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="3" width="16" height="18" rx="2.5" />
+              <path d="M8 8h8M8 12h8M8 16h5" />
+            </svg>
+          </span>
+          <span>Операции</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="accounts">
+          <span class="tab-ico">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 10h18M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18M12 3l9 5H3l9-5z" />
+            </svg>
+          </span>
+          <span>Счета</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="analytics">
           <span class="tab-ico">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 19V5M4 19h16" />
               <path d="M8 15l3-4 3 2 4-6" />
             </svg>
           </span>
-          <span>Сводка</span>
-        </button>
-        <button class="tab-btn" type="button" data-tab="timeline">
-          <span class="tab-ico">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
-              <path d="M10 21h4" />
-            </svg>
-          </span>
-          <span>Уведомления</span>
-        </button>
-        <button class="tab-btn" type="button" data-tab="backup">
-          <span class="tab-ico">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 6h16M4 12h16M4 18h16" />
-              <circle cx="9" cy="6" r="2" />
-              <circle cx="15" cy="12" r="2" />
-              <circle cx="8" cy="18" r="2" />
-            </svg>
-          </span>
-          <span>Настройки</span>
+          <span>Аналитика</span>
         </button>
       </nav>
     </div>

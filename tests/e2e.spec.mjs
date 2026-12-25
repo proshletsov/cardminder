@@ -8,6 +8,15 @@ import { addMonthsClamped } from '../webapp/src/constants.js';
 
 const PASSPHRASE = 'test-passphrase-123';
 
+async function openSecondary(page, tab) {
+  await page.click('#menu-btn');
+  const item = page.locator(
+    '[data-modal-action="open-secondary"][data-tab="' + tab + '"]',
+  );
+  await expect(item).toBeVisible();
+  await item.click();
+}
+
 test('PWA: загрузка → сейф → карта → SW offline', async ({ page, context }) => {
   const consoleErrors = [];
   const pageErrors = [];
@@ -55,10 +64,10 @@ test('PWA: загрузка → сейф → карта → SW offline', async (
   await expect(page.locator('body')).toContainText('Тестовая карта', { timeout: 15000 });
 
   // Вкладка «Бэкап»: блок «Уведомления в Telegram» доступен без токенов/Chat ID.
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
   await expect(page.locator('#tg-notify-toggle')).toBeVisible({ timeout: 10000 });
   await expect(page.locator('body')).toContainText('Уведомления в Telegram');
-  await page.click('[data-tab="payments"]');
+  await page.click('[data-tab="cards"]');
 
   // 5. Service Worker: готов и управляет страницей после перезагрузки.
   await page.evaluate(function () {
@@ -209,7 +218,7 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   });
 
   // Переключение темы оформления на светлую (вкладка «Бэкап»).
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
   const lightThemeBtn = page.locator('[data-action="set-theme"][data-theme-value="light"]');
   await expect(lightThemeBtn).toBeVisible({ timeout: 10000 });
   await expect(page.locator('[data-action="set-theme"][data-theme-value="auto"]')).toBeVisible();
@@ -331,7 +340,7 @@ test('Google Диск: блок в «Бэкап» и статическая ст
   const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
   await expect(onboardOk).toBeVisible({ timeout: 25000 });
   await onboardOk.click();
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
   await expect(page.locator('body')).toContainText('Google Диск');
   await expect(page.locator('[data-action="google-oauth"]')).toBeVisible();
   await expect(page.locator('[data-action="google-manual-modal"]')).toBeVisible();
@@ -570,11 +579,11 @@ test('Подписки: новые шаблоны и валюты RUB / USD / EU
   await expect(section.locator('#subscriptions-summary')).toContainText(
     'Расход в месяц: 399 ₽ + $30 + €15',
   );
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   await expect(page.locator('#debt-subscriptions-stats')).toContainText('399 ₽ + $30 + €15');
 
   // Таймлайн уведомлений показывает валюту события.
-  await page.click('[data-tab="timeline"]');
+  await openSecondary(page, 'timeline');
   await expect(
     page.locator('.timeline-item', { hasText: 'OpenCode Go' }).first(),
   ).toContainText('$10');
@@ -1069,7 +1078,7 @@ test('Долг/Уведомления/Настройки: статистика �
   await expect(page.locator('#subscription-form')).toHaveCount(0);
 
   // 1. Вкладка «Долг»: статистика подписок в самом низу.
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   const debtStats = page.locator('#debt-subscriptions-stats');
   await expect(debtStats).toBeAttached();
   await debtStats.scrollIntoViewIfNeeded();
@@ -1095,7 +1104,7 @@ test('Долг/Уведомления/Настройки: статистика �
   expect(debtStatsPos.overflow).toBeLessThanOrEqual(1);
 
   // 2. Вкладка «Уведомления»: три кнопки .ics — карты / подписки / всё вместе.
-  await page.click('[data-tab="timeline"]');
+  await openSecondary(page, 'timeline');
   const exportCard = page.locator('#ics-export-card');
   await expect(exportCard).toBeVisible({ timeout: 15000 });
   await expect(exportCard).toContainText('Сохранить в календарь (.ics)');
@@ -1120,8 +1129,9 @@ test('Долг/Уведомления/Настройки: статистика �
   });
   expect(timelineOverflow).toBeLessThanOrEqual(1);
 
-  // 3. Вкладка «Настройки»: понятные блоки, без «Диагностики экрана».
-  const backupTab = page.locator('[data-tab="backup"]');
+  // 3. «Настройки» доступны из меню в шапке: понятные блоки, без «Диагностики экрана».
+  await page.click('#menu-btn');
+  const backupTab = page.locator('[data-modal-action="open-secondary"][data-tab="backup"]');
   await expect(backupTab).toContainText('Настройки');
   await expect(backupTab).not.toContainText('Бэкап');
   await backupTab.click();
@@ -1176,7 +1186,7 @@ test('Профит от карусели: плашка в накопительн
   await page.click('#card-form button[type="submit"]');
   await expect(page.locator('#card-form')).toHaveCount(0);
 
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   const profitCard = page.locator('#carousel-profit-card');
   await expect(page.locator('#savings-rate')).toBeVisible({ timeout: 15000 });
 
@@ -1230,16 +1240,16 @@ test('Профит от карусели: плашка в накопительн
   expect(lightCheck.bg).not.toBe('rgba(0, 0, 0, 0)');
 
   // Светлая и тёмная темы: плашка меняет фон и остаётся видимой.
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
   await page.click('[data-action="set-theme"][data-theme-value="light"]');
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   await expect(profitCard).toBeVisible({ timeout: 10000 });
   const lightBg = await profitCard.evaluate(function (el) {
     return getComputedStyle(el).backgroundColor;
   });
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
   await page.click('[data-action="set-theme"][data-theme-value="dark"]');
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   await expect(profitCard).toBeVisible({ timeout: 10000 });
   const darkBg = await profitCard.evaluate(function (el) {
     return getComputedStyle(el).backgroundColor;
@@ -1338,17 +1348,19 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   await page.click('#subscription-form button[type="submit"]');
   await expect(page.locator('#subscription-form')).toHaveCount(0);
 
-  // Вкладка переименована в «Сводку».
-  const debtTab = page.locator('[data-tab="debt"]');
+  // «Сводка» доступна из меню в шапке.
+  await page.click('#menu-btn');
+  const debtTab = page.locator('[data-modal-action="open-secondary"][data-tab="debt"]');
   await expect(debtTab).toContainText('Сводка');
   await expect(debtTab).not.toContainText('Долг');
+  await page.click('.modal-close[data-modal-action="close"]');
   await expect(page.locator('.payments-view-btn.active')).toHaveText('Все');
 
   // Переключаем «Подписки» в «Платежах» → в «Сводке» тот же фильтр.
   await page.click('[data-action="set-payments-view"][data-view="subs"]');
   await expect(page.locator('#subscriptions-section')).toBeVisible();
   await expect(page.locator('.cards-grid')).toHaveCount(0);
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   await expect(page.locator('.payments-view-btn[data-view="subs"]')).toHaveClass(/active/);
   await expect(page.locator('#debt-subscriptions-stats')).toBeVisible();
   await expect(page.locator('#debt-subscriptions-upcoming')).toBeVisible();
@@ -1361,13 +1373,13 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   await expect(page.locator('.hero-card')).toBeVisible();
   await expect(page.locator('#debt-subscriptions-stats')).toHaveCount(0);
   await expect(page.locator('#debt-subscriptions-upcoming')).toHaveCount(0);
-  await page.click('[data-tab="payments"]');
+  await page.click('[data-tab="cards"]');
   await expect(page.locator('.payments-view-btn[data-view="cards"]')).toHaveClass(/active/);
   await expect(page.locator('.cards-grid')).toBeVisible();
   await expect(page.locator('#subscriptions-section')).toHaveCount(0);
 
   // В «Уведомлениях» тот же фильтр: «Карты» — только события карт.
-  await page.click('[data-tab="timeline"]');
+  await openSecondary(page, 'timeline');
   await expect(page.locator('.payments-view-btn[data-view="cards"]')).toHaveClass(/active/);
   await expect(page.locator('.timeline-item.kind-payment').first()).toBeVisible();
   await expect(page.locator('.timeline-item.kind-subscription')).toHaveCount(0);
@@ -1393,7 +1405,7 @@ test('Сводка и общий фильтр Все/Карты/Подписки
   await expect(page.locator('#ics-export-card [data-scope="all"]')).toHaveClass(/btn-primary/);
 
   // Возврат в «Сводку» с фильтром «Все»: оба блока, статистика подписок внизу.
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   await expect(page.locator('.payments-view-btn[data-view="all"]')).toHaveClass(/active/);
   await expect(page.locator('.hero-card')).toBeVisible();
   await expect(page.locator('#debt-subscriptions-stats')).toBeVisible();
@@ -1620,7 +1632,7 @@ test('Бэкап: «Сохранить в Файлы / iCloud» — JSON и .enc
   const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
   await expect(onboardOk).toBeVisible({ timeout: 25000 });
   await onboardOk.click();
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
 
   // JSON-бэкап.
   await page.click('[data-action="download-backup"]');
@@ -1715,7 +1727,7 @@ test('Бэкап: AbortError без ошибки, ошибка share и отсу
   const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
   await expect(onboardOk).toBeVisible({ timeout: 25000 });
   await onboardOk.click();
-  await page.click('[data-tab="backup"]');
+  await openSecondary(page, 'backup');
 
   async function clickShareJson() {
     await page.click('[data-action="download-backup"]');
@@ -1763,6 +1775,133 @@ test('Бэкап: AbortError без ошибки, ошибка share и отсу
     return window.__downloads[1];
   });
   expect(secondDownload).toMatch(/^cardminder-backup-.*\.json$/);
+});
+
+test('Финансовый трекер: 4 вкладки, счета, операции, связка с картой, аналитика и откат', async ({
+  page,
+}) => {
+  page.on('dialog', function (dialog) {
+    dialog.accept();
+  });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  // Ровно 4 вкладки нижнего Tab Bar.
+  await expect(page.locator('#tabbar .tab-btn')).toHaveCount(4);
+  await expect(page.locator('[data-tab="cards"]')).toContainText('Карты');
+  await expect(page.locator('[data-tab="operations"]')).toContainText('Операции');
+  await expect(page.locator('[data-tab="accounts"]')).toContainText('Счета');
+  await expect(page.locator('[data-tab="analytics"]')).toContainText('Аналитика');
+
+  // Счета: дебетовый и основной накопительный.
+  await page.click('[data-tab="accounts"]');
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Дебетовая');
+  await page.fill('#account-balance', '10000');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Дебетовая' })).toContainText('10 000 ₽');
+
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Копилка');
+  await page.selectOption('#account-type', 'savings');
+  await expect(page.locator('#account-primary-row')).toBeVisible();
+  await page.fill('#account-balance', '50000');
+  await page.check('#account-primary');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Копилка' })).toContainText('основной НС');
+
+  // Доход и расход со счёта.
+  await page.click('[data-tab="operations"]');
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '5000');
+  await page.selectOption('#tx-type', 'income');
+  await page.fill('#tx-merchant', 'Работодатель');
+  await page.fill('#tx-note', 'Зарплата');
+  await page.selectOption('#tx-category', 'Зарплата');
+  await page.selectOption('#tx-source', 'account:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+  await expect(page.locator('.tx-item', { hasText: 'Работодатель' })).toContainText('+5 000 ₽');
+
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '1500');
+  await page.selectOption('#tx-category', 'Продукты');
+  await page.fill('#tx-merchant', 'Пятёрочка');
+  await page.selectOption('#tx-source', 'account:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('.tx-item', { hasText: 'Пятёрочка' })).toContainText('−1 500 ₽');
+
+  let state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(13500);
+  expect(state.primary_savings_account_id).toBe(2);
+  expect(state.savings.balance).toBe(50000);
+  expect(Array.isArray(state.transactions)).toBe(true);
+  expect(state.transactions.length).toBe(2);
+
+  // Карта и расход с неё: долг растёт автоматически.
+  await page.click('[data-tab="cards"]');
+  await page.click('[data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Кредитка');
+  await page.fill('#card-form input[name="debt"]', '0');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  await page.click('[data-tab="operations"]');
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '2000');
+  await page.selectOption('#tx-category', 'Кафе и рестораны');
+  await page.fill('#tx-merchant', 'Кафе');
+  await page.selectOption('#tx-source', 'card:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('.tx-item', { hasText: 'Кафе' })).toContainText('−2 000 ₽');
+
+  state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.cards.find((c) => c.name === 'Кредитка').debt).toBe(2000);
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(13500);
+
+  // Удаление расхода с карты откатывает долг.
+  const cafeItem = page.locator('.tx-item', { hasText: 'Кафе' });
+  await cafeItem.locator('[data-action="delete-transaction"]').click();
+  await expect(page.locator('.tx-item', { hasText: 'Кафе' })).toHaveCount(0);
+  await page.waitForFunction(async function () {
+    const st = await window.CardMinderBackend.invoke('getState', {});
+    const card = st.cards.find((c) => c.name === 'Кредитка');
+    return Boolean(card && Number(card.debt) === 0);
+  });
+
+  // Аналитика: категории доходов и расходов + раздел подписок.
+  await page.click('[data-tab="analytics"]');
+  await expect(page.locator('body')).toContainText('Продукты');
+  await expect(page.locator('body')).toContainText('Зарплата');
+  await expect(page.locator('body')).toContainText('Расходы по категориям');
+  await expect(page.locator('#subscriptions-section')).toBeVisible();
+  await expect(page.locator('.month-input')).toHaveValue(/^\d{4}-\d{2}$/);
+
+  // Старые разделы доступны из меню в шапке.
+  await page.click('#menu-btn');
+  await expect(page.locator('[data-modal-action="open-secondary"][data-tab="backup"]')).toContainText(
+    'Настройки',
+  );
+  await page.click('[data-modal-action="open-secondary"][data-tab="debt"]');
+  await expect(page.locator('#carousel-profit-card')).toBeAttached();
+
+  // Нет горизонтального переполнения на мобильном экране.
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
 });
 
 test('Telegram Mini App: валидный initData → облачный режим без локального сейфа', async ({
@@ -1930,7 +2069,7 @@ test('Telegram Mini App: валидный initData → облачный режи
   expect(calls).toContain('getState');
 
   // Плашка «Профит от карусели» работает и в Telegram Mini App (облачный getState).
-  await page.click('[data-tab="debt"]');
+  await openSecondary(page, 'debt');
   const tgProfit = page.locator('#carousel-profit-card');
   await expect(tgProfit).toBeVisible({ timeout: 10000 });
   await expect(tgProfit).toContainText('Профит от карусели');

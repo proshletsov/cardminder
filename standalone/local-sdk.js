@@ -252,8 +252,10 @@ function parseKv(text) {
   } catch (err) {
     /* повреждённый файл — начинаем с пустого KV */
   }
-  // Обратная совместимость старых сейфов: подписки по умолчанию — пустой список.
+  // Обратная совместимость старых сейфов: новые разделы по умолчанию — пустые.
   if (!map.has('cardminder:subscriptions')) map.set('cardminder:subscriptions', []);
+  if (!map.has('cardminder:accounts')) map.set('cardminder:accounts', []);
+  if (!map.has('cardminder:tx_months')) map.set('cardminder:tx_months', []);
   return map;
 }
 

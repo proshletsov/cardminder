@@ -146,6 +146,29 @@ try {
       appJs.includes('Сохранить в Файлы / iCloud'),
     'app.js: нет кнопок «Сохранить в Файлы / iCloud»',
   );
+  ok(
+    (html.match(/data-tab="/g) || []).length === 4 &&
+      ['cards', 'operations', 'accounts', 'analytics'].every((t) =>
+        html.includes('data-tab="' + t + '"'),
+      ),
+    'index.html: нижний Tab Bar должен содержать ровно 4 вкладки Карты/Операции/Счета/Аналитика',
+  );
+  ok(html.includes('id="menu-btn"'), 'index.html: нет кнопки меню старых разделов в шапке');
+  ok(
+    appJs.includes('renderOperationsHtml') &&
+      appJs.includes('renderAccountsHtml') &&
+      appJs.includes('renderAnalyticsHtml') &&
+      appJs.includes('openSecondaryMenuModal'),
+    'app.js: нет экранов финансового трекера или меню старых разделов',
+  );
+  ok(
+    appJs.includes('saveAccount') &&
+      appJs.includes('saveTransaction') &&
+      appJs.includes('deleteTransaction') &&
+      appJs.includes('getTransactionsMonth') &&
+      appJs.includes('is_primary_savings'),
+    'app.js: нет UI/вызовов счетов, операций и основного накопительного счёта',
+  );
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
   ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
   ok(appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'), 'app.js: нет кнопок сохранения .ics по областям');
@@ -516,6 +539,13 @@ try {
   ok(bundle.includes('cardminder-vault-v1') && bundle.includes('vault'), 'в бандле нет шифрования сейфа');
   ok(bundle.includes('webauthn-prf') && bundle.includes('indexeddb-key') && bundle.includes('android-keystore'), 'в бандле нет быстрой разблокировки');
   ok(bundle.includes('app:/vault.enc') && bundle.includes('cardminder:owners'), 'в бандле нет sync/owners');
+  ok(
+    bundle.includes('cardminder:accounts') &&
+      bundle.includes('cardminder:tx_months') &&
+      bundle.includes('cardminder:tx:') &&
+      bundle.includes('getTransactionsMonth'),
+    'в бандле нет помесячных операций/счетов',
+  );
   ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
   ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
   ok(appJs.includes('yandex-backups') && appJs.includes('openYandexBackupsModal') && appJs.includes('sync-restore-backup'), 'app.js: нет восстановления из бэкапов Яндекса');
@@ -564,11 +594,15 @@ try {
     'app.js: нет Smart Card Picker / цены пропуска грейса',
   );
   ok(
-    html.includes('<span>Настройки</span>') &&
+    html.includes('<span>Карты</span>') &&
+      html.includes('<span>Операции</span>') &&
+      html.includes('<span>Счета</span>') &&
+      html.includes('<span>Аналитика</span>') &&
+      !html.includes('<span>Платежи</span>') &&
       !html.includes('<span>Бэкап</span>') &&
-      html.includes('<span>Сводка</span>') &&
-      !html.includes('<span>Долг</span>'),
-    'index.html: вкладки «Настройки»/«Сводка» не переименованы',
+      !html.includes('<span>Долг</span>') &&
+      html.includes('id="menu-btn"'),
+    'index.html: нижний Tab Bar должен содержать 4 новые вкладки, а старые разделы — быть в меню шапки',
   );
   ok(
     !appJs.includes('screen-diagnostics') &&

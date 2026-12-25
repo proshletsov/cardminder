@@ -23,6 +23,10 @@ import {
   SUBSCRIPTION_CURRENCIES,
   filterSubscriptionTemplates,
   addMonthsClamped,
+  EXPENSE_CATEGORIES,
+  INCOME_CATEGORIES,
+  ACCOUNT_TYPES,
+  TRANSACTION_TYPES_UI,
 } from './constants.js';
 
 import {
@@ -267,7 +271,7 @@ import {
   }
 
   const state = {
-    tab: 'payments',
+    tab: 'cards',
     loading: true,
     error: null,
     data: null,
@@ -307,6 +311,12 @@ import {
     lastActivity: 0,
     hiddenAt: null,
     lastAutoSyncAt: 0,
+    operationsMonth: '',
+    analyticsMonth: '',
+    txByMonth: {},
+    txSummaryByMonth: {},
+    txMonths: null,
+    txLoadingMonth: '',
   };
 
   let toastTimer = null;
@@ -454,7 +464,7 @@ import {
 
   function handleTelegramBack() {
     if (modalRoot.innerHTML.trim()) closeModal();
-    else if (state.tab !== 'payments') switchTab('payments');
+    else if (state.tab !== 'cards') switchTab('cards');
   }
 
   function isTelegramDesktopEnv() {
@@ -528,7 +538,7 @@ import {
     if (!tg || !tg.BackButton) return;
     try {
       const hasModal = Boolean(modalRoot.innerHTML.trim());
-      setTelegramBackButtonVisible(tg, hasModal || state.tab !== 'payments');
+      setTelegramBackButtonVisible(tg, hasModal || state.tab !== 'cards');
     } catch (err) {
       debugLog('updateBackButton', err);
     }
@@ -1051,6 +1061,8 @@ import {
     if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
     const refreshBtn = document.getElementById('refresh-btn');
     if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
+    const menuBtn = document.getElementById('menu-btn');
+    if (menuBtn) menuBtn.style.display = showSetup ? 'none' : '';
   }
 
   function passphraseStrength(value) {
@@ -3434,7 +3446,10 @@ import {
     if (!state.data) return;
 
     let html;
-    if (state.tab === 'payments') html = renderPaymentsHtml();
+    if (state.tab === 'cards') html = renderPaymentsHtml();
+    else if (state.tab === 'operations') html = renderOperationsHtml();
+    else if (state.tab === 'accounts') html = renderAccountsHtml();
+    else if (state.tab === 'analytics') html = renderAnalyticsHtml();
     else if (state.tab === 'debt') html = renderDebtHtml();
     else if (state.tab === 'timeline') html = renderTimelineHtml();
     else html = renderBackupHtml();
@@ -3454,6 +3469,10 @@ import {
     updateThemeOptionButtons();
 
     if (state.tab === 'debt') updateSavingsPreview();
+    if (state.tab === 'operations' || state.tab === 'analytics') {
+      const wanted = state.tab === 'operations' ? state.operationsMonth : state.analyticsMonth;
+      if (wanted) loadTransactionsMonth(wanted);
+    }
   }
 
   function sumForFilter(filter) {
@@ -4226,6 +4245,7 @@ import {
 
     return (
       renderPaymentsTopbar(view) +
+      renderCarouselProfitCard(d) +
       cardsPart +
       (showSubs ? renderSubscriptionsSection() : '')
     );
@@ -4488,39 +4508,7 @@ import {
     const d = state.data;
     const totals = d.totals;
     const s = d.savings;
-    const carouselProfit =
-      d.carousel_profit && typeof d.carousel_profit === 'object'
-        ? d.carousel_profit
-        : calculateCarouselProfit(d.cards || [], s);
-    const carouselBalance = Number(s.balance != null ? s.balance : s.amount) || 0;
-    const carouselRate = Number(s.rate) || 0;
-    const carouselTotalDebt = Number(carouselProfit.total_grace_debt) || 0;
-    const carouselVisible = carouselRate > 0 && carouselTotalDebt > 0;
-    const carouselLimited = carouselBalance > 0 && carouselTotalDebt > carouselBalance;
-    const carouselHtml =
-      '<div class="carousel-profit-card" id="carousel-profit-card"' +
-      (carouselVisible ? '' : ' hidden') +
-      '>' +
-      '<div class="carousel-profit-head">' +
-      '<span class="carousel-profit-label">Профит от карусели</span>' +
-      '<span class="carousel-profit-rate" id="cp-rate">ставка НС ' +
-      esc(carouselRate) +
-      '%</span>' +
-      '</div>' +
-      '<div class="carousel-profit-value" id="cp-monthly">~' +
-      fmtMoney(Number(carouselProfit.monthly_profit) || 0) +
-      '/мес</div>' +
-      '<div class="carousel-profit-sub" id="cp-detail">В грейсе: ' +
-      fmtMoney(carouselTotalDebt) +
-      ' • До дат погашения набежит: ~' +
-      fmtMoney(Math.round(Number(carouselProfit.until_due_profit) || 0)) +
-      '</div>' +
-      '<div class="carousel-profit-note" id="cp-note"' +
-      (carouselLimited ? '' : ' hidden') +
-      '>На НС ' +
-      fmtMoney(carouselBalance) +
-      ' — меньше долга в грейсе, профит считается только с доступной суммы.</div>' +
-      '</div>';
+    const carouselHtml = renderCarouselProfitCard(d);
     const breakdown = ownersList()
       .map(function (owner) {
         const key = owner.key;
@@ -5428,6 +5416,810 @@ import {
       esc(lastRunText) +
       '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК.</div>' +
       '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
+      '</div>'
+    );
+  }
+
+  /* ---------------- Финансовый трекер: счета, операции, аналитика ---------------- */
+
+  function todayMonthKey() {
+    return todayStr().slice(0, 7);
+  }
+
+  function normalizeMonthKey(value) {
+    const m = String(value == null ? '' : value).trim();
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(m) ? m : todayMonthKey();
+  }
+
+  function shiftMonthKey(month, delta) {
+    const m = normalizeMonthKey(month || todayMonthKey());
+    let y = Number(m.slice(0, 4));
+    let mo = Number(m.slice(5, 7)) + Number(delta || 0);
+    while (mo < 1) {
+      mo += 12;
+      y -= 1;
+    }
+    while (mo > 12) {
+      mo -= 12;
+      y += 1;
+    }
+    return String(y).padStart(4, '0') + '-' + String(mo).padStart(2, '0');
+  }
+
+  function isPreloadedMonth(month) {
+    const current = todayMonthKey();
+    return month === current || month === shiftMonthKey(current, -1);
+  }
+
+  function summarizeTransactionsClient(list) {
+    const items = Array.isArray(list) ? list : [];
+    let income = 0;
+    let expense = 0;
+    const expenseMap = new Map();
+    const incomeMap = new Map();
+    items.forEach(function (tx) {
+      if (!tx) return;
+      const amount = Number(tx.amount) || 0;
+      if (tx.type !== 'expense' && tx.type !== 'income') return;
+      const map = tx.type === 'expense' ? expenseMap : incomeMap;
+      if (tx.type === 'expense') expense = round2(expense + amount);
+      else income = round2(income + amount);
+      const cat = tx.category || 'Прочее';
+      const prev = map.get(cat) || { category: cat, amount: 0, count: 0 };
+      prev.amount = round2(prev.amount + amount);
+      prev.count += 1;
+      map.set(cat, prev);
+    });
+    const sortCats = function (map) {
+      return Array.from(map.values()).sort(function (a, b) {
+        return b.amount - a.amount || a.category.localeCompare(b.category, 'ru');
+      });
+    };
+    return {
+      income: income,
+      expense: expense,
+      net: round2(income - expense),
+      count: items.filter(function (t) {
+        return t && (t.type === 'expense' || t.type === 'income');
+      }).length,
+      expense_by_category: sortCats(expenseMap),
+      income_by_category: sortCats(incomeMap),
+    };
+  }
+
+  function getMonthTransactions(month) {
+    const m = normalizeMonthKey(month);
+    if (Array.isArray(state.txByMonth[m])) return state.txByMonth[m];
+    if (state.data && isPreloadedMonth(m)) {
+      const all = Array.isArray(state.data.transactions) ? state.data.transactions : [];
+      return all.filter(function (t) {
+        return t && String(t.date || '').slice(0, 7) === m;
+      });
+    }
+    return null;
+  }
+
+  function getMonthSummary(month) {
+    const m = normalizeMonthKey(month);
+    if (state.txSummaryByMonth[m]) return state.txSummaryByMonth[m];
+    const list = getMonthTransactions(m);
+    return list ? summarizeTransactionsClient(list) : null;
+  }
+
+  function loadTransactionsMonth(month) {
+    const m = normalizeMonthKey(month);
+    if (!state.data) return Promise.resolve(null);
+    if (getMonthTransactions(m) !== null) return Promise.resolve(getMonthTransactions(m));
+    if (state.txLoadingMonth === m) return Promise.resolve(null);
+    state.txLoadingMonth = m;
+    if (state.tab === 'operations' || state.tab === 'analytics') render();
+    return callEndpoint('getTransactionsMonth', { month: m })
+      .then(function (res) {
+        const list = res && Array.isArray(res.transactions) ? res.transactions : [];
+        state.txByMonth[m] = list;
+        state.txSummaryByMonth[m] =
+          res && res.summary ? res.summary : summarizeTransactionsClient(list);
+        if (res && Array.isArray(res.months)) state.txMonths = res.months;
+        if (state.txLoadingMonth === m) state.txLoadingMonth = '';
+        if (state.tab === 'operations' || state.tab === 'analytics') render();
+        return list;
+      })
+      .catch(function (err) {
+        if (state.txLoadingMonth === m) state.txLoadingMonth = '';
+        haptic('error');
+        toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+        if (state.tab === 'operations' || state.tab === 'analytics') render();
+        return null;
+      });
+  }
+
+  function setMoneyMonth(target, value) {
+    const m = normalizeMonthKey(value);
+    if (target === 'analytics') state.analyticsMonth = m;
+    else state.operationsMonth = m;
+    haptic('selection');
+    render();
+    loadTransactionsMonth(m);
+  }
+
+  function shiftMoneyMonth(target, delta) {
+    const current = target === 'analytics' ? state.analyticsMonth : state.operationsMonth;
+    setMoneyMonth(target, shiftMonthKey(current || todayMonthKey(), delta));
+  }
+
+  function renderMonthNav(target, month) {
+    return (
+      '<div class="month-nav">' +
+      '<button type="button" class="icon-btn month-nav-btn" data-action="shift-money-month" data-target="' +
+      esc(target) +
+      '" data-delta="-1" aria-label="Предыдущий месяц">‹</button>' +
+      '<input class="month-input" type="month" data-month-target="' +
+      esc(target) +
+      '" value="' +
+      esc(month) +
+      '" aria-label="Выбрать месяц">' +
+      '<button type="button" class="icon-btn month-nav-btn" data-action="shift-money-month" data-target="' +
+      esc(target) +
+      '" data-delta="1" aria-label="Следующий месяц">›</button>' +
+      '</div>'
+    );
+  }
+
+  function findAccount(id) {
+    const list = state.data && Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    return (
+      list.find(function (a) {
+        return a && Number(a.id) === Number(id);
+      }) || null
+    );
+  }
+
+  function accountIcon(type) {
+    if (type === 'cash') return '💵';
+    if (type === 'savings') return '🏦';
+    return '💳';
+  }
+
+  function categoryIcon(category, type) {
+    const map = {
+      Продукты: '🛒',
+      'Кафе и рестораны': '☕',
+      Транспорт: '🚌',
+      'АЗС и авто': '⛽',
+      'Дом и ЖКХ': '🏠',
+      Здоровье: '💊',
+      Маркетплейсы: '📦',
+      Подписки: '🔁',
+      Развлечения: '🎬',
+      Прочее: '🧾',
+      Зарплата: '💼',
+      'Кэшбэк и проценты': '💸',
+      Переводы: '↔️',
+    };
+    return map[category] || (type === 'income' ? '💰' : '🧾');
+  }
+
+  function txSourceLabel(tx) {
+    if (tx.type === 'expense' && tx.card_id != null) {
+      const card = getCard(tx.card_id);
+      return card ? '💳 ' + card.name : '💳 Карта удалена';
+    }
+    if (tx.type === 'income') {
+      const acc = tx.account_id != null ? findAccount(tx.account_id) : null;
+      return acc ? '→ ' + acc.name : 'Счёт удалён';
+    }
+    if (tx.type === 'transfer') {
+      const from = tx.account_id != null ? findAccount(tx.account_id) : null;
+      const to = tx.to_account_id != null ? findAccount(tx.to_account_id) : null;
+      return (from ? from.name : 'Счёт удалён') + ' → ' + (to ? to.name : 'Счёт удалён');
+    }
+    const acc = tx.account_id != null ? findAccount(tx.account_id) : null;
+    return acc ? acc.name : 'Счёт удалён';
+  }
+
+  function renderTransactionItem(tx) {
+    const isIncome = tx.type === 'income';
+    const isTransfer = tx.type === 'transfer';
+    const sign = isIncome ? '+' : tx.type === 'expense' ? '−' : '';
+    const amountClass = isIncome ? 'income' : tx.type === 'expense' ? 'expense' : 'transfer';
+    const title = tx.merchant || (isTransfer ? 'Перевод' : tx.category || 'Операция');
+    const metaParts = [tx.category || ''];
+    if (!isTransfer) metaParts.push(txSourceLabel(tx));
+    if (tx.note) metaParts.push(tx.note);
+    return (
+      '<div class="tx-item">' +
+      '<div class="tx-ico">' +
+      categoryIcon(tx.category, tx.type) +
+      '</div>' +
+      '<div class="tx-main"><div class="tx-title">' +
+      esc(title) +
+      (tx.merchant && tx.category ? ' <span class="tx-cat-inline">· ' + esc(tx.category) + '</span>' : '') +
+      '</div><div class="tx-meta">' +
+      esc(metaParts.filter(Boolean).join(' · ')) +
+      '</div></div>' +
+      '<div class="tx-right"><div class="tx-amount ' +
+      amountClass +
+      '">' +
+      sign +
+      fmtMoney(Number(tx.amount) || 0) +
+      '</div>' +
+      '<button type="button" class="icon-btn danger tx-del" data-action="delete-transaction" data-id="' +
+      esc(String(tx.id)) +
+      '" data-month="' +
+      esc(String(tx.date || '').slice(0, 7)) +
+      '" aria-label="Удалить операцию">🗑</button></div>' +
+      '</div>'
+    );
+  }
+
+  function renderTransactionsListHtml(list) {
+    if (!list.length) {
+      return (
+        '<div class="section-card"><div class="section-subtitle" style="margin:0">За этот месяц операций пока нет. Нажмите «+ Операция», чтобы добавить расход или доход.</div></div>'
+      );
+    }
+    const groups = new Map();
+    list.forEach(function (tx) {
+      const date = String(tx.date || '').slice(0, 10) || '—';
+      if (!groups.has(date)) groups.set(date, []);
+      groups.get(date).push(tx);
+    });
+    return Array.from(groups.entries())
+      .sort(function (a, b) {
+        return a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0;
+      })
+      .map(function (entry) {
+        return (
+          '<div class="tx-day"><div class="tx-day-title">' +
+          esc(formatDateRu(entry[0])) +
+          '</div><div class="tx-list">' +
+          entry[1].map(renderTransactionItem).join('') +
+          '</div></div>'
+        );
+      })
+      .join('');
+  }
+
+  function renderOperationsHtml() {
+    const month = normalizeMonthKey(state.operationsMonth);
+    state.operationsMonth = month;
+    const list = getMonthTransactions(month);
+    const loading = list === null;
+    const summary = getMonthSummary(month) || summarizeTransactionsClient([]);
+    const body = loading
+      ? '<div class="loader"><div class="spinner"></div><div>Загрузка операций…</div></div>'
+      : renderTransactionsListHtml(list || []);
+    return (
+      '<div class="money-topbar">' +
+      renderMonthNav('operations', month) +
+      '<button type="button" class="payments-quick-btn" data-action="add-transaction">+ Операция</button>' +
+      '</div>' +
+      '<div class="money-summary-grid">' +
+      '<div class="money-stat income"><span>Доходы</span><b>' +
+      fmtMoney(summary.income) +
+      '</b></div>' +
+      '<div class="money-stat expense"><span>Расходы</span><b>' +
+      fmtMoney(summary.expense) +
+      '</b></div>' +
+      '<div class="money-stat ' +
+      (summary.net >= 0 ? 'income' : 'expense') +
+      '"><span>Итого за месяц</span><b>' +
+      (summary.net >= 0 ? '+' : '−') +
+      fmtMoney(Math.abs(summary.net)) +
+      '</b></div>' +
+      '</div>' +
+      '<div class="money-hint">' +
+      esc(formatMonthRu(month)) +
+      ' · операций: ' +
+      esc(summary.count) +
+      '. Расход с кредитной карты увеличивает её долг, расход со счёта — уменьшает баланс.</div>' +
+      body
+    );
+  }
+
+  function renderAccountsHtml() {
+    const d = state.data;
+    const accounts = Array.isArray(d.accounts) ? d.accounts : [];
+    const total = round2(
+      accounts.reduce(function (sum, a) {
+        return sum + (Number(a.balance) || 0);
+      }, 0),
+    );
+    const primary = accounts.find(function (a) {
+      return a && a.type === 'savings' && a.is_primary_savings;
+    });
+    const items = accounts
+      .map(function (a) {
+        return (
+          '<div class="account-card">' +
+          '<div class="account-main"><div class="account-ico">' +
+          accountIcon(a.type) +
+          '</div><div class="account-info"><div class="account-name">' +
+          esc(a.name) +
+          (a.is_primary_savings
+            ? ' <span class="account-badge">основной НС</span>'
+            : '') +
+          '</div><div class="account-type">' +
+          esc(a.type_label || a.type) +
+          ' · RUB</div></div></div>' +
+          '<div class="account-right"><div class="account-balance' +
+          (Number(a.balance) < 0 ? ' negative' : '') +
+          '">' +
+          fmtMoney(Number(a.balance) || 0) +
+          '</div><div class="account-actions">' +
+          '<button type="button" class="btn btn-ghost account-btn" data-action="edit-account" data-id="' +
+          esc(a.id) +
+          '">✏️</button>' +
+          '<button type="button" class="btn btn-ghost danger account-btn" data-action="delete-account" data-id="' +
+          esc(a.id) +
+          '">🗑</button>' +
+          '</div></div></div>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="money-topbar">' +
+      '<div class="money-topbar-title">🏦 Счета</div>' +
+      '<button type="button" class="payments-quick-btn" data-action="add-account">+ Счёт</button>' +
+      '</div>' +
+      '<div class="money-summary-grid">' +
+      '<div class="money-stat"><span>Всего на счетах</span><b>' +
+      fmtMoney(total) +
+      '</b></div>' +
+      '<div class="money-stat"><span>Счетов</span><b>' +
+      accounts.length +
+      '</b></div>' +
+      '<div class="money-stat"><span>Основной НС</span><b>' +
+      (primary ? esc(primary.name) : 'не выбран') +
+      '</b></div>' +
+      '</div>' +
+      '<div class="money-hint">Дебетовые карты, наличные и накопительные счета. Основной накопительный счёт используется в расчёте кассового разрыва CardMinder.</div>' +
+      (accounts.length
+        ? '<div class="accounts-list">' + items + '</div>'
+        : '<div class="section-card"><div class="section-subtitle" style="margin:0">Счетов пока нет. Добавьте дебетовую карту, наличные или накопительный счёт.</div></div>')
+    );
+  }
+
+  function categoryBreakdownHtml(title, cats, total, kind) {
+    const list = Array.isArray(cats) ? cats : [];
+    if (!list.length) return '';
+    const max = Math.max.apply(
+      null,
+      list.map(function (c) {
+        return Number(c.amount) || 0;
+      }).concat([1]),
+    );
+    return (
+      '<div class="section-card category-card"><div class="section-title">' +
+      esc(title) +
+      '</div>' +
+      list
+        .map(function (c) {
+          const amount = Number(c.amount) || 0;
+          const pct = total > 0 ? Math.round((amount / total) * 100) : 0;
+          const width = Math.max(3, Math.round((amount / max) * 100));
+          return (
+            '<div class="cat-row"><div class="cat-head"><span class="cat-name">' +
+            categoryIcon(c.category, kind) +
+            ' ' +
+            esc(c.category) +
+            '</span><span class="cat-amount">' +
+            fmtMoney(amount) +
+            ' · ' +
+            pct +
+            '%</span></div>' +
+            '<div class="cat-bar"><span class="cat-fill ' +
+            (kind === 'income' ? 'income' : 'expense') +
+            '" style="width:' +
+            width +
+            '%"></span></div></div>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function renderAnalyticsHtml() {
+    const d = state.data;
+    const month = normalizeMonthKey(state.analyticsMonth);
+    state.analyticsMonth = month;
+    const list = getMonthTransactions(month);
+    const loading = list === null;
+    const summary = getMonthSummary(month) || summarizeTransactionsClient([]);
+    const subStats = subscriptionStatsOf(d);
+    let analysisBody = '<div class="loader"><div class="spinner"></div><div>Загрузка аналитики…</div></div>';
+    if (!loading) {
+      const hasData = summary.income > 0 || summary.expense > 0;
+      analysisBody =
+        '<div class="money-summary-grid">' +
+        '<div class="money-stat income"><span>Доходы</span><b>' +
+        fmtMoney(summary.income) +
+        '</b></div>' +
+        '<div class="money-stat expense"><span>Расходы</span><b>' +
+        fmtMoney(summary.expense) +
+        '</b></div>' +
+        '<div class="money-stat ' +
+        (summary.net >= 0 ? 'income' : 'expense') +
+        '"><span>Баланс месяца</span><b>' +
+        (summary.net >= 0 ? '+' : '−') +
+        fmtMoney(Math.abs(summary.net)) +
+        '</b></div>' +
+        '</div>' +
+        (hasData
+          ? categoryBreakdownHtml(
+              'Расходы по категориям',
+              summary.expense_by_category,
+              summary.expense,
+              'expense',
+            ) +
+            categoryBreakdownHtml(
+              'Доходы по категориям',
+              summary.income_by_category,
+              summary.income,
+              'income',
+            )
+          : '<div class="section-card"><div class="section-subtitle" style="margin:0">За ' +
+            esc(formatMonthRu(month)) +
+            ' пока нет доходов и расходов.</div><button type="button" class="btn btn-ghost" data-action="add-transaction">+ Добавить операцию</button></div>');
+    }
+    return (
+      '<div class="money-topbar">' +
+      renderMonthNav('analytics', month) +
+      '<button type="button" class="payments-quick-btn" data-action="add-transaction">+ Операция</button>' +
+      '</div>' +
+      analysisBody +
+      '<div class="section-card analytics-subs-head"><div class="section-title">🔁 Подписки</div>' +
+      '<div class="field-hint">Активных: ' +
+      esc(subStats.activeCount) +
+      ' из ' +
+      esc(subStats.total) +
+      '. Расход в месяц по RUB: ' +
+      esc(fmtMoney((d.subscription_summary && d.subscription_summary.monthly_load) || 0)) +
+      '.</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="add-subscription">+ Подписка</button></div>' +
+      renderSubscriptionsSection()
+    );
+  }
+
+  function openSecondaryMenuModal() {
+    openModal(
+      '<div class="modal-header"><div class="modal-title">Разделы CardMinder</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="secondary-menu">' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="debt"><b>📊 Сводка</b><span>Накопления, профит карусели, платежи и календарь</span></button>' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="timeline"><b>🔔 Уведомления</b><span>Лента напоминаний и экспорт .ics</span></button>' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="backup"><b>⚙️ Настройки</b><span>Резервная копия и перенос, сейф, синхронизация, владельцы</span></button>' +
+        '</div>' +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>',
+    );
+  }
+
+  function txSourceOptionsHtml(type, selected) {
+    const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    const cards = Array.isArray(state.data.cards) ? state.data.cards : [];
+    let html = '';
+    if (type !== 'income' && cards.length) {
+      html += '<optgroup label="Кредитные карты">';
+      cards.forEach(function (c) {
+        const value = 'card:' + c.id;
+        const active = selected === value ? ' selected' : '';
+        html +=
+          '<option value="' +
+          esc(value) +
+          '"' +
+          active +
+          '>💳 ' +
+          esc(c.name) +
+          (Number(c.debt) > 0 ? ' · долг ' + fmtMoney(Number(c.debt)) : '') +
+          '</option>';
+      });
+      html += '</optgroup>';
+    }
+    if (accounts.length) {
+      html += '<optgroup label="' + (type === 'income' ? 'Счёт зачисления' : 'Счёт списания') + '">';
+      accounts.forEach(function (a) {
+        const value = 'account:' + a.id;
+        const active = selected === value ? ' selected' : '';
+        html +=
+          '<option value="' +
+          esc(value) +
+          '"' +
+          active +
+          '>' +
+          accountIcon(a.type) +
+          ' ' +
+          esc(a.name) +
+          ' · ' +
+          fmtMoney(Number(a.balance) || 0) +
+          '</option>';
+      });
+      html += '</optgroup>';
+    }
+    if (!html) html = '<option value="">Нет доступных карт и счетов</option>';
+    return html;
+  }
+
+  function txCategoryOptionsHtml(type, selected) {
+    const list = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    const current = selected && list.indexOf(selected) >= 0 ? selected : list[0];
+    return list
+      .map(function (cat) {
+        return (
+          '<option value="' +
+          esc(cat) +
+          '"' +
+          (cat === current ? ' selected' : '') +
+          '>' +
+          esc(cat) +
+          '</option>'
+        );
+      })
+      .join('');
+  }
+
+  function openTransactionModal() {
+    if (!state.data) return;
+    const accounts = Array.isArray(state.data.accounts) ? state.data.accounts : [];
+    const cards = Array.isArray(state.data.cards) ? state.data.cards : [];
+    const defaultType = 'expense';
+    const defaultSource =
+      cards.length > 0
+        ? 'card:' + cards[0].id
+        : accounts.length > 0
+          ? 'account:' + accounts[0].id
+          : '';
+    const noSources = !accounts.length && !cards.length;
+    openModal(
+      '<div class="modal-header"><div class="modal-title">🧾 Новая операция</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<form id="transaction-form" class="modal-form">' +
+        '<div class="field-row"><div class="field"><label for="tx-type">Тип</label><select id="tx-type" name="type">' +
+        TRANSACTION_TYPES_UI.map(function (t) {
+          return '<option value="' + t.value + '">' + esc(t.label) + '</option>';
+        }).join('') +
+        '</select></div>' +
+        '<div class="field"><label for="tx-amount">Сумма, ₽</label><input id="tx-amount" name="amount" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0,00" required></div></div>' +
+        '<div class="field-row"><div class="field"><label for="tx-date">Дата</label><input id="tx-date" name="date" type="date" value="' +
+        esc(todayStr()) +
+        '" required></div>' +
+        '<div class="field"><label for="tx-category">Категория</label><select id="tx-category" name="category">' +
+        txCategoryOptionsHtml(defaultType, '') +
+        '</select></div></div>' +
+        '<div class="field"><label for="tx-source">' +
+        (defaultType === 'income' ? 'Счёт зачисления' : 'Карта или счёт') +
+        '</label><select id="tx-source" name="source"' +
+        (noSources ? ' disabled' : '') +
+        '>' +
+        txSourceOptionsHtml(defaultType, defaultSource) +
+        '</select></div>' +
+        (noSources
+          ? '<div class="field-hint">Сначала добавьте счёт во вкладке «Счета» или карту во вкладке «Карты».</div>'
+          : '<div class="field-hint">Для расхода выберите кредитную карту (долг вырастет) или счёт (баланс уменьшится). Для дохода — счёт зачисления.</div>') +
+        '<div class="field"><label for="tx-merchant">Магазин / место</label><input id="tx-merchant" name="merchant" type="text" maxlength="120" placeholder="Необязательно"></div>' +
+        '<div class="field"><label for="tx-note">Заметка</label><input id="tx-note" name="note" type="text" maxlength="500" placeholder="Необязательно"></div>' +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+        '<button type="submit" class="btn btn-primary"' +
+        (noSources ? ' disabled' : '') +
+        '>💾 Сохранить</button></div>' +
+        '</form>',
+    );
+  }
+
+  function openAccountModal(id) {
+    const acc = id != null ? findAccount(id) : null;
+    const editing = Boolean(acc);
+    const type = editing ? acc.type : 'debit';
+    const typeOptions = ACCOUNT_TYPES.map(function (t) {
+      return (
+        '<option value="' +
+        t.value +
+        '"' +
+        (t.value === type ? ' selected' : '') +
+        '>' +
+        t.icon +
+        ' ' +
+        esc(t.label) +
+        '</option>'
+      );
+    }).join('');
+    openModal(
+      '<div class="modal-header"><div class="modal-title">' +
+        (editing ? '✏️ Счёт' : '🏦 Новый счёт') +
+        '</div><button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<form id="account-form" class="modal-form"' +
+        (editing ? ' data-id="' + esc(acc.id) + '"' : '') +
+        '>' +
+        '<div class="field"><label for="account-name">Название</label><input id="account-name" name="name" type="text" maxlength="80" value="' +
+        esc(editing ? acc.name : '') +
+        '" placeholder="Например, Дебетовая карта" required></div>' +
+        '<div class="field-row"><div class="field"><label for="account-type">Тип</label><select id="account-type" name="type">' +
+        typeOptions +
+        '</select></div>' +
+        '<div class="field"><label for="account-balance">Баланс, ₽</label><input id="account-balance" name="balance" type="number" step="0.01" inputmode="decimal" value="' +
+        esc(editing ? acc.balance : '') +
+        '" placeholder="0"></div></div>' +
+        '<div class="checkbox-row' +
+        (type === 'savings' ? '' : ' hidden') +
+        '" id="account-primary-row"><input type="checkbox" id="account-primary" name="is_primary_savings"' +
+        (editing && acc.is_primary_savings ? ' checked' : '') +
+        '><label for="account-primary">Основной накопительный счёт (учитывать в кассовом разрыве)</label></div>' +
+        '<div class="field-hint">Баланс можно редактировать вручную; операции меняют его автоматически.</div>' +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+        '<button type="submit" class="btn btn-primary">💾 Сохранить</button></div>' +
+        '</form>',
+    );
+  }
+
+  function clearMoneyMonthCache(month) {
+    const m = normalizeMonthKey(month);
+    delete state.txByMonth[m];
+    delete state.txSummaryByMonth[m];
+  }
+
+  async function submitTransactionForm(form) {
+    if (state.busy) return;
+    const fd = new FormData(form);
+    const type = String(fd.get('type') || 'expense');
+    const amount = parseDecimal(fd.get('amount'));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast('Укажите сумму больше нуля', 'error');
+      return;
+    }
+    const date = String(fd.get('date') || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      toast('Укажите дату операции', 'error');
+      return;
+    }
+    const source = String(fd.get('source') || '').trim();
+    const payload = {
+      type: type,
+      amount: round2(amount),
+      currency: 'RUB',
+      category: String(fd.get('category') || '').trim(),
+      merchant: String(fd.get('merchant') || '').trim(),
+      note: String(fd.get('note') || '').trim(),
+      date: date,
+    };
+    if (source.indexOf('card:') === 0) {
+      payload.card_id = Number(source.slice(5));
+    } else if (source.indexOf('account:') === 0) {
+      payload.account_id = Number(source.slice(8));
+    } else {
+      toast('Выберите карту или счёт', 'error');
+      return;
+    }
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveTransaction', payload);
+      clearMoneyMonthCache(date.slice(0, 7));
+      closeModal();
+      haptic('success');
+      toast('✅ Операция добавлена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function submitAccountForm(form) {
+    if (state.busy) return;
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) {
+      toast('Укажите название счёта', 'error');
+      return;
+    }
+    const type = String(fd.get('type') || 'debit');
+    const rawBalance = String(fd.get('balance') == null ? '' : fd.get('balance')).trim();
+    const balance = rawBalance === '' ? 0 : parseDecimal(rawBalance);
+    if (!Number.isFinite(balance)) {
+      toast('Некорректный баланс счёта', 'error');
+      return;
+    }
+    const payload = {
+      name: name,
+      type: type,
+      balance: round2(balance),
+      currency: 'RUB',
+      is_primary_savings: type === 'savings' && fd.has('is_primary_savings'),
+    };
+    if (form.dataset.id) payload.id = Number(form.dataset.id);
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveAccount', payload);
+      closeModal();
+      haptic('success');
+      toast('✅ Счёт сохранён');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function deleteTransactionAction(id, month) {
+    if (state.busy) return;
+    if (!window.confirm('Удалить операцию? Баланс счёта или долг карты будут пересчитаны.')) return;
+    state.busy = true;
+    try {
+      await callEndpoint('deleteTransaction', { id: String(id), month: month || '' });
+      clearMoneyMonthCache(month || todayMonthKey());
+      haptic('success');
+      toast('🗑 Операция удалена, баланс пересчитан');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function deleteAccountAction(id) {
+    if (state.busy) return;
+    const acc = findAccount(id);
+    if (!acc) return;
+    if (!window.confirm('Удалить счёт «' + acc.name + '»?')) return;
+    state.busy = true;
+    try {
+      await callEndpoint('deleteAccount', { id: Number(id) });
+      haptic('success');
+      toast('🗑 Счёт удалён');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function renderCarouselProfitCard(d) {
+    const s = d.savings || {};
+    const carouselProfit =
+      d.carousel_profit && typeof d.carousel_profit === 'object'
+        ? d.carousel_profit
+        : calculateCarouselProfit(d.cards || [], s);
+    const carouselBalance = Number(s.balance != null ? s.balance : s.amount) || 0;
+    const carouselRate = Number(s.rate) || 0;
+    const carouselTotalDebt = Number(carouselProfit.total_grace_debt) || 0;
+    const carouselVisible = carouselRate > 0 && carouselTotalDebt > 0;
+    const carouselLimited = carouselBalance > 0 && carouselTotalDebt > carouselBalance;
+    return (
+      '<div class="carousel-profit-card" id="carousel-profit-card"' +
+      (carouselVisible ? '' : ' hidden') +
+      '>' +
+      '<div class="carousel-profit-head">' +
+      '<span class="carousel-profit-label">Профит от карусели</span>' +
+      '<span class="carousel-profit-rate" id="cp-rate">ставка НС ' +
+      esc(carouselRate) +
+      '%</span>' +
+      '</div>' +
+      '<div class="carousel-profit-value" id="cp-monthly">~' +
+      fmtMoney(Number(carouselProfit.monthly_profit) || 0) +
+      '/мес</div>' +
+      '<div class="carousel-profit-sub" id="cp-detail">В грейсе: ' +
+      fmtMoney(carouselTotalDebt) +
+      ' • До дат погашения набежит: ~' +
+      fmtMoney(Math.round(Number(carouselProfit.until_due_profit) || 0)) +
+      '</div>' +
+      '<div class="carousel-profit-note" id="cp-note"' +
+      (carouselLimited ? '' : ' hidden') +
+      '>На НС ' +
+      fmtMoney(carouselBalance) +
+      ' — меньше долга в грейсе, профит считается только с доступной суммы.</div>' +
       '</div>'
     );
   }
@@ -7221,6 +8013,18 @@ import {
     const action = btn.dataset.action;
     if (action === 'refresh') {
       refresh();
+    } else if (action === 'add-transaction') {
+      openTransactionModal();
+    } else if (action === 'delete-transaction') {
+      deleteTransactionAction(btn.dataset.id, btn.dataset.month || '');
+    } else if (action === 'shift-money-month') {
+      shiftMoneyMonth(btn.dataset.target || 'operations', Number(btn.dataset.delta) || 0);
+    } else if (action === 'add-account') {
+      openAccountModal(null);
+    } else if (action === 'edit-account') {
+      openAccountModal(Number(btn.dataset.id));
+    } else if (action === 'delete-account') {
+      deleteAccountAction(Number(btn.dataset.id));
     } else if (action === 'set-owner') {
       state.ownerFilter = btn.dataset.owner || 'all';
       try {
@@ -7360,6 +8164,10 @@ import {
       if (e.target === el) closeModal();
     } else if (action === 'close') {
       closeModal();
+    } else if (action === 'open-secondary') {
+      const tab = el.dataset.tab || '';
+      closeModal();
+      if (tab) switchTab(tab);
     } else if (action === 'cash-limit-chip') {
       const presetValue = Number(el.dataset.amount) || 0;
       const limitInput = modalRoot.querySelector('input[name="cash_monthly_limit"]');
@@ -7718,6 +8526,24 @@ import {
     if (target && target.id === 'subscription-period') {
       updateSubscriptionPeriodFields();
     }
+    if (target && target.id === 'tx-type') {
+      const type = String(target.value || 'expense');
+      const catSel = modalRoot.querySelector('#tx-category');
+      if (catSel) catSel.innerHTML = txCategoryOptionsHtml(type, '');
+      const srcSel = modalRoot.querySelector('#tx-source');
+      if (srcSel) {
+        const current = srcSel.value || '';
+        srcSel.innerHTML = txSourceOptionsHtml(type, current);
+      }
+      const srcLabel = modalRoot.querySelector('label[for="tx-source"]');
+      if (srcLabel) srcLabel.textContent = type === 'income' ? 'Счёт зачисления' : 'Карта или счёт';
+    }
+    if (target && target.id === 'account-type') {
+      const row = modalRoot.querySelector('#account-primary-row');
+      if (row) row.classList.toggle('hidden', target.value !== 'savings');
+      const check = modalRoot.querySelector('#account-primary');
+      if (check && target.value !== 'savings') check.checked = false;
+    }
   }
 
   function handleModalSubmit(e) {
@@ -7738,6 +8564,12 @@ import {
     } else if (form.id === 'card-form') {
       e.preventDefault();
       submitCardForm(form);
+    } else if (form.id === 'transaction-form') {
+      e.preventDefault();
+      submitTransactionForm(form);
+    } else if (form.id === 'account-form') {
+      e.preventDefault();
+      submitAccountForm(form);
     }
   }
 
@@ -7760,8 +8592,8 @@ import {
         closeModal();
         return true;
       }
-      if (state.tab !== 'payments') {
-        switchTab('payments');
+      if (state.tab !== 'cards') {
+        switchTab('cards');
         return true;
       }
       return false;
@@ -7769,6 +8601,12 @@ import {
     document.getElementById('refresh-btn').addEventListener('click', function () {
       refresh();
     });
+    const menuBtn = document.getElementById('menu-btn');
+    if (menuBtn) {
+      menuBtn.addEventListener('click', function () {
+        openSecondaryMenuModal();
+      });
+    }
     tabbarEl.addEventListener('click', function (e) {
       const btn = e.target.closest('[data-tab]');
       if (btn) switchTab(btn.dataset.tab);
@@ -7804,6 +8642,9 @@ import {
     viewEl.addEventListener('change', function (e) {
       if (e.target && e.target.id === 'tg-notify-toggle') {
         setTelegramNotifyEnabled(Boolean(e.target.checked));
+      }
+      if (e.target && e.target.getAttribute && e.target.getAttribute('data-month-target')) {
+        setMoneyMonth(e.target.getAttribute('data-month-target'), e.target.value);
       }
     });
     modalRoot.addEventListener('click', handleModalClick);

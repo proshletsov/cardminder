@@ -12,6 +12,8 @@ export async function exportBackupFile() {
     content: JSON.stringify(backup, null, 2),
     cards: backup.cards.length,
     subscriptions: Array.isArray(backup.subscriptions) ? backup.subscriptions.length : 0,
+    accounts: Array.isArray(backup.accounts) ? backup.accounts.length : 0,
+    transactions: Array.isArray(backup.transactions) ? backup.transactions.length : 0,
     history: backup.history.length,
     savings_history: backup.savings_history.length,
   };
