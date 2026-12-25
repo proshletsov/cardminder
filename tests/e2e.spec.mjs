@@ -1151,6 +1151,12 @@ test('Долг/Уведомления/Настройки: статистика �
   // Онбординг ссылается на «Настройки», а не на «Бэкап».
   await page.click('[data-action="show-onboarding"]');
   const onboarding = page.locator('#modal-root .modal');
+  await expect(onboarding).toContainText('CardMinder 2.5');
+  await expect(onboarding).toContainText('Умный выбор карты и кредитная карусель');
+  await expect(onboarding).toContainText('Единый учёт счетов, операций и подписок');
+  await expect(onboarding).toContainText('Сканер QR-чеков и архив');
+  await expect(onboarding).toContainText('Приватность и кроссплатформенность');
+  await expect(onboarding).toContainText('AES-256-GCM');
   await expect(onboarding).toContainText('«Настройки»');
   await expect(onboarding).not.toContainText('«Бэкап»');
   await page.click('.modal-close[data-modal-action="close-onboarding"]');

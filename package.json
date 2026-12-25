@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "CardMinder — учёт беспроцентных периодов кредитных карт (PWA + Android)",
+  "description": "CardMinder — кредитные карты, «кредитная карусель», счета, операции, подписки и QR-чеки (Telegram Mini App + офлайн PWA + Android APK)",
   "scripts": {
     "verify": "node scripts/verify.mjs",
     "verify:pwa": "node scripts/verify-pwa.mjs",
