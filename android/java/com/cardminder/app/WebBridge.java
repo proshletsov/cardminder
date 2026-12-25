@@ -42,38 +42,16 @@ public class WebBridge {
         activity.applySystemBars(colorHex, light);
     }
 
-    /** Текущая конфигурация: mode = "" (не выбран), "local" или "server". */
+    /** Открывает OAuth-страницу во внешнем браузере (PWA/APK без client_secret). */
     @JavascriptInterface
-    public String getConfig() {
-        SharedPreferences prefs = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
+    public void openExternalUrl(String url) {
         try {
-            JSONObject obj = new JSONObject();
-            obj.put("mode", prefs.getString("app_mode", ""));
-            obj.put("baseUrl", prefs.getString("base_url", ""));
-            obj.put("token", prefs.getString("token", ""));
-            return obj.toString();
+            if (url == null || url.trim().isEmpty()) return;
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
         } catch (Exception err) {
-            return "{\"mode\":\"\",\"baseUrl\":\"\",\"token\":\"\"}";
-        }
-    }
-
-    @JavascriptInterface
-    public void saveConfig(String mode, String baseUrl, String token) {
-        boolean server = "server".equals(mode);
-        SharedPreferences prefs = activity.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = prefs.edit().putString("app_mode", server ? "server" : "local");
-        if (server) {
-            editor.putString("base_url", baseUrl == null ? "" : baseUrl.trim());
-            editor.putString("token", token == null ? "" : token.trim());
-            editor.remove("last_id");
-        }
-        editor.apply();
-        if (server) {
-            LocalNotificationScheduler.cancelAll(activity);
-            PollScheduler.scheduleInitial(activity);
-        } else {
-            PollScheduler.cancelPoll(activity);
-            LocalNotificationScheduler.rescheduleFromPrefs(activity);
+            toast("Не удалось открыть браузер");
         }
     }
 

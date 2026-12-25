@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0f1115" />
+    <title>CardMinder — Google Диск</title>
+    <style>
+      :root {
+        --bg: #0f1115;
+        --card: #1a1f27;
+        --card-2: #202631;
+        --text: #f4f5f7;
+        --muted: #9aa3b2;
+        --border: rgba(255, 255, 255, 0.14);
+        --accent: #3d8bfd;
+        --accent-soft: rgba(61, 139, 253, 0.16);
+        --green: #34c77b;
+        --red: #ff8585;
+        --radius: 16px;
+        --tap: 44px;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f0f3f8;
+          --card: #ffffff;
+          --card-2: #f1f5f9;
+          --text: #111827;
+          --muted: #5f6b7a;
+          --border: rgba(15, 23, 42, 0.16);
+          --accent: #2f6fe0;
+          --accent-soft: rgba(47, 111, 224, 0.12);
+          --green: #1f9d61;
+          --red: #b42318;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+          calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+        background: var(--bg);
+        color: var(--text);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          Arial,
+          sans-serif;
+      }
+      main {
+        max-width: 560px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .logo {
+        font-size: 30px;
+        line-height: 1;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        line-height: 1.2;
+      }
+      .sub {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .status {
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: var(--card-2);
+        border: 1px solid var(--border);
+        font-weight: 650;
+        font-size: 13px;
+      }
+      .status.ok {
+        color: var(--green);
+      }
+      .status.err {
+        color: var(--red);
+      }
+      label {
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 650;
+      }
+      textarea {
+        width: 100%;
+        min-height: 84px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--card-2);
+        color: var(--text);
+        font:
+          13px/1.4 ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          Consolas,
+          monospace;
+        resize: vertical;
+      }
+      textarea:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+      button,
+      a.btn {
+        min-height: var(--tap);
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--card-2);
+        color: var(--text);
+        font: inherit;
+        font-weight: 650;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        cursor: pointer;
+      }
+      button.primary,
+      a.btn.primary {
+        background: var(--accent);
+        border-color: transparent;
+        color: #fff;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .hint {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .hint b {
+        color: var(--text);
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="head">
+        <div class="logo">☁️</div>
+        <div>
+          <h1>CardMinder — Google Диск</h1>
+          <div class="sub">Возврат после авторизации Google OAuth</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div id="status" class="status">Обрабатываем ответ Google…</div>
+        <div id="result-block" class="hidden">
+          <label for="result-value" id="result-label">Код / токен</label>
+          <textarea id="result-value" readonly spellcheck="false"></textarea>
+          <div class="row" style="margin-top: 8px">
+            <button type="button" id="copy-btn" class="primary">📋 Скопировать</button>
+            <a class="btn" href="./">Вернуться в CardMinder</a>
+          </div>
+          <div class="hint" id="result-hint">
+            Если приложение открыто в другом браузере (Telegram Mini App или Android APK),
+            скопируйте значение и вставьте его в CardMinder → «Бэкап» → «Google Диск».
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <label for="manual-input">Ручной ввод кода или токена</label>
+        <div class="hint">
+          Вставьте сюда полный адрес возврата из строки браузера, либо код авторизации, либо
+          токен доступа — страница разберёт значение и покажет его для копирования в приложение.
+        </div>
+        <textarea
+          id="manual-input"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://proshletsov.github.io/cardminder/oauth-google.html?state=...&code=... или ya29...."
+        ></textarea>
+        <button type="button" id="manual-parse">Разобрать и показать</button>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var STATE_KEY = 'cardminder_google_oauth_state_v1';
+        var CALLBACK_KEY = 'cardminder_google_oauth_callback_v1';
+        var statusEl = document.getElementById('status');
+        var resultBlock = document.getElementById('result-block');
+        var resultLabel = document.getElementById('result-label');
+        var resultValue = document.getElementById('result-value');
+        var copyBtn = document.getElementById('copy-btn');
+        var resultHint = document.getElementById('result-hint');
+        var manualInput = document.getElementById('manual-input');
+        var manualParse = document.getElementById('manual-parse');
+        var currentPayload = null;
+
+        function parseInput(input) {
+          var out = {
+            code: '',
+            access_token: '',
+            token_type: '',
+            expires_in: 0,
+            scope: '',
+            state: '',
+            error: '',
+            error_description: '',
+          };
+          var text = String(input == null ? '' : input).trim();
+          if (!text) return out;
+          function mergeParams(raw) {
+            var cleaned = String(raw || '').replace(/^[?#]/, '');
+            if (!cleaned) return;
+            var parts = cleaned.split('&');
+            for (var i = 0; i < parts.length; i++) {
+              var pair = parts[i].split('=');
+              if (!pair[0]) continue;
+              var key = decodeURIComponent(pair[0].replace(/\+/g, ' '));
+              var value = decodeURIComponent((pair.slice(1).join('=') || '').replace(/\+/g, ' '));
+              if (out[key] == null || out[key] === '' || out[key] === 0) out[key] = value;
+            }
+          }
+          if (
+            /^(https?:\/\/|\/|#|\?)/i.test(text) ||
+            text.indexOf('access_token=') >= 0 ||
+            text.indexOf('code=') >= 0
+          ) {
+            var q = text.indexOf('?');
+            var h = text.indexOf('#');
+            if (q >= 0) mergeParams(text.slice(q + 1).split('#')[0]);
+            if (h >= 0) mergeParams(text.slice(h + 1));
+            // URL без ?/#, но с параметрами
+            if (q < 0 && h < 0 && text.indexOf('=') >= 0) mergeParams(text);
+          } else if (text.indexOf('=') >= 0) {
+            mergeParams(text);
+          } else if (/^ya29\./i.test(text)) {
+            out.access_token = text;
+          } else {
+            out.code = text;
+          }
+          var exp = Number(out.expires_in);
+          out.expires_in = Number.isFinite(exp) && exp > 0 ? Math.round(exp) : 0;
+          out.code = String(out.code || '').trim();
+          out.access_token = String(out.access_token || '').trim();
+          out.state = String(out.state || '').trim();
+          out.scope = String(out.scope || '').trim();
+          out.token_type = String(out.token_type || '').trim();
+          out.error = String(out.error || '').trim();
+          out.error_description = String(out.error_description || '').trim();
+          return out;
+        }
+
+        function readStoredState() {
+          try {
+            var raw = localStorage.getItem(STATE_KEY);
+            return raw ? JSON.parse(raw) : null;
+          } catch (err) {
+            return null;
+          }
+        }
+
+        function clearStoredState() {
+          try {
+            localStorage.removeItem(STATE_KEY);
+          } catch (err) {
+            /* noop */
+          }
+        }
+
+        function setStatus(text, kind) {
+          statusEl.textContent = text;
+          statusEl.className = 'status' + (kind ? ' ' + kind : '');
+        }
+
+        function copyText(text) {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            return navigator.clipboard.writeText(text).then(
+              function () {
+                return true;
+              },
+              function () {
+                return legacyCopy(text);
+              },
+            );
+          }
+          return Promise.resolve(legacyCopy(text));
+        }
+
+        function legacyCopy(text) {
+          try {
+            resultValue.focus();
+            resultValue.select();
+            return document.execCommand('copy');
+          } catch (err) {
+            return false;
+          }
+        }
+
+        function deliver(payload) {
+          currentPayload = payload;
+          var mode = payload.access_token ? 'token' : payload.code ? 'code' : '';
+          if (payload.error) {
+            setStatus(
+              'Ошибка Google OAuth: ' + (payload.error_description || payload.error),
+              'err',
+            );
+            resultBlock.classList.add('hidden');
+            return;
+          }
+          if (!mode) {
+            setStatus('В ответе Google нет кода или токена доступа', 'err');
+            resultBlock.classList.add('hidden');
+            return;
+          }
+          // Проверяем state, только если этот браузер уже сохранял state приложения.
+          var stored = readStoredState();
+          if (stored && stored.state && payload.state && stored.state !== payload.state) {
+            setStatus('Проверка state не пройдена — повторите вход из CardMinder', 'err');
+            resultBlock.classList.add('hidden');
+            return;
+          }
+          if (stored && stored.state && payload.state === stored.state) clearStoredState();
+          var value = payload.access_token || payload.code;
+          resultLabel.textContent =
+            mode === 'token' ? 'Токен доступа Google (access_token)' : 'Код авторизации Google';
+          resultValue.value = value;
+          resultBlock.classList.remove('hidden');
+          resultHint.textContent =
+            mode === 'token'
+              ? 'Скопируйте токен и вставьте его в CardMinder → «Бэкап» → «Google Диск» → «Ввести код / токен». Токен действует около часа.'
+              : 'Скопируйте код и вставьте его в CardMinder → «Бэкап» → «Google Диск» → «Ввести код / токен».';
+          setStatus('Готово — значение можно скопировать', 'ok');
+          payload.type = 'cardminder-google-oauth';
+          payload.at = Date.now();
+          try {
+            localStorage.setItem(CALLBACK_KEY, JSON.stringify(payload));
+          } catch (err) {
+            /* noop */
+          }
+          if (window.opener && typeof window.opener.postMessage === 'function') {
+            try {
+              window.opener.postMessage(payload, '*');
+              setTimeout(function () {
+                try {
+                  window.close();
+                } catch (err) {
+                  /* noop */
+                }
+              }, 700);
+            } catch (err) {
+              /* noop */
+            }
+          }
+        }
+
+        function parseAndDeliver(text) {
+          var parsed = parseInput(text);
+          if (!parsed.code && !parsed.access_token && !parsed.error) {
+            setStatus('Не удалось найти код или токен во введённом тексте', 'err');
+            return;
+          }
+          deliver(parsed);
+        }
+
+        copyBtn.addEventListener('click', function () {
+          copyText(resultValue.value || '').then(function (ok) {
+            copyBtn.textContent = ok ? '✓ Скопировано' : 'Выделите и скопируйте вручную';
+            setTimeout(function () {
+              copyBtn.textContent = '📋 Скопировать';
+            }, 1600);
+          });
+        });
+
+        manualParse.addEventListener('click', function () {
+          parseAndDeliver(manualInput.value || '');
+        });
+
+        parseAndDeliver(String(location.href || ''));
+      })();
+    </script>
+  </body>
+</html>

@@ -97,6 +97,7 @@ jobs:
         env:
           APK_VERSION_NAME: ${{ steps.version.outputs.name }}
           APK_VERSION_CODE: ${{ steps.version.outputs.code }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
         run: bash scripts/build-apk.sh
 
       - name: Verify APK version

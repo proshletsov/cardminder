@@ -7,6 +7,10 @@ import {
   YANDEX_CLIENT_ID_STORAGE,
   YANDEX_OAUTH_STATE_KEY,
   NEW_DEVICE_OAUTH_FLAG,
+  GOOGLE_OAUTH_REDIRECT_URI,
+  GOOGLE_CLIENT_ID_STORAGE,
+  GOOGLE_OAUTH_STATE_KEY,
+  GOOGLE_OAUTH_CALLBACK_KEY,
   AUTO_LOCK_BG_MS,
   AUTO_LOCK_IDLE_MS,
   DEFAULT_OWNERS_UI,
@@ -15,6 +19,12 @@ import {
   TEMPLATE_GROUPS,
   filterCardTemplates,
 } from './constants.js';
+
+import {
+  buildGoogleImplicitAuthUrl,
+  buildGoogleCodeAuthUrl,
+  parseGoogleOAuthInput,
+} from '../../tgcloud/lib/google-oauth.js';
 
 import {
   mixHex,
@@ -59,56 +69,12 @@ import {
 
   let tg = getTg();
   const ANDROID_BRIDGE = window.CardMinderAndroid || null;
-  const STANDALONE_CFG =
-    window.CARDMINDER_STANDALONE &&
-    typeof window.CARDMINDER_STANDALONE === 'object' &&
-    window.CARDMINDER_STANDALONE.baseUrl
-      ? window.CARDMINDER_STANDALONE
-      : null;
   const IS_PWA = Boolean(window.CARDMINDER_PWA);
-  const STANDALONE = Boolean(STANDALONE_CFG) || Boolean(ANDROID_BRIDGE) || IS_PWA;
-  let APP_MODE = null; // 'local' | 'server' | 'telegram'; null — экран выбора режима
-  let APP_SERVER = { baseUrl: '', token: '' };
-
-  function readNativeConfig() {
-    if (!ANDROID_BRIDGE || typeof ANDROID_BRIDGE.getConfig !== 'function') return null;
-    try {
-      const parsed = JSON.parse(String(ANDROID_BRIDGE.getConfig() || '{}'));
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  function initAppConfig() {
-    if (ANDROID_BRIDGE) {
-      const cfg = readNativeConfig() || {};
-      APP_SERVER = {
-        baseUrl: String(cfg.baseUrl || '').trim(),
-        token: String(cfg.token || '').trim(),
-      };
-      APP_MODE = cfg.mode === 'local' || cfg.mode === 'server' ? cfg.mode : null;
-      // Старый APK хранил base_url/token без app_mode — для нового APK это ручной ввод.
-      if (!APP_MODE) APP_SERVER = { baseUrl: APP_SERVER.baseUrl, token: '' };
-      return;
-    }
-    if (STANDALONE_CFG) {
-      APP_MODE = 'server';
-      APP_SERVER = {
-        baseUrl: String(STANDALONE_CFG.baseUrl || '').replace(/\/+$/, ''),
-        token: String(STANDALONE_CFG.token || ''),
-      };
-      return;
-    }
-    if (IS_PWA) {
-      // PWA на GitHub Pages: только локальный режим, офлайн-бэкенд в браузере.
-      APP_MODE = 'local';
-      APP_SERVER = { baseUrl: '', token: '' };
-      return;
-    }
-    APP_MODE = 'telegram';
-  }
-  initAppConfig();
+  // Приложение полностью бессерверное: PWA и APK работают с локальным сейфом,
+  // Telegram Mini App использует Telegram Serverless для уведомлений и OAuth.
+  const STANDALONE = Boolean(ANDROID_BRIDGE) || IS_PWA;
+  let APP_MODE = 'telegram';
+  if (STANDALONE) APP_MODE = 'local';
 
   function applyStandaloneViewportHeight() {
     try {
@@ -163,6 +129,7 @@ import {
 
   let pendingOAuthToken = null;
   let pendingOAuthError = null;
+  let googleAuthInFlight = false;
 
   function randomOAuthState() {
     try {
@@ -282,6 +249,8 @@ import {
     pendingFileUrl: null,
     pendingOwnersSave: null,
     sync: null,
+    googleDrive: null,
+    googleBusy: false,
     pendingSyncInput: null,
     newDeviceRestore: null,
     syncBusy: false,
@@ -670,40 +639,6 @@ import {
           throw makeEndpointError(message, err && err.type, err && err.parameters);
         });
     }
-    if (APP_MODE === 'server') {
-      const baseUrl = String(APP_SERVER.baseUrl || '').replace(/\/+$/, '');
-      if (!baseUrl) return Promise.reject(new Error('Не указан адрес сервера'));
-      const headers = {
-        'Content-Type': 'application/json',
-        'X-CardMinder-Client': 'android',
-      };
-      if (APP_SERVER.token) headers.Authorization = 'Bearer ' + APP_SERVER.token;
-      return fetch(baseUrl + '/api/' + name, {
-        method: 'POST',
-        headers: headers,
-        body: JSON.stringify(payload || {}),
-      }).then(function (res) {
-        return res.text().then(function (text) {
-          let data = null;
-          try {
-            data = text ? JSON.parse(text) : null;
-          } catch (err) {
-            data = null;
-          }
-          if (!res.ok) {
-            const message =
-              (data && (data.description || data.message)) ||
-              'Ошибка запроса (' + res.status + ')';
-            throw makeEndpointError(
-              message,
-              data && data.type,
-              data && data.parameters,
-            );
-          }
-          return data || {};
-        });
-      });
-    }
     if (!tg || !tg.Serverless || typeof tg.Serverless.call !== 'function') {
       return Promise.reject(new Error('Откройте Mini App из Telegram'));
     }
@@ -902,10 +837,6 @@ import {
 
   function stateCacheKey() {
     if (APP_MODE === 'local') return 'cardminder_state_cache_local_v2';
-    if (APP_MODE === 'server') {
-      const serverKey = String(APP_SERVER.baseUrl || '').replace(/[^a-zA-Z0-9_-]/g, '_');
-      return 'cardminder_state_cache_server_v2_' + serverKey;
-    }
     return 'cardminder_state_cache';
   }
 
@@ -980,6 +911,7 @@ import {
         syncLocalNotifications();
         await refreshSyncState();
       }
+      await refreshGoogleDriveState();
     } catch (err) {
       state.error = err && err.message ? err.message : String(err);
       const cached = loadStateCache();
@@ -999,49 +931,14 @@ import {
     }
   }
 
-  /* ---------------- Выбор режима: локально / сервер ---------------- */
+  /* ---------------- Оболочка приложения ---------------- */
 
   function setAppModeUi() {
-    const showSetup = Boolean(ANDROID_BRIDGE && !APP_MODE) || Boolean(state.vaultGate);
+    const showSetup = Boolean(state.vaultGate);
     const tabbar = document.getElementById('tabbar');
     if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
     const refreshBtn = document.getElementById('refresh-btn');
     if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
-  }
-
-  function renderSetupHtml(errorText) {
-    const savedUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
-    return (
-      '<div class="setup-screen">' +
-      '<div class="setup-hero"><div class="setup-logo">💳</div><div class="setup-title">CardMinder</div><div class="setup-subtitle">Выберите, где хранить данные</div></div>' +
-      '<div class="section-card setup-option">' +
-      '<div class="setup-option-title">📱 Локально на телефоне</div>' +
-      '<div class="field-hint">Данные хранятся только на этом устройстве, интернет не нужен. Список карт начнётся с нуля — можно добавить карту из шаблона (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или пустую. Уведомления и .ics работают локально.</div>' +
-      '<button type="button" class="btn btn-primary" data-action="setup-local">Выбрать локальный режим</button>' +
-      '</div>' +
-      '<div class="section-card setup-option">' +
-      '<div class="setup-option-title">🌐 Подключиться к серверу</div>' +
-      '<div class="field-hint">Сервер CardMinder в домашней сети или на своём хосте. Нужны адрес и токен.</div>' +
-      '<div class="field"><label for="setup-url">Адрес сервера</label><input id="setup-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
-      esc(savedUrl) +
-      '"></div>' +
-      '<div class="field"><label for="setup-token">Токен</label><input id="setup-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
-      '<div class="setup-error" id="setup-error">' +
-      esc(errorText || '') +
-      '</div>' +
-      '<button type="button" class="btn btn-ghost" data-action="setup-server-connect">Проверить и подключить</button>' +
-      '</div>' +
-      '<div class="field-hint">Режим можно сменить позже во вкладке «Бэкап» → «Режим и сервер».</div>' +
-      '</div>'
-    );
-  }
-
-  function showSetupScreen(errorText) {
-    state.setup = true;
-    state.loading = false;
-    setAppModeUi();
-    if (viewEl) viewEl.innerHTML = renderSetupHtml(errorText);
-    if (viewEl) viewEl.scrollTop = 0;
   }
 
   function readCssEnv(name) {
@@ -1573,6 +1470,8 @@ import {
     }
     await refreshDeviceUnlockState();
     await processPendingOAuth();
+    await processPendingGoogleCallback();
+    await refreshGoogleDriveState();
     state.lastActivity = Date.now();
     setAppModeUi();
     refresh().then(function () {
@@ -2176,6 +2075,23 @@ import {
     return state.sync;
   }
 
+  async function refreshGoogleDriveState() {
+    if (
+      !window.CardMinderBackend ||
+      !window.CardMinderBackend.googleDrive ||
+      typeof window.CardMinderBackend.googleDrive.status !== 'function'
+    ) {
+      state.googleDrive = null;
+      return null;
+    }
+    try {
+      state.googleDrive = await window.CardMinderBackend.googleDrive.status();
+    } catch (err) {
+      state.googleDrive = null;
+    }
+    return state.googleDrive;
+  }
+
   async function processPendingOAuth() {
     if (!pendingOAuthToken && !pendingOAuthError) return;
     const token = pendingOAuthToken;
@@ -2552,6 +2468,13 @@ import {
       return;
     }
     const baseInput = state.pendingSyncInput || {};
+    if (Object.prototype.hasOwnProperty.call(baseInput, '__googleFileId')) {
+      const googleFileId = baseInput.__googleFileId || '';
+      state.pendingSyncInput = null;
+      closeModal();
+      await runGoogleRestore(googleFileId, pass);
+      return;
+    }
     if (baseInput.__restorePath) {
       const restorePath = baseInput.__restorePath;
       state.pendingSyncInput = null;
@@ -2704,121 +2627,634 @@ import {
     );
   }
 
-  function activateMode() {
-    state.setup = false;
-    state.loading = true;
-    state.error = null;
-    state.data = null;
-    state.offline = false;
-    state.cachedAt = null;
-    state.deepLinkHandled = false;
-    state.pendingImport = null;
-    setAppModeUi();
-    closeModal();
-    if (vaultSupport()) {
-      openVaultGate();
-    } else {
-      refresh();
+  /* ---------------- Google Диск: OAuth и бэкап ---------------- */
+
+  function hasGoogleDriveSupport() {
+    return Boolean(
+      window.CardMinderBackend &&
+        window.CardMinderBackend.googleDrive &&
+        typeof window.CardMinderBackend.googleDrive.status === 'function',
+    );
+  }
+
+  function hasGoogleServerless() {
+    return Boolean(
+      tg &&
+        isTelegramMiniApp(tg) &&
+        tg.Serverless &&
+        typeof tg.Serverless.call === 'function' &&
+        getInitData(tg),
+    );
+  }
+
+  function googleClientId() {
+    try {
+      const saved = localStorage.getItem(GOOGLE_CLIENT_ID_STORAGE) || '';
+      if (saved) return saved;
+    } catch (err) {
+      debugLog('googleClientId', err);
+    }
+    if (typeof window !== 'undefined' && window.CARDMINDER_GOOGLE_CLIENT_ID) {
+      return String(window.CARDMINDER_GOOGLE_CLIENT_ID).trim();
+    }
+    return '';
+  }
+
+  function saveGoogleClientId(value) {
+    try {
+      const v = String(value || '').trim();
+      if (!v) localStorage.removeItem(GOOGLE_CLIENT_ID_STORAGE);
+      else localStorage.setItem(GOOGLE_CLIENT_ID_STORAGE, v);
+    } catch (err) {
+      debugLog('saveGoogleClientId', err);
     }
   }
 
-  function chooseLocalMode() {
-    if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
+  function googleOAuthServerCall(payload) {
+    if (!tg || !tg.Serverless || typeof tg.Serverless.call !== 'function') {
+      return Promise.reject(new Error('Google OAuth доступен только в Telegram Mini App'));
+    }
+    return new Promise(function (resolve, reject) {
       try {
-        ANDROID_BRIDGE.saveConfig('local', '', '');
+        tg.Serverless.call('googleOAuth', payload || {}, function (err, result) {
+          if (err) {
+            const parameters = err.parameters || {};
+            const e = makeEndpointError(
+              err.message || err.description || 'Ошибка Google OAuth',
+              err.type,
+              parameters,
+            );
+            e.code = parameters.code || err.code || '';
+            reject(e);
+            return;
+          }
+          resolve(result || {});
+        });
       } catch (err) {
-        debugLog('chooseLocalMode', err);
+        reject(err);
+      }
+    });
+  }
+
+  async function resolveGoogleClientId() {
+    const existing = googleClientId();
+    if (existing) return existing;
+    if (hasGoogleServerless()) {
+      const cfg = await googleOAuthServerCall({ action: 'config' });
+      if (cfg && cfg.client_id) {
+        saveGoogleClientId(cfg.client_id);
+        return cfg.client_id;
       }
     }
-    APP_MODE = 'local';
-    activateMode();
+    throw new Error('Не настроен Google OAuth Client ID');
   }
 
-  function connectServerTo(urlInput, tokenInput, errorEl, btn) {
-    const url = String(urlInput || '').trim().replace(/\/+$/, '');
-    const token = String(tokenInput || '').trim();
-    if (errorEl) errorEl.textContent = '';
-    if (!/^https?:\/\/[^\s]+$/i.test(url)) {
-      if (errorEl) errorEl.textContent = 'Адрес должен начинаться с http:// или https://';
-      return Promise.resolve(false);
-    }
-    if (!token) {
-      if (errorEl) errorEl.textContent = 'Введите токен сервера';
-      return Promise.resolve(false);
-    }
-    if (btn) btn.disabled = true;
-    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token };
-    return fetch(url + '/api/health', { method: 'GET' })
-      .then(function (res) {
-        if (!res.ok) throw new Error('Сервер недоступен (HTTP ' + res.status + ')');
-        return res.json();
-      })
-      .then(function (health) {
-        if (!health || health.app !== 'cardminder') throw new Error('Это не сервер CardMinder');
-        return fetch(url + '/api/getState', { method: 'POST', headers: headers, body: '{}' });
-      })
-      .then(function (res) {
-        if (res.status === 401 || res.status === 403) throw new Error('Неверный токен сервера');
-        if (!res.ok) throw new Error('Ошибка сервера (HTTP ' + res.status + ')');
-        return res.json();
-      })
-      .then(function (data) {
-        if (!data || !Array.isArray(data.cards)) throw new Error('Сервер вернул неожиданный ответ');
-        if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.saveConfig === 'function') {
-          try {
-            ANDROID_BRIDGE.saveConfig('server', url, token);
-          } catch (err) {
-            debugLog('connectServerTo', err);
-          }
-        }
-        APP_MODE = 'server';
-        APP_SERVER = { baseUrl: url, token: token };
-        return true;
-      })
-      .catch(function (err) {
-        const msg = err && err.message ? err.message : String(err);
-        const friendly = /Failed to fetch|NetworkError|Load failed/i.test(msg)
-          ? 'Не удалось подключиться к серверу — проверьте адрес и сеть'
-          : msg;
-        if (errorEl) errorEl.textContent = friendly;
-        return false;
-      })
-      .then(function (ok) {
-        if (btn) btn.disabled = false;
-        return ok;
-      });
+  function refreshGoogleTokensViaServer(payload) {
+    return googleOAuthServerCall({
+      action: 'refresh',
+      refresh_token: payload && payload.refresh_token ? payload.refresh_token : '',
+    });
   }
 
-  function openModeSettingsModal() {
-    const isLocal = APP_MODE === 'local';
-    const currentUrl = APP_SERVER && APP_SERVER.baseUrl ? APP_SERVER.baseUrl : '';
+  function googleDriveOptions() {
+    const opts = {};
+    if (hasGoogleServerless()) opts.refreshTokens = refreshGoogleTokensViaServer;
+    return opts;
+  }
+
+  function storeGoogleOAuthState(mode) {
+    const st = randomOAuthState();
+    try {
+      localStorage.setItem(
+        GOOGLE_OAUTH_STATE_KEY,
+        JSON.stringify({ state: st, mode: mode, at: Date.now() }),
+      );
+    } catch (err) {
+      debugLog('storeGoogleOAuthState', err);
+    }
+    return st;
+  }
+
+  function validateGoogleOAuthState(returnedState, mode) {
+    let stored = null;
+    try {
+      const raw = localStorage.getItem(GOOGLE_OAUTH_STATE_KEY);
+      stored = raw ? JSON.parse(raw) : null;
+      localStorage.removeItem(GOOGLE_OAUTH_STATE_KEY);
+    } catch (err) {
+      stored = null;
+    }
+    if (!returnedState) return true;
+    if (!stored || stored.state !== returnedState) return false;
+    if (mode && stored.mode && stored.mode !== mode) return false;
+    return true;
+  }
+
+  function openGoogleAuthUrl(url) {
+    if (ANDROID_BRIDGE && typeof ANDROID_BRIDGE.openExternalUrl === 'function') {
+      try {
+        ANDROID_BRIDGE.openExternalUrl(url);
+        return 'external';
+      } catch (err) {
+        debugLog('openGoogleAuthUrl.android', err);
+      }
+    }
+    if (tg && isTelegramMiniApp(tg) && typeof tg.openLink === 'function') {
+      try {
+        tg.openLink(url);
+        return 'external';
+      } catch (err) {
+        debugLog('openGoogleAuthUrl.tg', err);
+      }
+    }
+    let popup = null;
+    try {
+      popup = window.open(url, 'cardminder-google-oauth', 'width=520,height=720');
+    } catch (err) {
+      popup = null;
+    }
+    if (popup) return 'popup';
+    window.location.href = url;
+    return 'redirect';
+  }
+
+  function openGoogleTokenModal(mode, note) {
+    const isCode = mode === 'code';
+    const hint = isCode
+      ? 'Откройте Google и разрешите доступ к скрытой папке приложения. Если Google открылся во внешнем браузере, скопируйте код со страницы <b>oauth-google.html</b> и вставьте его сюда — обмен выполнится через защищённый эндпоинт Telegram Mini App.'
+      : mode === 'implicit'
+        ? 'Откройте Google и разрешите доступ. Если Google открылся во внешнем браузере или приложении, скопируйте токен доступа со страницы <b>oauth-google.html</b> и вставьте его сюда.'
+        : 'Вставьте код авторизации или токен доступа со страницы <b>oauth-google.html</b>.';
     const html =
-      '<div class="modal-header"><div class="modal-title">⚙️ Режим и сервер</div>' +
+      '<div class="modal-header"><div class="modal-title">☁️ Google Диск</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
-      '<div class="modal-info"><div>Сейчас: <b>' +
-      (isLocal ? '📱 Локально на этом телефоне' : '🌐 Сервер ' + esc(currentUrl)) +
-      '</b></div><div class="field-hint">Данные локального и серверного режимов хранятся отдельно и не синхронизируются автоматически. Для переноса используйте JSON-бэкап.</div></div>' +
-      '<div class="section-card">' +
-      '<div class="section-title">📱 Локально</div>' +
-      '<div class="field-hint">Данные только на этом устройстве; интернет не нужен.</div>' +
-      '<button type="button" class="btn ' +
-      (isLocal ? 'btn-primary' : 'btn-ghost') +
-      '" data-modal-action="mode-local">' +
-      (isLocal ? 'Текущий локальный режим' : 'Перейти в локальный режим') +
-      '</button>' +
+      '<div class="field-hint">' +
+      hint +
       '</div>' +
-      '<div class="section-card">' +
-      '<div class="section-title">🌐 Свой сервер</div>' +
-      '<div class="field"><label for="mode-url">Адрес сервера</label><input id="mode-url" type="url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="http://server.local:8787" value="' +
-      esc(currentUrl) +
-      '"></div>' +
-      '<div class="field"><label for="mode-token">Токен</label><input id="mode-token" type="password" autocomplete="off" placeholder="Bearer-токен"></div>' +
-      '<div class="setup-error" id="mode-error"></div>' +
-      '<button type="button" class="btn ' +
-      (!isLocal ? 'btn-primary' : 'btn-ghost') +
-      '" data-modal-action="mode-server-connect">Проверить и подключить сервер</button>' +
-      '</div>';
+      (note ? '<div class="field-hint">' + esc(note) + '</div>' : '') +
+      '<div class="field"><label for="google-oauth-manual">Код авторизации или токен доступа</label><textarea id="google-oauth-manual" rows="3" data-mode="' +
+      esc(mode || '') +
+      '" autocomplete="off" spellcheck="false" placeholder="Вставьте код или токен, либо полный URL со страницы oauth-google.html"></textarea></div>' +
+      (isCode || mode === 'implicit'
+        ? '<button type="button" class="btn btn-ghost" data-modal-action="google-oauth-reopen">🔐 Открыть Google ещё раз</button>'
+        : '') +
+      '<div class="setup-error" id="google-oauth-error"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="google-oauth-submit-manual">Подключить</button></div>';
     openModal(html);
+  }
+
+  async function startGoogleOAuth() {
+    if (state.busy || googleAuthInFlight) return;
+    try {
+      const clientId = await resolveGoogleClientId();
+      if (hasGoogleServerless()) {
+        const st = storeGoogleOAuthState('code');
+        const url = buildGoogleCodeAuthUrl({
+          clientId: clientId,
+          redirectUri: GOOGLE_OAUTH_REDIRECT_URI,
+          state: st,
+        });
+        openGoogleAuthUrl(url);
+        openGoogleTokenModal('code', 'Ожидаем авторизацию Google…');
+        return;
+      }
+      const st = storeGoogleOAuthState('implicit');
+      const url = buildGoogleImplicitAuthUrl({
+        clientId: clientId,
+        redirectUri: GOOGLE_OAUTH_REDIRECT_URI,
+        state: st,
+      });
+      const how = openGoogleAuthUrl(url);
+      if (how === 'redirect') return;
+      openGoogleTokenModal(
+        'implicit',
+        how === 'external'
+          ? 'После входа скопируйте токен со страницы oauth-google.html и вставьте его сюда.'
+          : 'Ожидаем подтверждение в открытом окне Google… Если окно не открылось, скопируйте токен со страницы oauth-google.html.',
+      );
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    }
+  }
+
+  async function completeGoogleOAuthPayload(parsedInput, opts) {
+    const parsed = parseGoogleOAuthInput(parsedInput);
+    if (parsed.error) {
+      throw new Error(parsed.error_description || parsed.error);
+    }
+    if (parsed.code) {
+      if (!hasGoogleServerless()) {
+        throw new Error(
+          'Обмен кода доступен только в Telegram Mini App. Для PWA/APK скопируйте токен доступа со страницы oauth-google.html.',
+        );
+      }
+      if (!validateGoogleOAuthState(parsed.state, 'code')) {
+        throw new Error('Проверка state не пройдена — повторите вход через Google');
+      }
+      const tokens = await googleOAuthServerCall({
+        action: 'exchange',
+        code: parsed.code,
+        redirect_uri: GOOGLE_OAUTH_REDIRECT_URI,
+      });
+      if (!tokens || !tokens.access_token) throw new Error('Google не вернул access_token');
+      return window.CardMinderBackend.googleDrive.setTokens({
+        access_token: tokens.access_token,
+        token_type: tokens.token_type,
+        expires_in: tokens.expires_in,
+        scope: tokens.scope,
+        refresh_token: tokens.refresh_token || '',
+        mode: 'code',
+        validate: true,
+      });
+    }
+    if (parsed.access_token) {
+      if (!validateGoogleOAuthState(parsed.state, 'implicit')) {
+        throw new Error('Проверка state не пройдена — повторите вход через Google');
+      }
+      return window.CardMinderBackend.googleDrive.setTokens({
+        access_token: parsed.access_token,
+        token_type: parsed.token_type,
+        expires_in: parsed.expires_in,
+        scope: parsed.scope,
+        mode: 'implicit',
+        validate: true,
+      });
+    }
+    throw new Error('Не удалось найти код авторизации или токен');
+  }
+
+  async function processGoogleCallbackPayload(payload, opts) {
+    if (googleAuthInFlight) return null;
+    if (!hasGoogleDriveSupport() || !isVaultUnlockedLocal()) return null;
+    googleAuthInFlight = true;
+    state.googleBusy = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
+    try {
+      try {
+        const raw = localStorage.getItem(GOOGLE_OAUTH_CALLBACK_KEY);
+        if (raw) {
+          const pending = JSON.parse(raw);
+          if (pending && pending.at && Date.now() - Number(pending.at) < 10 * 60 * 1000) {
+            // если пришёл отдельный payload — не теряем его, иначе обработаем сохранённый
+          }
+          localStorage.removeItem(GOOGLE_OAUTH_CALLBACK_KEY);
+        }
+      } catch (err) {
+        /* noop */
+      }
+      const res = await completeGoogleOAuthPayload(payload, opts || {});
+      haptic('success');
+      toast('☁️ Google Диск подключён');
+      closeModal();
+      await refreshGoogleDriveState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+      return res;
+    } catch (err) {
+      const msg =
+        err && (err.message || err.description) ? err.message || err.description : String(err);
+      haptic('error');
+      if (opts && opts.modalErrEl) {
+        opts.modalErrEl.textContent = msg;
+      } else {
+        toast('⚠️ ' + msg, 'error');
+      }
+      if (state.tab === 'backup' && !state.vaultGate) render();
+      throw err;
+    } finally {
+      googleAuthInFlight = false;
+      state.googleBusy = false;
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function processPendingGoogleCallback() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(GOOGLE_OAUTH_CALLBACK_KEY);
+    } catch (err) {
+      raw = null;
+    }
+    if (!raw) return false;
+    let payload = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch (err) {
+      payload = null;
+    }
+    try {
+      localStorage.removeItem(GOOGLE_OAUTH_CALLBACK_KEY);
+    } catch (err) {
+      debugLog('processPendingGoogleCallback', err);
+    }
+    if (!payload || typeof payload !== 'object') return false;
+    if (payload.at && Date.now() - Number(payload.at) > 10 * 60 * 1000) return false;
+    try {
+      await processGoogleCallbackPayload(payload, { fromStorage: true });
+      return true;
+    } catch (err) {
+      debugLog('processPendingGoogleCallback', err);
+      return false;
+    }
+  }
+
+  function handleGoogleOAuthMessage(event) {
+    if (!event || !event.data || event.data.type !== 'cardminder-google-oauth') return;
+    const origin = String(event.origin || '');
+    if (
+      origin &&
+      origin !== window.location.origin &&
+      origin !== 'https://proshletsov.github.io'
+    ) {
+      return;
+    }
+    if (!isVaultUnlockedLocal()) return;
+    processGoogleCallbackPayload(event.data, { fromMessage: true }).catch(function (err) {
+      debugLog('handleGoogleOAuthMessage', err);
+    });
+  }
+
+  function handleGoogleOAuthStorage(event) {
+    if (!event || event.key !== GOOGLE_OAUTH_CALLBACK_KEY || !event.newValue) return;
+    if (!isVaultUnlockedLocal()) return;
+    let payload = null;
+    try {
+      payload = JSON.parse(event.newValue);
+    } catch (err) {
+      payload = null;
+    }
+    try {
+      localStorage.removeItem(GOOGLE_OAUTH_CALLBACK_KEY);
+    } catch (err) {
+      /* noop */
+    }
+    if (!payload || typeof payload !== 'object') return;
+    processGoogleCallbackPayload(payload, { fromStorageEvent: true }).catch(function (err) {
+      debugLog('handleGoogleOAuthStorage', err);
+    });
+  }
+
+  async function submitManualGoogleOAuth(btn) {
+    const inputEl = modalRoot.querySelector('#google-oauth-manual');
+    const errEl = modalRoot.querySelector('#google-oauth-error');
+    const raw = inputEl ? String(inputEl.value || '').trim() : '';
+    if (errEl) errEl.textContent = '';
+    if (!raw) {
+      if (errEl) errEl.textContent = 'Вставьте код авторизации или токен доступа';
+      return;
+    }
+    const parsed = parseGoogleOAuthInput(raw);
+    if (btn) btn.disabled = true;
+    try {
+      await processGoogleCallbackPayload(parsed, { manual: true, modalErrEl: errEl });
+    } catch (err) {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function googleDriveBadgeInfo(info, busy) {
+    if (busy) {
+      return { state: 'busy', label: '⏳ Google Диск…', detail: 'идёт обмен с Google Диском' };
+    }
+    if (!info || !info.hasToken) {
+      return {
+        state: 'idle',
+        label: '☁️ Не подключено',
+        detail: 'подключите Google Диск для резервного копирования',
+      };
+    }
+    if (info.requires_reauth) {
+      return {
+        state: 'dirty',
+        label: '⚠️ Требуется повторная авторизация',
+        detail: 'нажмите «Подключить снова» для обновления доступа',
+      };
+    }
+    const when = info.last_backup_at
+      ? formatDateTimeMsk(info.last_backup_at) + ' МСК'
+      : 'ещё не делался';
+    return {
+      state: 'ok',
+      label: '✓ Подключено',
+      detail: info.last_backup_at ? 'последний бэкап ' + when : 'бэкап ещё не сохранён',
+    };
+  }
+
+  function renderGoogleDriveHtml() {
+    if (!hasGoogleDriveSupport()) return '';
+    const info = state.googleDrive || {};
+    const hasToken = Boolean(info.hasToken);
+    const badge = googleDriveBadgeInfo(info, state.googleBusy);
+    const lastBackup = info.last_backup_at
+      ? formatDateTimeMsk(info.last_backup_at) + ' МСК'
+      : 'ещё не делался';
+    const lastRestore = info.last_restore_at
+      ? formatDateTimeMsk(info.last_restore_at) + ' МСК'
+      : '';
+    return (
+      '<div class="section-card">' +
+      '<div class="section-title">☁️ Google Диск</div>' +
+      '<div class="field-hint">Прямой доступ к скрытой папке <b>appDataFolder</b> вашего Google Диска: файл <b>cardminder-vault.enc</b> и резервные копии. Файл шифруется на устройстве (Zero-Knowledge), токен хранится в зашифрованном сейфе.</div>' +
+      '<div class="sync-status sync-' +
+      esc(badge.state) +
+      '" role="status" aria-live="polite"><span class="sync-dot" aria-hidden="true"></span><span><b>' +
+      esc(badge.label) +
+      '</b>' +
+      (badge.detail ? ' <span class="sync-detail">· ' + esc(badge.detail) + '</span>' : '') +
+      '</span></div>' +
+      (hasToken
+        ? '<div class="field-hint">Статус: <b>подключено</b>' +
+          (info.requires_reauth
+            ? '<br><b>Требуется повторная авторизация</b> — токен истёк или отозван. Нажмите «Подключить снова», чтобы обновить доступ в один клик.'
+            : '') +
+          '<br>Последний бэкап: ' +
+          esc(lastBackup) +
+          (lastRestore ? '<br>Последнее восстановление: ' + esc(lastRestore) : '') +
+          '</div>' +
+          '<button type="button" class="btn btn-primary" data-action="google-backup"' +
+          (state.googleBusy ? ' disabled' : '') +
+          '>' +
+          (state.googleBusy ? '⏳ Сохранение…' : '☁️ Сохранить бэкап') +
+          '</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="google-backups"' +
+          (state.googleBusy ? ' disabled' : '') +
+          '>⬇️ Восстановить из Google Диска</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="google-oauth"' +
+          (state.googleBusy ? ' disabled' : '') +
+          '>' +
+          (info.requires_reauth ? '🔐 Подключить снова' : '🔐 Обновить доступ') +
+          '</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="google-manual-modal">✏️ Ввести код / токен</button>' +
+          '<button type="button" class="btn btn-ghost danger" data-action="google-logout">🚪 Отключить Google Диск</button>'
+        : '<div class="field-hint">Статус: <b>не подключено</b></div>' +
+          '<button type="button" class="btn btn-primary" data-action="google-oauth">🔐 Подключить Google Диск</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="google-manual-modal">✏️ Ввести код / токен</button>') +
+      '</div>'
+    );
+  }
+
+  async function runGoogleBackup(btn) {
+    if (!hasGoogleDriveSupport() || state.busy) return;
+    state.busy = true;
+    state.googleBusy = true;
+    if (btn) btn.disabled = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
+    try {
+      const res = await window.CardMinderBackend.googleDrive.backup(googleDriveOptions());
+      haptic('success');
+      toast(
+        res && res.backup
+          ? '☁️ Бэкап сохранён в Google Диск · резервная копия создана'
+          : '☁️ Бэкап сохранён в Google Диск',
+      );
+      await refreshGoogleDriveState();
+    } catch (err) {
+      haptic('error');
+      const code = err && err.code;
+      if (code === 'REAUTH') {
+        toast(
+          '⚠️ Требуется повторная авторизация Google Диска — нажмите «Подключить снова»',
+          'error',
+        );
+        await refreshGoogleDriveState();
+      } else {
+        toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      }
+    } finally {
+      state.busy = false;
+      state.googleBusy = false;
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function openGoogleBackupsModal() {
+    if (!hasGoogleDriveSupport() || state.googleBusy) return;
+    state.googleBusy = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
+    try {
+      let items = [];
+      try {
+        items = await window.CardMinderBackend.googleDrive.listBackups(googleDriveOptions());
+      } catch (err) {
+        if (err && err.code === 'REAUTH') {
+          await refreshGoogleDriveState();
+          throw err;
+        }
+        if (err && err.code !== 'NOT_FOUND') throw err;
+      }
+      const rows = Array.isArray(items) && items.length
+        ? items
+            .map(function (it) {
+              const name = it.name || 'cardminder-backup.enc';
+              const when = it.modifiedTime ? formatDateTimeMsk(it.modifiedTime) + ' МСК' : '';
+              const size = formatBackupSize(it.size);
+              return (
+                '<button type="button" class="btn btn-ghost" style="justify-content:flex-start;text-align:left" data-modal-action="google-restore-file" data-file-id="' +
+                esc(it.id || '') +
+                '">📦 <b>' +
+                esc(name) +
+                '</b>' +
+                (when ? ' · ' + esc(when) : '') +
+                (size ? ' · ' + esc(size) : '') +
+                '</button>'
+              );
+            })
+            .join('')
+        : '<div class="field-hint">Резервных копий в appDataFolder пока нет — можно восстановить основной файл cardminder-vault.enc.</div>';
+      const html =
+        '<div class="modal-header"><div class="modal-title">🗂 Восстановить из Google Диска</div>' +
+        '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        '<div class="error-box">Восстановление заменит локальные данные выбранной версией из Google Диска. Файл в облаке не изменится; перед следующей загрузкой будет создана резервная копия.</div>' +
+        '<div class="field-hint">Если копия создана с другой парольной фразой, приложение запросит её.</div>' +
+        '<button type="button" class="btn btn-primary" data-modal-action="google-restore-main">⬇️ Восстановить основной сейф (cardminder-vault.enc)</button>' +
+        rows +
+        '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+      openModal(html);
+    } catch (err) {
+      haptic('error');
+      if (err && err.code === 'REAUTH') {
+        toast(
+          '⚠️ Требуется повторная авторизация Google Диска — нажмите «Подключить снова»',
+          'error',
+        );
+      } else {
+        toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось получить список бэкапов'), 'error');
+      }
+    } finally {
+      state.googleBusy = false;
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function runGoogleRestore(fileId, passphrase) {
+    if (!hasGoogleDriveSupport() || state.busy) return;
+    state.busy = true;
+    state.googleBusy = true;
+    if (state.tab === 'backup' && !state.vaultGate) render();
+    const hadDevice = Boolean(state.deviceUnlock && state.deviceUnlock.enabled);
+    try {
+      const input = Object.assign({}, googleDriveOptions());
+      if (fileId) input.fileId = fileId;
+      if (passphrase) input.passphrase = passphrase;
+      const res = await window.CardMinderBackend.googleDrive.restore(input);
+      if (res && res.key_changed) {
+        await refreshDeviceUnlockState();
+        if (hadDevice) await ensureDeviceUnlockEnabled();
+      }
+      await syncLocalNotifications();
+      haptic('success');
+      toast('☁️ Сейф восстановлен из Google Диска');
+      await refreshGoogleDriveState();
+      await refresh();
+    } catch (err) {
+      if (err && err.code === 'PASSPHRASE_REQUIRED') {
+        state.pendingSyncInput = { __googleFileId: fileId || '' };
+        openSyncPassphraseModal();
+        return;
+      }
+      haptic('error');
+      if (err && err.code === 'REAUTH') {
+        toast(
+          '⚠️ Требуется повторная авторизация Google Диска — нажмите «Подключить снова»',
+          'error',
+        );
+        await refreshGoogleDriveState();
+      } else {
+        toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      }
+    } finally {
+      state.busy = false;
+      state.googleBusy = false;
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    }
+  }
+
+  async function clearGoogleDriveFromUi(btn) {
+    if (state.busy) return;
+    if (
+      !window.confirm(
+        'Отключить Google Диск? Токен и данные подключения будут удалены с этого устройства; локальный сейф и файлы в Google Диске останутся.',
+      )
+    ) {
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await window.CardMinderBackend.googleDrive.clearToken();
+      state.googleDrive = null;
+      haptic('success');
+      toast('🚪 Google Диск отключён');
+      await refreshGoogleDriveState();
+      if (state.tab === 'backup' && !state.vaultGate) render();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : 'Не удалось отключить Google Диск'), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
   }
 
   function maybeOpenDeepLink() {
@@ -3842,6 +4278,7 @@ import {
       '<button type="button" class="btn btn-ghost" data-action="open-owners-editor">✏️ Редактировать владельцев</button>' +
       '</div>' +
       renderYandexSyncHtml() +
+      renderGoogleDriveHtml() +
       '<div class="section-card">' +
       '<div class="section-title">Экспорт / импорт бэкапа</div>' +
       '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории' +
@@ -3887,27 +4324,12 @@ import {
           '</div>'
         : '') +
       '<div class="section-card">' +
-      '<div class="section-title">Режим и сервер</div>' +
-      '<div class="field-hint">' +
-      (STANDALONE
-        ? APP_MODE === 'local'
-          ? '📱 Локально на этом телефоне — данные хранятся только здесь, сервер не используется.'
-          : '🌐 Сервер: <b>' + esc(String(APP_SERVER.baseUrl || '')) + '</b>'
-        : 'Telegram Mini App') +
-      '</div>' +
-      (STANDALONE && ANDROID_BRIDGE
-        ? '<button type="button" class="btn btn-ghost" data-action="open-mode-settings">⚙️ Изменить режим / сервер</button>'
-        : '') +
-      '</div>' +
-      '<div class="section-card">' +
       '<div class="section-title">' +
       (STANDALONE ? 'О приложении' : 'О боте') +
       '</div>' +
       '<div class="field-hint">' +
       (STANDALONE
-        ? APP_MODE === 'local'
-          ? '📱 Локальный режим — данные только на этом устройстве'
-          : 'Сервер: ' + esc(String(APP_SERVER.baseUrl || ''))
+        ? '📱 Локальный сейф — данные только на этом устройстве'
         : 'Бот: @cardminderbot<br>Владелец: ' + esc(d.owner_id)) +
       '<br>Часовой пояс: Europe/Moscow (UTC+3)<br>Последний запуск cron: ' +
       esc(lastRunText) +
@@ -5406,22 +5828,6 @@ import {
       openEditModal(Number(btn.dataset.id), { focusField: 'grace_days' });
     } else if (action === 'add-card') {
       openTemplatePickerModal();
-    } else if (action === 'setup-local') {
-      chooseLocalMode();
-    } else if (action === 'setup-server-connect') {
-      const urlEl = document.getElementById('setup-url');
-      const tokenEl = document.getElementById('setup-token');
-      const errEl = document.getElementById('setup-error');
-      connectServerTo(
-        urlEl ? urlEl.value : '',
-        tokenEl ? tokenEl.value : '',
-        errEl,
-        btn,
-      ).then(function (ok) {
-        if (ok) activateMode();
-      });
-    } else if (action === 'open-mode-settings') {
-      openModeSettingsModal();
     } else if (action === 'kubyshka-quick') {
       quickKubyshka(Number(btn.dataset.id));
     } else if (action === 'save-savings') {
@@ -5475,6 +5881,16 @@ import {
       openYandexBackupsModal();
     } else if (action === 'yandex-logout') {
       logoutYandexFromUi(btn);
+    } else if (action === 'google-oauth') {
+      startGoogleOAuth();
+    } else if (action === 'google-manual-modal') {
+      openGoogleTokenModal('', '');
+    } else if (action === 'google-backup') {
+      runGoogleBackup(btn);
+    } else if (action === 'google-backups') {
+      openGoogleBackupsModal();
+    } else if (action === 'google-logout') {
+      clearGoogleDriveFromUi(btn);
     } else if (action === 'screen-diagnostics') {
       openScreenDiagnosticsModal();
     }
@@ -5531,21 +5947,6 @@ import {
       const key = el.dataset.key;
       const tpl = key && key !== 'blank' ? findCardTemplate(key) : null;
       openEditModal(null, tpl ? { template: tpl.card } : {});
-    } else if (action === 'mode-local') {
-      if (!window.confirm('Перейти в локальный режим? Данные сервера останутся на сервере, локальные данные хранятся отдельно.')) return;
-      chooseLocalMode();
-    } else if (action === 'mode-server-connect') {
-      const urlEl = modalRoot.querySelector('#mode-url');
-      const tokenEl = modalRoot.querySelector('#mode-token');
-      const errEl = modalRoot.querySelector('#mode-error');
-      connectServerTo(
-        urlEl ? urlEl.value : '',
-        tokenEl ? tokenEl.value : '',
-        errEl,
-        el,
-      ).then(function (ok) {
-        if (ok) activateMode();
-      });
     } else if (action === 'kubyshka-6') {
       const dueInput = modalRoot.querySelector('input[name="due_date"]');
       const daysInput = modalRoot.querySelector('input[name="default_days"]');
@@ -5645,6 +6046,18 @@ import {
       saveYandexTokenFromModal(el);
     } else if (action === 'yandex-token-clear') {
       clearYandexToken(el);
+    } else if (action === 'google-oauth-submit-manual') {
+      submitManualGoogleOAuth(el);
+    } else if (action === 'google-oauth-reopen') {
+      closeModal();
+      startGoogleOAuth();
+    } else if (action === 'google-restore-file') {
+      const fileId = el.dataset.fileId || '';
+      closeModal();
+      runGoogleRestore(fileId);
+    } else if (action === 'google-restore-main') {
+      closeModal();
+      runGoogleRestore('');
     } else if (action === 'new-device-oauth') {
       try {
         sessionStorage.setItem(NEW_DEVICE_OAUTH_FLAG, '1');
@@ -5812,6 +6225,8 @@ import {
     modalRoot.addEventListener('input', handleModalInput);
     modalRoot.addEventListener('change', handleModalChange);
     modalRoot.addEventListener('submit', handleModalSubmit);
+    window.addEventListener('message', handleGoogleOAuthMessage);
+    window.addEventListener('storage', handleGoogleOAuthStorage);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && modalRoot.innerHTML.trim()) closeModal();
     });
@@ -5914,9 +6329,7 @@ import {
       }
     });
 
-    if (ANDROID_BRIDGE && !APP_MODE) {
-      showSetupScreen();
-    } else if (APP_MODE === 'local') {
+    if (APP_MODE === 'local') {
       setAppModeUi();
       ensureLocalBackend()
         .then(function () {

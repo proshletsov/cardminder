@@ -38,6 +38,7 @@ jobs:
         env:
           PWA_VERSION: ${{ github.sha }}-${{ github.run_number }}
           REMINDER_ENDPOINT_URL: ${{ vars.REMINDER_ENDPOINT_URL }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_OAUTH_CLIENT_ID }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

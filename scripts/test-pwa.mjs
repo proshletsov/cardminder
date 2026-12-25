@@ -65,13 +65,13 @@ try {
   }
   const styleFile = findAsset(outA, /^style\.[0-9a-f]{10}\.css$/, 'style.<hash>.css');
   const appFile = findAsset(outA, /^app\.[0-9a-f]{10}\.js$/, 'app.<hash>.js');
-  const standaloneFile = findAsset(outA, /^standalone-config\.[0-9a-f]{10}\.js$/, 'standalone-config.<hash>.js');
   const backendFile = findAsset(outA, /^backend\.[0-9a-f]{10}\.js$/, 'backend.<hash>.js');
   const pwaRegisterFile = findAsset(outA, /^pwa-register\.[0-9a-f]{10}\.js$/, 'pwa-register.<hash>.js');
 
   /* 1. Обязательные файлы и иконки */
   for (const rel of [
     'index.html',
+    'oauth-google.html',
     'manifest.webmanifest',
     'sw.js',
     'version.json',
@@ -83,7 +83,7 @@ try {
   ]) {
     ok(fs.existsSync(path.join(outA, rel)), `нет dist-pwa/${rel}`);
   }
-  for (const hashed of [styleFile, appFile, standaloneFile, backendFile, pwaRegisterFile]) {
+  for (const hashed of [styleFile, appFile, backendFile, pwaRegisterFile]) {
     ok(fs.existsSync(path.join(outA, hashed)), `нет dist-pwa/${hashed}`);
   }
   ok(
@@ -103,7 +103,16 @@ try {
   ok(html.includes(`window.CARDMINDER_BACKEND_URL = "./${backendFile}"`), 'не передан URL offline-бэкенда (lazy-загрузка)');
   ok(html.includes(`src="./${pwaRegisterFile}"`), 'не подключена регистрация SW');
   ok(html.includes(`src="./${appFile}"`) && html.includes(`href="./${styleFile}"`), 'скрипт/стиль не подключены с хешем');
-  ok(html.includes(`src="./${standaloneFile}"`), 'не подключён standalone-config с хешем');
+  ok(!html.includes('standalone-config') && !html.includes('CARDMINDER_STANDALONE'), 'в index.html остался standalone-config/сервер');
+  ok(fs.existsSync(path.join(outA, 'oauth-google.html')), 'нет oauth-google.html в dist-pwa');
+  const oauthHtml = read(outA, 'oauth-google.html');
+  ok(
+    oauthHtml.includes('cardminder_google_oauth_callback_v1') &&
+      oauthHtml.includes('postMessage') &&
+      oauthHtml.includes('window.CARDMINDER_GOOGLE_CLIENT_ID') === false &&
+      !oauthHtml.includes('client_secret'),
+    'oauth-google.html: нет обработки callback/postMessage или есть секрет',
+  );
   ok(!/(?:href|src)="\/(?!\/)/.test(html), 'в index.html есть абсолютные пути от корня');
   ok(!html.includes('__'), 'в index.html остались плейсхолдеры');
   ok(html.includes('<script>window.CARDMINDER_PWA = true;</script>'), 'нет маркера PWA в index.html');
@@ -549,7 +558,7 @@ try {
   ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
-  ok(/https?:\/\/(?!cloud-api\.yandex\.net)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
+  ok(/https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundle), 'в бандле есть токен');
 
   console.log(`ALL PWA BUILD TESTS PASSED (${checks} assertions)`);

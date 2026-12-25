@@ -236,3 +236,41 @@ test('Поиск и чипы-фильтры шаблонов карт', async ({
   await expect(page.locator('#card-form')).toBeVisible();
   await expect(page.locator('#card-form input[name="name"]')).toHaveValue('Газпромбанк');
 });
+
+test('Google Диск: блок в «Бэкап» и статическая страница oauth-google.html', async ({ page }) => {
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.click('[data-tab="backup"]');
+  await expect(page.locator('body')).toContainText('Google Диск');
+  await expect(page.locator('[data-action="google-oauth"]')).toBeVisible();
+  await expect(page.locator('[data-action="google-manual-modal"]')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('Адрес сервера');
+  await expect(page.locator('body')).not.toContainText('Режим и сервер');
+
+  // Callback implicit-потока: hash access_token показывается и сохраняется для PWA.
+  await page.goto('/oauth-google.html#access_token=ya29.E2E-TOKEN&expires_in=3599&state=st-e2e', {
+    waitUntil: 'load',
+  });
+  await expect(page.locator('#status')).toContainText('Готово');
+  await expect(page.locator('#result-value')).toHaveValue('ya29.E2E-TOKEN');
+  const stored = await page.evaluate(function () {
+    return JSON.parse(localStorage.getItem('cardminder_google_oauth_callback_v1') || '{}');
+  });
+  expect(stored.access_token).toBe('ya29.E2E-TOKEN');
+  expect(stored.state).toBe('st-e2e');
+
+  // Ручной ввод/разбор кода на странице возврата.
+  await page.fill(
+    '#manual-input',
+    'https://proshletsov.github.io/cardminder/oauth-google.html?code=4/E2E-CODE&state=st-code',
+  );
+  await page.click('#manual-parse');
+  await expect(page.locator('#result-value')).toHaveValue('4/E2E-CODE');
+  await expect(page.locator('#result-label')).toContainText('Код авторизации');
+});

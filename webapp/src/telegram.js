@@ -18,7 +18,6 @@ export function shouldLoadTelegramScript() {
   if (window.CardMinderAndroid) return false;
   if (hasTelegramLaunchData()) return true;
   if (window.CARDMINDER_PWA) return false;
-  if (window.CARDMINDER_STANDALONE && window.CARDMINDER_STANDALONE.baseUrl) return false;
   // Обычная веб-версия Telegram Mini App: скрипт может понадобиться и без явных tg-параметров.
   return true;
 }

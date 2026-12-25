@@ -65,6 +65,16 @@ function buildBackendBundle() {
   return name;
 }
 
+function readPrivateGoogleClientId() {
+  try {
+    const cfg = fs.readFileSync(path.join(ROOT, 'tgcloud', 'lib', 'config.js'), 'utf8');
+    const m = /GOOGLE_OAUTH_CLIENT_ID\s*=\s*envValue\([^)]*\)\s*\|\|\s*'([^']+)'/.exec(cfg);
+    return m && m[1] ? m[1] : '';
+  } catch (err) {
+    return '';
+  }
+}
+
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -91,10 +101,20 @@ function transformIndexHtml(html, assets) {
     );
   }
 
+  // Публичный Google OAuth Client ID (не секрет) передаётся при сборке.
+  const googleClientId =
+    String(process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim() || readPrivateGoogleClientId();
+  if (googleClientId) {
+    const safeId = JSON.stringify(googleClientId).replace(/</g, '\\u003c');
+    out = out.replace(
+      /window\.CARDMINDER_GOOGLE_CLIENT_ID = '';/,
+      `window.CARDMINDER_GOOGLE_CLIENT_ID = ${safeId};`,
+    );
+  }
+
   // Все локальные ссылки/скрипты — явно относительные ./ для подпапки Pages.
   // Имена ассетов хешированы, чтобы старый SW/HTTP-кэш не мог отдать прежнюю версию.
   out = out.replace(/href="style\.css"/g, `href="./${assets.style}"`);
-  out = out.replace(/src="standalone-config\.js"/g, `src="./${assets.standalone}"`);
   out = out.replace(/src="app\.js"/g, `src="./${assets.app}"`);
 
   // PWA meta/иконки/manifest.
@@ -146,6 +166,7 @@ fs.mkdirSync(outDir, { recursive: true });
 // 2. Исходники приложения и иконки (webapp/* → корень dist-pwa).
 // CSS/JS-ассеты получают хеш в имени файла против устаревшего кэша iOS/SW.
 copyFile('webapp/index.html', 'index.html');
+copyFile('webapp/oauth-google.html', 'oauth-google.html');
 copyFile('webapp/manifest.webmanifest', 'manifest.webmanifest');
 copyFile('webapp/icons/apple-touch-icon.png', 'icons/apple-touch-icon.png');
 copyFile('webapp/icons/icon-192.png', 'icons/icon-192.png');
@@ -154,7 +175,6 @@ copyFile('webapp/icons/icon-maskable-512.png', 'icons/icon-maskable-512.png');
 const assets = {
   style: copyHashed('webapp/style.min.css', 'style', '.css'),
   app: copyHashed('webapp/app.js', 'app', '.js'),
-  standalone: copyHashed('webapp/standalone-config.js', 'standalone-config', '.js'),
   pwaRegister: copyHashed('webapp/pwa-register.js', 'pwa-register', '.js'),
   backend: '',
 };
@@ -171,9 +191,9 @@ fs.writeFileSync(indexPath, transformIndexHtml(sourceIndex, assets));
 const precacheUrls = [
   './',
   './index.html',
+  './oauth-google.html',
   `./${assets.style}`,
   `./${assets.app}`,
-  `./${assets.standalone}`,
   `./${assets.backend}`,
   `./${assets.pwaRegister}`,
   './manifest.webmanifest',

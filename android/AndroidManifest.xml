@@ -34,14 +34,6 @@
         </activity>
 
         <receiver
-            android:name=".NotificationPollReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.cardminder.app.POLL" />
-            </intent-filter>
-        </receiver>
-
-        <receiver
             android:name=".LocalNotificationReceiver"
             android:exported="false">
             <intent-filter>

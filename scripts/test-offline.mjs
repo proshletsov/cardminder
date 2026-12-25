@@ -113,8 +113,8 @@ async function main() {
   ok(!/Банк\s*\*[0-9]{4}/.test(bundleSource), 'бандл не содержит номеров реальных карт');
   ok(!/\b\d{9,}\b/.test(bundleSource), 'бандл не содержит 9-значных идентификаторов (Telegram-ID и т.п.)');
   ok(
-    !/https?:\/\/(?!cloud-api\.yandex\.net)/.test(bundleSource),
-    'бандл не содержит внешних URL кроме API Яндекс Диска',
+    !/https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com)/.test(bundleSource),
+    'бандл не содержит внешних URL кроме API Яндекс/Google Диска',
   );
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundleSource), 'в бандле нет зашитого токена сервера');
 

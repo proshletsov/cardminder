@@ -24,7 +24,7 @@ function openCache() {
 
 function isCoreUrl(url) {
   if (url === './' || url === INDEX_URL) return true;
-  return /^\.\/(?:style|app|standalone-config|pwa-register|backend)\.[0-9a-z]+\.(?:css|js)$/i.test(
+  return /^\.\/(?:style|app|pwa-register|backend)\.[0-9a-z]+\.(?:css|js)$/i.test(
     url,
   );
 }

@@ -7,6 +7,12 @@ export const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';
 export const YANDEX_OAUTH_STATE_KEY = 'cardminder_yandex_oauth_state';
 export const NEW_DEVICE_OAUTH_FLAG = 'cardminder_restore_after_oauth';
 
+export const GOOGLE_OAUTH_REDIRECT_URI =
+  'https://proshletsov.github.io/cardminder/oauth-google.html';
+export const GOOGLE_CLIENT_ID_STORAGE = 'cardminder_google_client_id';
+export const GOOGLE_OAUTH_STATE_KEY = 'cardminder_google_oauth_state_v1';
+export const GOOGLE_OAUTH_CALLBACK_KEY = 'cardminder_google_oauth_callback_v1';
+
 export const AUTO_LOCK_BG_MS = 5 * 60 * 1000;
 export const AUTO_LOCK_IDLE_MS = 15 * 60 * 1000;
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Сборка единого Android APK CardMinder (локальный режим + свой сервер).
+# Сборка единого Android APK CardMinder (локальный сейф, без собственного сервера).
 # Чистый WebView + Java без Gradle; в APK нет зашитых URL/токена/реальных данных.
 # Требования: JDK 17/21, Android SDK cmdline-tools + platforms;android-35 + build-tools;35.0.0.
 set -euo pipefail
@@ -29,7 +29,7 @@ BUILD="$ROOT/android/build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/assets/www" "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$ROOT/dist"
 
-cp "$ROOT/webapp/index.html" "$ROOT/webapp/app.js" "$ROOT/webapp/standalone-config.js" "$BUILD/assets/www/"
+cp "$ROOT/webapp/index.html" "$ROOT/webapp/oauth-google.html" "$ROOT/webapp/app.js" "$BUILD/assets/www/"
 cp "$ROOT/webapp/style.min.css" "$BUILD/assets/www/style.css"
 
 echo "== offline backend bundle =="
@@ -49,6 +49,22 @@ if (!html.includes('CARDMINDER_REMINDER_URL')) {
   const reminderUrl = String(process.env.REMINDER_ENDPOINT_URL || '').trim();
   const safeJson = JSON.stringify(reminderUrl).replace(/</g, '\\u003c');
   injections.push('<script>window.CARDMINDER_REMINDER_URL = ' + safeJson + ';</script>');
+}
+let googleClientId = String(process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+if (!googleClientId) {
+  try {
+    const cfg = fs.readFileSync('tgcloud/lib/config.js', 'utf8');
+    const m = /GOOGLE_OAUTH_CLIENT_ID\s*=\s*envValue\([^)]*\)\s*\|\|\s*'([^']+)'/.exec(cfg);
+    googleClientId = m && m[1] ? m[1] : '';
+  } catch (err) {
+    googleClientId = '';
+  }
+}
+if (googleClientId) {
+  html = html.replace(
+    /window\.CARDMINDER_GOOGLE_CLIENT_ID = '';/,
+    'window.CARDMINDER_GOOGLE_CLIENT_ID = ' + JSON.stringify(googleClientId).replace(/</g, '\\u003c') + ';',
+  );
 }
 if (injections.length) {
   const prefix = injections.join('\n    ');
