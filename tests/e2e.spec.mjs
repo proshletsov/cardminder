@@ -780,3 +780,119 @@ test('Модалки поиска: visualViewport offsetTop не сдвигае�
   expect(cardsAfter.searchTop).toBe(cards.searchTop);
   expect(cardsAfter.searchBottom).toBe(cards.searchBottom);
 });
+
+test('Долг/Уведомления/Настройки: статистика подписок, раздельный .ics, без диагностики', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.waitForSelector('.payments-topbar');
+
+  // Карта и две подписки: обычная (399 ₽/мес) и долгосрочная до 2031 (5 999 ₽/год).
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Карта для статистики');
+  await page.fill('#card-form input[name="debt"]', '10000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await page.fill('#subscription-search', 'яндекс');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="yandex_plus"]');
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="custom"]');
+  await page.fill('#subscription-form input[name="name"]', 'Долгая подписка');
+  await page.fill('#subscription-form input[name="amount"]', '5999');
+  await page.selectOption('#subscription-period', 'yearly');
+  await page.fill('#subscription-form input[name="next_date"]', '2031-05-01');
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+
+  // 1. Вкладка «Долг»: статистика подписок в самом низу.
+  await page.click('[data-tab="debt"]');
+  const debtStats = page.locator('#debt-subscriptions-stats');
+  await expect(debtStats).toBeAttached();
+  await debtStats.scrollIntoViewIfNeeded();
+  await expect(debtStats).toBeVisible();
+  await expect(debtStats).toContainText('Статистика подписок');
+  await expect(debtStats).toContainText('Расход в месяц');
+  await expect(debtStats).toContainText('399 ₽');
+  await expect(debtStats).toContainText('Оплачено надолго · 1');
+  await expect(debtStats).toContainText('5 999 ₽');
+  await expect(debtStats).toContainText('Ближайшее списание');
+  await expect(debtStats).toContainText('Яндекс Плюс');
+  await expect(debtStats.locator('.mini-stat')).toHaveCount(4);
+  const debtStatsPos = await page.evaluate(function () {
+    const view = document.querySelector('#view');
+    const cards = Array.from(view.querySelectorAll('.section-card'));
+    const stats = document.querySelector('#debt-subscriptions-stats');
+    return {
+      isLast: cards[cards.length - 1] === stats,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  });
+  expect(debtStatsPos.isLast).toBe(true);
+  expect(debtStatsPos.overflow).toBeLessThanOrEqual(1);
+
+  // 2. Вкладка «Уведомления»: три кнопки .ics — карты / подписки / всё вместе.
+  await page.click('[data-tab="timeline"]');
+  const exportCard = page.locator('#ics-export-card');
+  await expect(exportCard).toBeVisible({ timeout: 15000 });
+  await expect(exportCard).toContainText('Сохранить в календарь (.ics)');
+  const cardsBtn = exportCard.locator('[data-action="export-ics"][data-scope="cards"]');
+  const subsBtn = exportCard.locator('[data-action="export-ics"][data-scope="subscriptions"]');
+  const allBtn = exportCard.locator('[data-action="export-ics"][data-scope="all"]');
+  await expect(cardsBtn).toBeVisible();
+  await expect(subsBtn).toBeVisible();
+  await expect(allBtn).toBeVisible();
+  await expect(cardsBtn).toBeEnabled();
+  await expect(subsBtn).toBeEnabled();
+  await expect(allBtn).toBeEnabled();
+  const countsText = await exportCard.locator('.ics-export-actions').innerText();
+  const countCards = Number((/Только карты · (\d+)/.exec(countsText) || [])[1]);
+  const countSubs = Number((/Только подписки · (\d+)/.exec(countsText) || [])[1]);
+  const countAll = Number((/Все вместе · (\d+)/.exec(countsText) || [])[1]);
+  expect(countCards).toBeGreaterThan(0);
+  expect(countSubs).toBeGreaterThan(0);
+  expect(countAll).toBe(countCards + countSubs);
+  const timelineOverflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(timelineOverflow).toBeLessThanOrEqual(1);
+
+  // 3. Вкладка «Настройки»: понятные блоки, без «Диагностики экрана».
+  const backupTab = page.locator('[data-tab="backup"]');
+  await expect(backupTab).toContainText('Настройки');
+  await expect(backupTab).not.toContainText('Бэкап');
+  await backupTab.click();
+  await expect(page.locator('body')).toContainText('Данные и подписки');
+  await expect(page.locator('body')).toContainText('Резервная копия и перенос');
+  await expect(page.locator('body')).toContainText('Расписание уведомлений');
+  await expect(page.locator('body')).toContainText('О приложении');
+  await expect(page.locator('[data-action="screen-diagnostics"]')).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('Диагностика экрана');
+  // Тап по логотипу больше не открывает скрытую диагностику.
+  await page.click('.brand');
+  await expect(page.locator('#modal-root .modal')).toHaveCount(0);
+  // Онбординг ссылается на «Настройки», а не на «Бэкап».
+  await page.click('[data-action="show-onboarding"]');
+  const onboarding = page.locator('#modal-root .modal');
+  await expect(onboarding).toContainText('«Настройки»');
+  await expect(onboarding).not.toContainText('«Бэкап»');
+  await page.click('.modal-close[data-modal-action="close-onboarding"]');
+  const settingsOverflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(settingsOverflow).toBeLessThanOrEqual(1);
+});

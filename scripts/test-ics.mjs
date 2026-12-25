@@ -3,7 +3,13 @@
 // Запуск: node scripts/test-ics.mjs
 
 import assert from 'node:assert/strict';
-import { buildIcs } from '../tgcloud/lib/ics.js';
+import {
+  buildIcs,
+  filterIcsEvents,
+  icsCalendarName,
+  icsScopeCounts,
+  normalizeIcsScope,
+} from '../tgcloud/lib/ics.js';
 
 let checks = 0;
 function ok(cond, message) {
@@ -88,5 +94,54 @@ ok(
 const empty = buildIcs([], '2026-12-23');
 ok(empty.includes('BEGIN:VCALENDAR') && empty.includes('END:VCALENDAR'), 'пустой календарь валиден');
 eq((empty.match(/BEGIN:VEVENT/g) || []).length, 0, 'пустой календарь без событий');
+
+// Раздельный экспорт: карты / подписки / всё вместе.
+const mixed = [
+  { date: '2026-12-25', kind: 'payment', card_name: 'Альфа', title: 'Платёж', amount: 1000 },
+  {
+    date: '2026-12-26',
+    kind: 'subscription',
+    subscription_id: 1,
+    subscription_name: 'Яндекс Плюс',
+    title: 'Списание за подписку',
+    amount: 399,
+  },
+  {
+    date: '2026-12-27',
+    kind: 'subscription',
+    subscription_id: 2,
+    subscription_name: 'Пробный сервис',
+    title: 'Окончание пробного периода подписки',
+    amount: 0,
+  },
+  { date: '2026-12-28', kind: 'limit', card_name: 'Т-Банк', title: 'Лимит', amount: 50000 },
+];
+const scopeCounts = icsScopeCounts(mixed);
+eq(scopeCounts.all, 4, 'scope counts: all');
+eq(scopeCounts.cards, 2, 'scope counts: cards');
+eq(scopeCounts.subscriptions, 2, 'scope counts: subscriptions');
+eq(normalizeIcsScope('cards'), 'cards', 'normalize scope cards');
+eq(normalizeIcsScope('subscriptions'), 'subscriptions', 'normalize scope subscriptions');
+eq(normalizeIcsScope('unknown'), 'all', 'normalize scope fallback all');
+const cardsOnly = filterIcsEvents(mixed, 'cards');
+ok(
+  cardsOnly.length === 2 && cardsOnly.every((ev) => ev.kind !== 'subscription' && ev.subscription_id == null),
+  'filterIcsEvents: только карты',
+);
+const subsOnly = filterIcsEvents(mixed, 'subscriptions');
+ok(
+  subsOnly.length === 2 && subsOnly.every((ev) => ev.kind === 'subscription' || ev.subscription_id != null),
+  'filterIcsEvents: только подписки',
+);
+eq(filterIcsEvents(mixed, 'all').length, 4, 'filterIcsEvents: всё вместе');
+eq(filterIcsEvents(mixed, 'all') !== mixed, true, 'filterIcsEvents: новый массив');
+const cardsIcs = buildIcs(cardsOnly, '2026-12-23', icsCalendarName('cards'));
+ok(cardsIcs.includes('X-WR-CALNAME:CardMinder — карты'), 'ICS cards: имя календаря');
+ok(cardsIcs.includes('Альфа') && !cardsIcs.includes('Яндекс Плюс'), 'ICS cards: без подписок');
+const subsIcs = buildIcs(subsOnly, '2026-12-23', icsCalendarName('subscriptions'));
+ok(subsIcs.includes('X-WR-CALNAME:CardMinder — подписки'), 'ICS subscriptions: имя календаря');
+ok(subsIcs.includes('Яндекс Плюс') && subsIcs.includes('Пробный сервис'), 'ICS subscriptions: подписки на месте');
+ok(!subsIcs.includes('Т-Банк') && !subsIcs.includes('Альфа'), 'ICS subscriptions: без карт');
+eq(icsCalendarName('all'), 'CardMinder — уведомления', 'ICS all: имя календаря');
 
 console.log(`ALL ICS TESTS PASSED (${checks} assertions)`);

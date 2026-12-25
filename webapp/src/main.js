@@ -30,6 +30,7 @@ import {
 } from '../../tgcloud/lib/google-oauth.js';
 
 import { luminance } from './color.js';
+import { icsScopeCounts, normalizeIcsScope } from '../../tgcloud/lib/ics.js';
 
 import {
   esc,
@@ -972,71 +973,6 @@ import {
     if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
   }
 
-  function readCssEnv(name) {
-    try {
-      const probe = document.createElement('div');
-      probe.style.cssText =
-        'position:fixed;visibility:hidden;pointer-events:none;padding-bottom:env(' +
-        name +
-        ');';
-      document.body.appendChild(probe);
-      const value = getComputedStyle(probe).paddingBottom;
-      probe.remove();
-      return value || '0px';
-    } catch (err) {
-      return 'n/a';
-    }
-  }
-
-  function openScreenDiagnosticsModal() {
-    const metaVer = document.querySelector('meta[name="cardminder-version"]');
-    const appEl = document.getElementById('app');
-    const tabEl = document.getElementById('tabbar');
-    const ar = appEl ? appEl.getBoundingClientRect() : null;
-    const tr = tabEl ? tabEl.getBoundingClientRect() : null;
-    const vv = window.visualViewport;
-    const standalone =
-      (window.navigator && window.navigator.standalone === true) ||
-      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-    const lines = [
-      'version: ' + (metaVer && metaVer.content ? metaVer.content : '?'),
-      'standalone: ' + Boolean(standalone),
-      'inner: ' + window.innerWidth + ' x ' + window.innerHeight,
-      'visualViewport: ' +
-        (vv
-          ? Math.round(vv.width) +
-            ' x ' +
-            Math.round(vv.height) +
-            ' offsetTop ' +
-            Math.round(vv.offsetTop || 0) +
-            ' scale ' +
-            vv.scale
-          : 'n/a'),
-      'screen: ' + window.screen.width + ' x ' + window.screen.height,
-      'safe-area-bottom: ' + readCssEnv('safe-area-inset-bottom'),
-      'app rect: top ' +
-        (ar ? Math.round(ar.top) : '?') +
-        ', bottom ' +
-        (ar ? Math.round(ar.bottom) : '?') +
-        ', h ' +
-        (ar ? Math.round(ar.height) : '?'),
-      'tabbar rect: top ' +
-        (tr ? Math.round(tr.top) : '?') +
-        ', bottom ' +
-        (tr ? Math.round(tr.bottom) : '?') +
-        ', h ' +
-        (tr ? Math.round(tr.height) : '?'),
-    ];
-    const html =
-      '<div class="modal-header"><div class="modal-title">🩺 Диагностика экрана</div>' +
-      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
-      '<pre style="white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;margin:0;padding:10px;background:var(--card);border:1px solid var(--border);border-radius:12px">' +
-      esc(lines.join('\n')) +
-      '</pre>' +
-      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
-    openModal(html);
-  }
-
   function passphraseStrength(value) {
     const s = String(value || '');
     if (!s) return { score: 0, label: '', color: '' };
@@ -1385,7 +1321,7 @@ import {
         '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сбросить локальный сейф?</div></div>' +
         '<div class="section-card setup-option">' +
         '<div class="error-box">Это действие необратимо. На этом устройстве будут удалены зашифрованный сейф, сохранённый быстрый вход, локальный токен Яндекс Диска и кэш. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его без старой парольной фразы нельзя.</div>' +
-        '<div class="field-hint">После сброса вы сможете создать новую парольную фразу и при необходимости импортировать старый JSON-бэкап в «Бэкап» → «Импорт из JSON».</div>' +
+        '<div class="field-hint">После сброса вы сможете создать новую парольную фразу и при необходимости импортировать старый JSON-бэкап в «Настройки» → «Восстановить из JSON / .enc».</div>' +
         '<div class="setup-error" id="vault-error"></div>' +
         '<button type="button" class="btn btn-ghost" data-action="vault-forgot">← Отмена</button>' +
         '<button type="button" class="btn btn-danger" data-action="vault-reset-do">🗑 Да, удалить локальные данные</button>' +
@@ -1396,7 +1332,7 @@ import {
         '<div class="setup-screen">' +
         '<div class="setup-hero"><div class="setup-logo">🆘</div><div class="setup-title">Восстановление доступа</div><div class="setup-subtitle">Парольная фраза не хранится — восстановить её невозможно.</div></div>' +
         '<div class="section-card setup-option">' +
-        '<div class="error-box">Без парольной фразы зашифрованные данные (локальные и облачные) расшифровать нельзя. Если доступен быстрый вход (Face ID / Android Keystore / ключ устройства), вернитесь и используйте его — затем новую фразу можно задать в «Бэкап» → «Шифрование данных».</div>' +
+        '<div class="error-box">Без парольной фразы зашифрованные данные (локальные и облачные) расшифровать нельзя. Если доступен быстрый вход (Face ID / Android Keystore / ключ устройства), вернитесь и используйте его — затем новую фразу можно задать в «Настройки» → «Безопасность и доступ».</div>' +
         '<div class="field-hint">Если быстрый вход недоступен, единственный вариант на этом устройстве — сбросить локальный сейф и создать новый с новой фразой. Локальные карты и настройки будут удалены; старый JSON-бэкап можно импортировать после сброса.</div>' +
         '<button type="button" class="btn btn-primary" data-action="vault-back-unlock">← Вернуться к разблокировке</button>' +
         '<button type="button" class="btn btn-ghost danger" data-action="vault-reset-confirm">🗑 Сбросить локальный сейф</button>' +
@@ -1671,7 +1607,7 @@ import {
       '<div class="modal-header"><div class="modal-title">🚪 Выйти из CardMinder</div>' +
       '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
       '<div class="error-box">Локальный сейф на этом устройстве, быстрый вход и локальный токен Яндекс Диска будут удалены. Облачный файл <b>app:/vault.enc</b> не удаляется, но открыть его можно только со старой парольной фразой.</div>' +
-      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Бэкап» → «Импорт из JSON». Отозвать доступ приложения к Яндекс Диску можно также в Яндекс ID → «Доступы к данным».</div>' +
+      '<div class="field-hint">После выхода откроется экран создания нового сейфа — можно задать фразу другого пользователя и подключить свой Яндекс Диск. Старый JSON-бэкап при необходимости импортируется в «Настройки» → «Восстановить из JSON / .enc». Отозвать доступ приложения к Яндекс Диску можно также в Яндекс ID → «Доступы к данным».</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
       '<button type="button" class="btn btn-danger" data-modal-action="logout-cardminder-confirm">🚪 Выйти и сменить пользователя</button></div>';
     openModal(html);
@@ -3844,10 +3780,10 @@ import {
     );
   }
 
-  function renderSubscriptionsSection() {
-    const d = state.data || {};
-    const list = Array.isArray(d.subscriptions) ? d.subscriptions.slice() : [];
-    const summary = d.subscription_summary || {};
+  function subscriptionStatsOf(d) {
+    const data = d || {};
+    const list = Array.isArray(data.subscriptions) ? data.subscriptions.slice() : [];
+    const summary = data.subscription_summary || {};
     const activeCount =
       summary.active_count != null
         ? summary.active_count
@@ -3860,18 +3796,49 @@ import {
         : list.filter(function (s) {
             return !s.paused && s.is_trial;
           }).length;
-    const longTermCount =
-      summary.long_term_count != null
-        ? summary.long_term_count
+    const pausedCount =
+      summary.paused_count != null
+        ? summary.paused_count
         : list.filter(function (s) {
-            return !s.paused && !s.is_trial && s.long_term;
+            return Boolean(s.paused);
           }).length;
+    const longTermList = list.filter(function (s) {
+      return !s.paused && !s.is_trial && s.long_term;
+    });
+    const longTermCount =
+      summary.long_term_count != null ? summary.long_term_count : longTermList.length;
     const monthlyLoad =
       summary.monthly_load != null
         ? summary.monthly_load
         : list.reduce(function (sum, s) {
             return sum + (Number(s.monthly_load_contribution) || 0);
           }, 0);
+    const longTermTotal =
+      summary.long_term_total != null
+        ? summary.long_term_total
+        : longTermList.reduce(function (sum, s) {
+            return sum + (Number(s.amount) || 0);
+          }, 0);
+    return {
+      list: list,
+      total: summary.total != null ? summary.total : list.length,
+      activeCount: activeCount,
+      trialCount: trialCount,
+      pausedCount: pausedCount,
+      longTermCount: longTermCount,
+      monthlyLoad: monthlyLoad,
+      longTermTotal: longTermTotal,
+    };
+  }
+
+  function renderSubscriptionsSection() {
+    const d = state.data || {};
+    const stats = subscriptionStatsOf(d);
+    const list = stats.list;
+    const activeCount = stats.activeCount;
+    const trialCount = stats.trialCount;
+    const longTermCount = stats.longTermCount;
+    const monthlyLoad = stats.monthlyLoad;
     const mainList = list.filter(function (s) {
       return !s.long_term;
     });
@@ -4504,6 +4471,68 @@ import {
         '</div>'
       : '';
 
+    const subStats = subscriptionStatsOf(d);
+    const upcomingSub =
+      subStats.list
+        .filter(function (sub) {
+          return sub && !sub.paused && sub.next_date;
+        })
+        .slice()
+        .sort(function (a, b) {
+          return String(a.next_date).localeCompare(String(b.next_date));
+        })[0] || null;
+    const upcomingSubValue = upcomingSub
+      ? formatDateRu(upcomingSub.next_date) +
+        ' · ' +
+        fmtMoney(upcomingSub.amount) +
+        (upcomingSub.is_trial ? ' · триал' : '')
+      : 'нет';
+    const upcomingSubHint = upcomingSub
+      ? esc(upcomingSub.name || 'Подписка') +
+        (upcomingSub.is_trial
+          ? ' · окончание пробного периода'
+          : upcomingSub.period === 'yearly'
+            ? ' · раз в год'
+            : upcomingSub.period === 'days'
+              ? ' · каждые ' + (Number(upcomingSub.period_days) || 30) + ' дн.'
+              : ' · раз в месяц')
+      : 'Подписок пока нет — добавьте их во вкладке «Платежи».';
+    const debtSubsStatsHtml =
+      '<div class="section-card" id="debt-subscriptions-stats">' +
+      '<div class="section-title">🔁 Статистика подписок</div>' +
+      '<div class="section-subtitle">Регулярные платежи: активные подписки, триалы, пауза и долгосрочные оплаты.</div>' +
+      '<div class="subs-stats-grid">' +
+      '<div class="mini-stat"><b>' +
+      subStats.total +
+      '</b><span>всего</span></div>' +
+      '<div class="mini-stat"><b>' +
+      subStats.activeCount +
+      '</b><span>активных</span></div>' +
+      '<div class="mini-stat"><b>' +
+      subStats.trialCount +
+      '</b><span>триалов</span></div>' +
+      '<div class="mini-stat"><b>' +
+      subStats.pausedCount +
+      '</b><span>на паузе</span></div>' +
+      '</div>' +
+      '<div class="savings-results">' +
+      '<div class="savings-row main"><span>Расход в месяц</span><b>' +
+      fmtMoney(subStats.monthlyLoad) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Оплачено надолго · ' +
+      subStats.longTermCount +
+      '</span><b>' +
+      fmtMoney(subStats.longTermTotal) +
+      '</b></div>' +
+      '<div class="savings-row"><span>Ближайшее списание</span><b>' +
+      esc(upcomingSubValue) +
+      '</b></div>' +
+      '</div>' +
+      '<div class="field-hint">Расход в месяц — без триалов, паузы и долгосрочных оплат. ' +
+      upcomingSubHint +
+      '</div>' +
+      '</div>';
+
     return (
       '<div class="hero-card">' +
       '<div class="hero-label">Общий долг по кредиткам</div>' +
@@ -4576,7 +4605,8 @@ import {
       '<div class="section-card">' +
       '<div class="section-title">История платежей</div>' +
       historyHtml +
-      '</div>'
+      '</div>' +
+      debtSubsStatsHtml
     );
   }
 
@@ -4618,6 +4648,43 @@ import {
     return 'Просрочено';
   }
 
+  function renderIcsExportCard(events, horizon) {
+    const counts = icsScopeCounts(events);
+    const disabled = function (count) {
+      return count > 0 ? '' : ' disabled';
+    };
+    return (
+      '<div class="section-card ics-export-card" id="ics-export-card">' +
+      '<div class="section-title">📅 Сохранить в календарь (.ics)</div>' +
+      '<div class="field-hint">Выберите, что сохранить на ' +
+      horizon +
+      ' дн.: только карты, только подписки или всё вместе.</div>' +
+      '<div class="ics-export-actions">' +
+      '<button type="button" class="btn btn-ghost" data-action="export-ics" data-scope="cards"' +
+      disabled(counts.cards) +
+      '>💳 Только карты · ' +
+      counts.cards +
+      '</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="export-ics" data-scope="subscriptions"' +
+      disabled(counts.subscriptions) +
+      '>🔁 Только подписки · ' +
+      counts.subscriptions +
+      '</button>' +
+      '<button type="button" class="btn btn-primary" data-action="export-ics" data-scope="all"' +
+      disabled(counts.all) +
+      '>📅 Все вместе · ' +
+      counts.all +
+      '</button>' +
+      '</div>' +
+      '<div class="field-hint">' +
+      (STANDALONE
+        ? 'Файл сохранится на устройство и откроется в календаре.'
+        : 'Файл придёт документом в чат с ботом.') +
+      '</div>' +
+      '</div>'
+    );
+  }
+
   function renderTimelineHtml() {
     const d = state.data;
     const horizon = [30, 90, 180].includes(Number(state.timelineHorizon))
@@ -4650,11 +4717,7 @@ import {
         );
       })
       .join('');
-    const horizonSwitch =
-      '<div class="horizon-switch">' +
-      horizonButtons +
-      '<button type="button" class="horizon-btn" data-action="export-ics">📅 .ics</button>' +
-      '</div>';
+    const horizonSwitch = '<div class="horizon-switch">' + horizonButtons + '</div>';
     const log = Array.isArray(d.notification_log) ? d.notification_log : [];
     const kindLabels = {
       payment: 'Платёж',
@@ -4712,6 +4775,7 @@ import {
     if (!events.length) {
       return (
         horizonSwitch +
+        renderIcsExportCard(events, horizon) +
         '<div class="section-card">' +
         '<div class="section-title">Уведомления</div>' +
         '<div class="field-hint">На ближайшие ' +
@@ -4795,18 +4859,10 @@ import {
       ' дн.</span><span>платежи: ' +
       paymentsCount +
       '</span></div>' +
-      '<button type="button" class="btn btn-ghost" data-action="export-ics">📅 ' +
-      (STANDALONE
-        ? isIosDevice()
-          ? 'Добавить в Календарь'
-          : 'Сохранить .ics для календаря'
-        : 'Экспорт в .ics для календаря iPhone') +
-      ' (' +
-      horizon +
-      ' дн.)</button>' +
+      renderIcsExportCard(events, horizon) +
       '<div class="field-hint">Время отправки — ' +
       notifyHour +
-      ':00 МСК (настраивается в «Бэкап»). Платежи: за 3/2/1 день и в день платежа; Яндекс Сплит — за 2/1 день и в день платежа; Кубышка — за 1 день и в день возврата. Лимиты Т-Банка, минимальный платёж, отчёт за 2 дня до конца месяца.</div>' +
+      ':00 МСК (настраивается в «Настройки»). Платежи: за 3/2/1 день и в день платежа; Яндекс Сплит — за 2/1 день и в день платежа; Кубышка — за 1 день и в день возврата. Лимиты Т-Банка, минимальный платёж, отчёт за 2 дня до конца месяца.</div>' +
       groupsHtml +
       logHtml
     );
@@ -4836,11 +4892,13 @@ import {
 
   function renderBackupHtml() {
     const d = state.data;
-    const cardsCount = (d.cards || []).length;
-    const activeCount = (d.cards || []).filter(function (c) {
+    const cards = d.cards || [];
+    const cardsCount = cards.length;
+    const activeCount = cards.filter(function (c) {
       return c.active;
     }).length;
     const historyCount = (d.history || []).length;
+    const subStats = subscriptionStatsOf(d);
     const s = d.settings || {};
     const lastBackupText = s.last_backup_at
       ? formatDateTimeMsk(s.last_backup_at) + ' МСК'
@@ -4877,21 +4935,27 @@ import {
     }
     return (
       '<div class="section-card">' +
-      '<div class="section-title">Данные CardMinder</div>' +
+      '<div class="section-title">📊 Данные и подписки</div>' +
+      '<div class="field-hint">Краткая сводка по сейфу: карты, подписки и история платежей.</div>' +
       '<div class="backup-counts">' +
       '<div class="mini-stat"><b>' +
       cardsCount +
-      '</b><span>всего карт</span></div>' +
+      '</b><span>карт</span></div>' +
       '<div class="mini-stat"><b>' +
-      activeCount +
-      '</b><span>активных</span></div>' +
+      subStats.total +
+      '</b><span>подписок</span></div>' +
       '<div class="mini-stat"><b>' +
       historyCount +
-      '</b><span>в истории</span></div>' +
+      '</b><span>платежей</span></div>' +
       '</div>' +
+      '<div class="field-hint">Активных карт: ' +
+      activeCount +
+      ' · активных подписок: ' +
+      subStats.activeCount +
+      '.</div>' +
       '</div>' +
       '<div class="section-card">' +
-      '<div class="section-title">🎨 Тема оформления</div>' +
+      '<div class="section-title">🎨 Оформление</div>' +
       '<div class="field-hint">«Системная» следует теме устройства, а внутри Telegram — теме Telegram. Выбор сохраняется на этом устройстве.</div>' +
       '<div class="theme-switch" role="group" aria-label="Тема оформления">' +
       themeOptionHtml('auto', 'Системная') +
@@ -4901,7 +4965,7 @@ import {
       '</div>' +
       '<div class="section-card">' +
       '<div class="section-title">👥 Владельцы карт</div>' +
-      '<div class="field-hint">' +
+      '<div class="field-hint">Владельцы: ' +
       esc(
         ownersList()
           .map(function (o) {
@@ -4909,15 +4973,17 @@ import {
           })
           .join(', '),
       ) +
-      '</div>' +
+      '. Здесь можно переименовать владельцев и переназначить карты.</div>' +
       '<button type="button" class="btn btn-ghost" data-action="open-owners-editor">✏️ Редактировать владельцев</button>' +
       '</div>' +
       renderYandexSyncHtml() +
       renderGoogleDriveHtml() +
       '<div class="section-card">' +
-      '<div class="section-title">Экспорт / импорт бэкапа</div>' +
-      '<div class="field-hint">Экспорт сохранит полную резервную копию карт, настроек и истории' +
-      (STANDALONE ? ' в «Загрузки» (JSON или зашифрованный .enc).' : ' документом прямо в чат с ботом (как команда /export).') +
+      '<div class="section-title">📦 Резервная копия и перенос</div>' +
+      '<div class="field-hint">Полный бэкап: карты, подписки, настройки и история. ' +
+      (STANDALONE
+        ? 'Файл JSON или зашифрованный .enc сохранится в «Загрузки».'
+        : 'Файл придёт документом в чат с ботом (как команда /export).') +
       ' Автобэкап — каждый понедельник в 11:00 МСК. Импорт полностью заменит текущие данные.</div>' +
       '<div class="field-hint">Последний бэкап: ' +
       esc(lastBackupText) +
@@ -4926,10 +4992,10 @@ import {
       '<button type="button" class="btn btn-primary" data-action="download-backup">' +
       (STANDALONE ? '💾 Скачать бэкап' : '📤 Отправить бэкап в чат') +
       '</button>' +
-      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Импорт из JSON / .enc</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Восстановить из JSON / .enc</button>' +
       '</div>' +
       '<div class="section-card">' +
-      '<div class="section-title">Уведомления</div>' +
+      '<div class="section-title">⏰ Расписание уведомлений</div>' +
       '<div class="field-hint">Ежедневная проверка идёт в выбранное время МСК: напоминания за 3/2/1 день и в день платежа (Яндекс Сплит — за 2/1 день и в день платежа), для Кубышки — за 1 день и в день возврата, лимиты Т-Банка, минимальный платёж и отчёт по доходности за 2 дня до конца месяца.</div>' +
       '<div class="field"><label for="notify-hour">Время уведомлений (МСК)</label><select id="notify-hour">' +
       hourOptions +
@@ -4937,13 +5003,13 @@ import {
       '<div class="checkbox-row"><input type="checkbox" id="notify-report"' +
       (reportEnabled ? ' checked' : '') +
       '><label for="notify-report">Ежемесячный отчёт по доходности</label></div>' +
-      '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить настройки уведомлений</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="save-notify-settings">💾 Сохранить расписание</button>' +
       '<button type="button" class="btn btn-ghost" data-action="send-test">🔔 Отправить тестовое уведомление</button>' +
       '</div>' +
       renderTelegramNotifyHtml() +
-      '<div class="section-card">' +
       (vaultSupport()
-        ? '<div class="section-title">🔐 Шифрование данных</div>' +
+        ? '<div class="section-card">' +
+          '<div class="section-title">🔐 Безопасность и доступ</div>' +
           '<div class="field-hint">Локальные данные зашифрованы: cardminder-vault-v1 (AES-256-GCM + PBKDF2-SHA256, 310 000 итераций). Парольная фраза на устройстве не хранится.</div>' +
           '<div class="field-hint">Быстрый вход: <b>' +
           (state.deviceUnlock && state.deviceUnlock.enabled
@@ -4960,17 +5026,16 @@ import {
         : '') +
       '<div class="section-card">' +
       '<div class="section-title">' +
-      (STANDALONE ? 'О приложении' : 'О боте') +
+      (STANDALONE ? 'ℹ️ О приложении' : 'ℹ️ О боте') +
       '</div>' +
       '<div class="field-hint">' +
       (STANDALONE
-        ? '📱 Локальный сейф — данные только на этом устройстве'
+        ? '📱 Локальный сейф — данные только на этом устройстве.'
         : 'Бот: @cardminderbot<br>Владелец: ' + esc(d.owner_id)) +
       '<br>Часовой пояс: Europe/Moscow (UTC+3)<br>Последний запуск cron: ' +
       esc(lastRunText) +
-      '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК</div>' +
+      '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК.</div>' +
       '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
-      '<button type="button" class="btn btn-ghost" data-action="screen-diagnostics">🩺 Диагностика экрана</button>' +
       '</div>'
     );
   }
@@ -6321,11 +6386,25 @@ import {
     if (state.busy) return;
     state.busy = true;
     if (btn) btn.disabled = true;
+    const scope = normalizeIcsScope(btn && btn.dataset ? btn.dataset.scope : 'all');
+    const scopeLabel =
+      scope === 'cards'
+        ? 'карты'
+        : scope === 'subscriptions'
+          ? 'подписки'
+          : 'все уведомления';
+    const payload = { horizon: state.timelineHorizon, scope: scope };
     try {
       if (STANDALONE) {
-        const res = await callEndpoint('exportIcsFile', { horizon: state.timelineHorizon });
+        const res = await callEndpoint('exportIcsFile', payload);
+        const defaultFilename =
+          'cardminder-' +
+          (scope === 'all' ? 'notifications' : scope) +
+          '-' +
+          state.timelineHorizon +
+          'd.ics';
         const saved = await deliverFile(
-          res.filename || 'cardminder-notifications.ics',
+          res.filename || defaultFilename,
           res.mime || 'text/calendar',
           res.content || '',
           { iosCalendar: true, allowShare: false },
@@ -6338,7 +6417,7 @@ import {
         }
         if (saved.fallback) {
           openFileShareModal(
-            saved.filename || res.filename || 'cardminder-notifications.ics',
+            saved.filename || res.filename || defaultFilename,
             saved.mime || res.mime || 'text/calendar',
             saved.content || res.content || '',
             'Файл .ics готов. Нажмите «Скачать / открыть» или «Поделиться» и выберите «Календарь» / «Файлы».',
@@ -6349,16 +6428,20 @@ import {
         haptic('success');
         toast(
           (saved.shared ? '📅 .ics передан (' : '📅 .ics сохранён (') +
+            scopeLabel +
+            ' · ' +
             (res.events != null ? res.events : 0) +
             ' событий на ' +
             (res.horizon || state.timelineHorizon) +
             ' дн.)',
         );
       } else {
-        const res = await callEndpoint('exportIcs', { horizon: state.timelineHorizon });
+        const res = await callEndpoint('exportIcs', payload);
         haptic('success');
         toast(
           '📅 .ics отправлен в чат (' +
+            scopeLabel +
+            ' · ' +
             (res.events != null ? res.events : 0) +
             ' событий на ' +
             (res.horizon || state.timelineHorizon) +
@@ -6554,8 +6637,6 @@ import {
       openGoogleBackupsModal();
     } else if (action === 'google-logout') {
       clearGoogleDriveFromUi(btn);
-    } else if (action === 'screen-diagnostics') {
-      openScreenDiagnosticsModal();
     }
   }
 
@@ -6888,12 +6969,6 @@ import {
     tg = loadedTg || getTg();
     initTelegram();
     setupAutoLock();
-    const brandEl = document.querySelector('.brand');
-    if (brandEl) {
-      brandEl.addEventListener('click', function () {
-        if (IS_PWA) openScreenDiagnosticsModal();
-      });
-    }
     window.CardMinderHandleBack = function () {
       if (modalRoot.innerHTML.trim()) {
         closeModal();
@@ -7116,7 +7191,7 @@ import {
       '</div>' +
       '<div class="section-heading">Уведомления</div>' +
       '<div class="rules-list">' +
-      '<div class="rule-item">🔔 Один <b>дневной дайджест</b> в 10:00 МСК (время 09:00 / 10:00 / 12:00 настраивается в «Бэкап»).</div>' +
+      '<div class="rule-item">🔔 Один <b>дневной дайджест</b> в 10:00 МСК (время 09:00 / 10:00 / 12:00 настраивается в «Настройки»).</div>' +
       '<div class="rule-item">💰 Платежи: за <b>3/2/1 день и в день платежа</b>; Сплит — 2/1/0; Кубышка — 1/0; просрочка — ежедневно.</div>' +
       '<div class="rule-item">💳 Лимиты Т-Банка — в день выписки и в ваши доп. дни; минимальный платёж Сбера — в выбранный день; отчёт по доходности — за 2 дня до конца месяца (можно отключить).</div>' +
       '<div class="rule-item">' +

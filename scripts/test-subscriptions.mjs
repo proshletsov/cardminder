@@ -10,7 +10,7 @@ register('./mock-loader.mjs', import.meta.url);
 
 const { kv } = await import('./mock-sdk.mjs');
 const cardsLib = await import('../tgcloud/lib/cards.js');
-const { buildIcs } = await import('../tgcloud/lib/ics.js');
+const { buildIcs, filterIcsEvents } = await import('../tgcloud/lib/ics.js');
 const { REMINDER_TEXT, buildNeutralReminders } = await import('../webapp/src/reminders.js');
 const {
   SUBSCRIPTION_TEMPLATES,
@@ -312,6 +312,22 @@ try {
   ok(ics.includes('Подписка') && ics.includes('Секретный сервис'), 'ICS: подписка и название сервиса');
   ok(ics.includes('Пробный сервис'), 'ICS: триал');
   ok(!ics.includes('Далёкий сервис'), 'ICS d90 не содержит подписку 2031');
+  const icsSubOnly = filterIcsEvents(d90, 'subscriptions');
+  const icsCardsOnly = filterIcsEvents(d90, 'cards');
+  ok(icsSubOnly.length > 0, 'ICS subscriptions: события подписок есть');
+  ok(
+    icsSubOnly.every((ev) => ev.kind === 'subscription' || ev.subscription_id != null),
+    'ICS subscriptions: только события подписок',
+  );
+  ok(
+    icsCardsOnly.every((ev) => ev.kind !== 'subscription' && ev.subscription_id == null),
+    'ICS cards: без событий подписок',
+  );
+  eq(
+    icsSubOnly.length + icsCardsOnly.length,
+    d90.length,
+    'ICS scope: подписки + карты = все события горизонта',
+  );
 
   // Бэкап: подписки сохраняются, старый бэкап без subscriptions даёт []
   const backup = await cardsLib.buildBackup();

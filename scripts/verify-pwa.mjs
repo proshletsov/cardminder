@@ -701,7 +701,8 @@ check('Скрипты сборки и публичные тесты', () => {
     'window.location.href = dataUrl',
     'iosCalendar: true',
     'allowShare: false',
-    'Добавить в Календарь',
+    'ics-export-card',
+    'Сохранить в календарь (.ics)',
     'Восстановить забытую парольную фразу невозможно',
     'Пароли iCloud',
     'Google Пароли',
@@ -737,15 +738,19 @@ check('Скрипты сборки и публичные тесты', () => {
     'YANDEX_OAUTH_STATE_KEY',
     'randomOAuthState',
     'android-biometric',
-    'Импорт из JSON / .enc',
+    'Восстановить из JSON / .enc',
     'openSyncConflictModal',
     'sync-passphrase-submit',
     'await syncLocalNotifications();',
     'vault-forgot',
     'showVaultRecoveryScreen',
     'vault-reset-do',
-    'screen-diagnostics',
-    'openScreenDiagnosticsModal',
+    'subscriptionStatsOf',
+    'debt-subscriptions-stats',
+    'renderIcsExportCard',
+    'data-scope="cards"',
+    'data-scope="subscriptions"',
+    'icsScopeCounts',
     'applyStandaloneViewportHeight',
     'logout-cardminder',
     'openLogoutCardMinderModal',
@@ -767,6 +772,12 @@ check('Скрипты сборки и публичные тесты', () => {
   const icsLib = read('tgcloud/lib/ics.js');
   assert(icsLib.includes('BEGIN:VALARM') && icsLib.includes('ACTION:DISPLAY'), 'ics.js: нет VALARM');
   assert(icsLib.includes('TRIGGER;VALUE=DATE-TIME:'), 'ics.js: нет абсолютного UTC-триггера');
+  assert(
+    icsLib.includes('filterIcsEvents') &&
+      icsLib.includes('icsScopeCounts') &&
+      icsLib.includes('normalizeIcsScope'),
+    'ics.js: нет раздельного экспорта cards/subscriptions/all',
+  );
   const styleCss = read('webapp/style.css');
   assert(
     app.includes("setProperty('--vv-offset-top', '0px')") &&
@@ -775,8 +786,16 @@ check('Скрипты сборки и публичные тесты', () => {
     'main.js: нет фиксации шторок/visualViewport offsetTop',
   );
   assert(
+    !app.includes('openScreenDiagnosticsModal') && !app.includes('screen-diagnostics'),
+    'main.js: диагностика экрана не удалена',
+  );
+  assert(
     styleCss.includes('.modal-picker') && styleCss.includes('overscroll-behavior: contain'),
     'style.css: нет modal-picker/contain-скролла',
+  );
+  assert(
+    styleCss.includes('.ics-export-actions') && styleCss.includes('.subs-stats-grid'),
+    'style.css: нет стилей экспорта .ics/статистики подписок',
   );
   for (const inset of [
     'safe-area-inset-top',

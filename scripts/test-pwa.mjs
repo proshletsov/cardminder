@@ -136,7 +136,7 @@ try {
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
   ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
-  ok(appJs.includes('Добавить в Календарь'), 'app.js: нет кнопки «Добавить в Календарь»');
+  ok(appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'), 'app.js: нет кнопок сохранения .ics по областям');
   ok(appJs.includes('Восстановить забытую парольную фразу невозможно') && appJs.includes('Пароли iCloud'), 'app.js: нет предупреждения о мастер-фразе');
 
   /* 3. manifest: относительные пути под /<repo>/ */
@@ -522,7 +522,25 @@ try {
   ok(appJs.includes('vault-forgot') && appJs.includes('showVaultRecoveryScreen') && appJs.includes('vault-reset-do'), 'app.js: нет сброса сейфа с экрана блокировки');
   ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
-  ok(appJs.includes('screen-diagnostics') && appJs.includes('openScreenDiagnosticsModal'), 'app.js: нет диагностики экрана');
+  ok(
+    appJs.includes('subscriptionStatsOf') &&
+      appJs.includes('debt-subscriptions-stats') &&
+      appJs.includes('renderIcsExportCard') &&
+      appJs.includes('data-scope="cards"') &&
+      appJs.includes('data-scope="subscriptions"') &&
+      appJs.includes('icsScopeCounts'),
+    'app.js: нет статистики подписок/раздельного .ics',
+  );
+  ok(
+    html.includes('<span>Настройки</span>') && !html.includes('<span>Бэкап</span>'),
+    'index.html: вкладка «Бэкап» не переименована в «Настройки»',
+  );
+  ok(
+    !appJs.includes('screen-diagnostics') &&
+      !appJs.includes('openScreenDiagnosticsModal') &&
+      !appJs.includes('Диагностика экрана'),
+    'app.js: диагностика экрана должна быть удалена',
+  );
   ok(appJs.includes('applyStandaloneViewportHeight') && !appJs.includes('target * (iw / sw)'), 'app.js: масштабирование высоты не убрано');
   const css = read(ROOT, 'webapp/style.css');
   ok(

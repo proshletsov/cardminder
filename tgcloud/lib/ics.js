@@ -19,6 +19,38 @@ const KIND_ICONS = {
   report: '📊',
 };
 
+export function isSubscriptionIcsEvent(ev) {
+  return Boolean(ev && (ev.kind === 'subscription' || ev.subscription_id != null));
+}
+
+export function normalizeIcsScope(scope) {
+  return scope === 'cards' || scope === 'subscriptions' ? scope : 'all';
+}
+
+export function filterIcsEvents(events, scope) {
+  const list = Array.isArray(events) ? events : [];
+  const normalized = normalizeIcsScope(scope);
+  if (normalized === 'subscriptions') return list.filter(isSubscriptionIcsEvent);
+  if (normalized === 'cards') return list.filter((ev) => !isSubscriptionIcsEvent(ev));
+  return list.slice();
+}
+
+export function icsScopeCounts(events) {
+  const list = Array.isArray(events) ? events : [];
+  let subscriptions = 0;
+  for (const ev of list) {
+    if (isSubscriptionIcsEvent(ev)) subscriptions++;
+  }
+  return { all: list.length, cards: list.length - subscriptions, subscriptions };
+}
+
+export function icsCalendarName(scope) {
+  const normalized = normalizeIcsScope(scope);
+  if (normalized === 'cards') return 'CardMinder — карты';
+  if (normalized === 'subscriptions') return 'CardMinder — подписки';
+  return 'CardMinder — уведомления';
+}
+
 function escapeIcsText(value) {
   return String(value == null ? '' : value)
     .replace(/\\/g, '\\\\')
@@ -93,7 +125,7 @@ export function buildIcs(events, today, calendarName = 'CardMinder — увед�
     const kindLabel = KIND_LABELS[ev.kind] || ev.kind || 'Уведомление';
     const icon = KIND_ICONS[ev.kind] || '🔔';
     const eventName = ev.card_name || ev.subscription_name || '';
-    const isSubscription = ev.kind === 'subscription' || ev.subscription_id != null;
+    const isSubscription = isSubscriptionIcsEvent(ev);
     const summaryParts = [kindLabel];
     if (eventName) summaryParts.push(eventName);
     if (ev.amount != null) summaryParts.push(formatMoney(ev.amount));

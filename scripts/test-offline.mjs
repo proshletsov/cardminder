@@ -242,6 +242,20 @@ async function main() {
   ok(ics.content.includes('BEGIN:VCALENDAR'), 'exportIcsFile: VCALENDAR');
   ok(ics.content.includes('BEGIN:VALARM') && ics.content.includes('TRIGGER;VALUE=DATE-TIME:'), 'exportIcsFile: VALARM для календаря');
   ok(ics.events > 0, 'exportIcsFile: есть события на 90 дней');
+  eq(ics.scope, 'all', 'exportIcsFile: scope по умолчанию all');
+  ok(ics.filename.includes('cardminder-notifications-90d-'), 'exportIcsFile: имя all');
+  const icsCards = await app1.backend.invoke('exportIcsFile', { horizon: 90, scope: 'cards' });
+  const icsSubs = await app1.backend.invoke('exportIcsFile', { horizon: 90, scope: 'subscriptions' });
+  eq(icsCards.scope, 'cards', 'exportIcsFile: scope cards');
+  eq(icsSubs.scope, 'subscriptions', 'exportIcsFile: scope subscriptions');
+  ok(icsCards.filename.includes('cardminder-cards-90d-'), 'exportIcsFile: имя cards');
+  ok(icsSubs.filename.includes('cardminder-subscriptions-90d-'), 'exportIcsFile: имя subscriptions');
+  eq(icsCards.events + icsSubs.events, ics.events, 'exportIcsFile: cards + subscriptions = all');
+  ok(icsSubs.events > 0, 'exportIcsFile: подписки попадают в subscriptions');
+  ok(icsCards.content.includes('X-WR-CALNAME:CardMinder — карты'), 'exportIcsFile: календарь cards');
+  ok(icsSubs.content.includes('X-WR-CALNAME:CardMinder — подписки'), 'exportIcsFile: календарь subscriptions');
+  ok(!icsCards.content.includes('Списание за подписку'), 'exportIcsFile: cards без подписок');
+  ok(icsSubs.content.includes('Списание за подписку'), 'exportIcsFile: subscriptions с подпиской');
 
   const badImport = await app1.backend
     .invoke('importData', { backup: { cards: 'bad' } })

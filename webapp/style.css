@@ -1223,7 +1223,7 @@ button {
 
 .horizon-switch {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1393,12 +1393,40 @@ button {
   font-weight: 750;
 }
 
-/* ---------- Бэкап ---------- */
+/* ---------- Настройки ---------- */
 
 .backup-counts {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
+}
+
+.subs-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.subs-stats-grid .mini-stat {
+  padding: 9px 4px;
+}
+
+#debt-subscriptions-stats .savings-row {
+  flex-wrap: wrap;
+}
+
+#debt-subscriptions-stats .savings-row b {
+  text-align: right;
+}
+
+.ics-export-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ics-export-actions .btn {
+  width: 100%;
 }
 
 .mini-stat {
@@ -2484,7 +2512,7 @@ a:focus-visible {
   grid-column: 1 / -1;
 }
 
-/* Переключатель темы в «Бэкап» */
+/* Переключатель темы в «Настройки» */
 .theme-switch {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
