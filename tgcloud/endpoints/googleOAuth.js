@@ -5,7 +5,6 @@
 // (refresh_token -> новый access_token). Ничего не сохраняется на сервере.
 
 import { fetch as sdkFetch, EndpointError } from 'sdk';
-import { assertOwner } from '../lib/access.js';
 import {
   GOOGLE_OAUTH_CLIENT_ID,
   GOOGLE_OAUTH_CLIENT_SECRET,
@@ -49,8 +48,12 @@ export async function handleGoogleOAuthRequest(rawInput, options = {}) {
 }
 
 export default async function (input, ctx) {
-  // В Telegram Mini App платформа уже проверила initData; в статике/APK
-  // эндпоинт недоступен, там используется implicit-поток без секрета.
-  assertOwner(ctx);
+  // Доступен любому авторизованному пользователю бота (не только владельцу):
+  // платформа проверяет initData, эндпоинт лишь убеждается, что user.id есть.
+  // Секреты и пользовательские данные через эндпоинт не сохраняются.
+  const userId = Number(ctx?.initData?.user?.id);
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
+    throw new EndpointError('Требуется авторизация Telegram', { code: 'UNAUTHORIZED' });
+  }
   return handleGoogleOAuthRequest(input);
 }

@@ -54,6 +54,8 @@ const YANDEX_TOKEN_KEY = 'cardminder_yandex_token_v1';
 const YANDEX_META_KEY = 'cardminder_yandex_sync_v1';
 const GOOGLE_TOKEN_KEY = 'cardminder_google_token_v1';
 const GOOGLE_META_KEY = 'cardminder_google_drive_v1';
+const GOOGLE_OAUTH_STATE_KEY = 'cardminder_google_oauth_state_v1';
+const GOOGLE_OAUTH_STATE_RE = /^[A-Za-z0-9._~-]{1,256}$/;
 const VAULT_FAIL_KEY = 'cardminder_vault_fail_v1';
 let vaultFailMemory = { count: 0, until: 0 };
 
@@ -1533,6 +1535,73 @@ async function googleDriveStatus(rawInput) {
   };
 }
 
+function readGoogleOAuthStoredState() {
+  const raw = lsGet(GOOGLE_OAUTH_STATE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function isValidGoogleOAuthState(value) {
+  return GOOGLE_OAUTH_STATE_RE.test(String(value == null ? '' : value).trim());
+}
+
+/**
+ * Проверка state при подключении Google Диска.
+ * - savedState есть в localStorage этого окна -> строгое совпадение (CSRF).
+ * - savedState отсутствует (iPhone PWA / Telegram Mini App открывают OAuth в
+ *   изолированном SFSafariViewController/внешнем браузере со своим storage) ->
+ *   принимаем валидный incomingState вместе с токеном.
+ * - Ручной ввод кода/токена (manual) -> state не требуется.
+ */
+function validateGoogleOAuthStateForConnect(input) {
+  const rec = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const manual =
+    rec.manual === true || rec.manual === 'true' || rec.manual === 1 || rec.manual === '1';
+  if (manual) {
+    lsRemove(GOOGLE_OAUTH_STATE_KEY);
+    return { ok: true, manual: true };
+  }
+  const incomingState = String(rec.state == null ? '' : rec.state).trim();
+  const stored = readGoogleOAuthStoredState();
+  const savedState = stored && stored.state ? String(stored.state).trim() : '';
+  if (savedState) {
+    if (!incomingState || incomingState !== savedState) {
+      throw new GoogleDriveError(
+        'Проверка state не пройдена — повторите вход через Google',
+        'STATE_MISMATCH',
+      );
+    }
+    if (rec.mode && stored.mode && String(stored.mode) !== String(rec.mode)) {
+      throw new GoogleDriveError(
+        'Проверка state не пройдена — повторите вход через Google',
+        'STATE_MISMATCH',
+      );
+    }
+    lsRemove(GOOGLE_OAUTH_STATE_KEY);
+    return { ok: true, savedState: savedState };
+  }
+  if (!incomingState || !isValidGoogleOAuthState(incomingState)) {
+    throw new GoogleDriveError(
+      'Проверка state не пройдена — повторите вход через Google',
+      'STATE_MISMATCH',
+    );
+  }
+  return { ok: true, savedState: '' };
+}
+
+async function googleDriveConnect(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {};
+  validateGoogleOAuthStateForConnect(input);
+  return googleDriveSetTokens(
+    Object.assign({}, input, { state: undefined, manual: undefined }),
+  );
+}
+
 async function googleDriveSetTokens(rawInput) {
   const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
   if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
@@ -1654,6 +1723,7 @@ async function googleDriveListBackups(rawInput) {
 
 export const googleDrive = {
   status: googleDriveStatus,
+  connect: googleDriveConnect,
   setTokens: googleDriveSetTokens,
   clearToken: googleDriveClearToken,
   backup: googleDriveBackup,

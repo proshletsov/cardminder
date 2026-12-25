@@ -460,7 +460,8 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
   const endpoint = read('tgcloud/endpoints/googleOAuth.js');
   for (const marker of [
     'fetch as sdkFetch',
-    'assertOwner',
+    'ctx?.initData?.user?.id',
+    'UNAUTHORIZED',
     'handleGoogleOAuthAction',
     'handleGoogleOAuthRequest',
     'GOOGLE_OAUTH_CLIENT_SECRET',
@@ -468,6 +469,10 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
   ]) {
     assert(endpoint.includes(marker), `googleOAuth endpoint: нет ${marker}`);
   }
+  assert(
+    !endpoint.includes('assertOwner'),
+    'googleOAuth endpoint не должен ограничивать доступ только владельцем',
+  );
   const drive = read('standalone/google-drive.js');
   for (const marker of [
     'www.googleapis.com/drive/v3',
@@ -491,6 +496,9 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
     'refreshTokens',
     'requires_reauth',
     'GOOGLE_TOKEN_KEY',
+    'googleDriveConnect',
+    'STATE_MISMATCH',
+    'Проверка state не пройдена',
   ]) {
     assert(localSdk.includes(marker), `local-sdk.js: нет Google-интеграции ${marker}`);
   }
@@ -505,6 +513,9 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
     'buildGoogleCodeAuthUrl',
     'googleOAuth',
     'refreshGoogleTokensViaServer',
+    'validateGoogleOAuthState',
+    'isValidGoogleOAuthState',
+    'connectGoogleDriveTokens',
   ]) {
     assert(main.includes(marker), `main.js: нет Google-UI/OAuth ${marker}`);
   }

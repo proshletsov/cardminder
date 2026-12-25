@@ -487,6 +487,101 @@ async function main() {
   const stateA = await A.invoke('getState', {});
   ok(stateA.cards.length >= 1, 'clearToken: локальный сейф и карты остались');
 
+  /* 10. googleDrive.connect: state при изолированном Safari/ручном вводе */
+  const storageE = { raw: '{}' };
+  const lsE = makeLocalStorage();
+  const E = loadBackend(storageE, lsE.api);
+  await E.vault.create(PASS);
+  const CONNECT_TOKEN = 'ya29.CONNECT-STATE-TOKEN';
+  mock.addToken(CONNECT_TOKEN);
+  // 10a. savedState есть и совпадает -> OK, state очищается
+  lsE.api.setItem(
+    'cardminder_google_oauth_state_v1',
+    JSON.stringify({ state: 'saved-state-123', mode: 'implicit', at: Date.now() }),
+  );
+  let conn = await E.googleDrive.connect({
+    access_token: CONNECT_TOKEN,
+    expires_in: 3600,
+    mode: 'implicit',
+    state: 'saved-state-123',
+    validate: true,
+    fetch: mock.fetch,
+    now_ms: NOW,
+  });
+  eq(conn.ok, true, 'connect: savedState совпал -> ok');
+  ok(!lsE.map.get('cardminder_google_oauth_state_v1'), 'connect: state очищен после подключения');
+  eq((await E.googleDrive.status()).hasToken, true, 'connect: токен сохранён');
+
+  // 10b. savedState есть и НЕ совпадает -> STATE_MISMATCH, токен не сохранён
+  await E.googleDrive.clearToken();
+  lsE.api.setItem(
+    'cardminder_google_oauth_state_v1',
+    JSON.stringify({ state: 'saved-state-456', mode: 'implicit', at: Date.now() }),
+  );
+  const mismatch = await E.googleDrive.connect({
+    access_token: CONNECT_TOKEN,
+    expires_in: 3600,
+    mode: 'implicit',
+    state: 'other-state-456',
+    validate: true,
+    fetch: mock.fetch,
+    now_ms: NOW,
+  })
+    .then(() => null)
+    .catch((err) => err);
+  ok(
+    mismatch &&
+      errCode(mismatch) === 'STATE_MISMATCH' &&
+      /Проверка state не пройдена/.test(mismatch.message),
+    'connect: savedState не совпал -> STATE_MISMATCH',
+  );
+  eq((await E.googleDrive.status()).hasToken, false, 'connect: при mismatch токен не сохранён');
+
+  // 10c. savedState отсутствует (изолированный SFSafariViewController) + валидный state -> OK
+  lsE.api.removeItem('cardminder_google_oauth_state_v1');
+  conn = await E.googleDrive.connect({
+    access_token: CONNECT_TOKEN,
+    expires_in: 3600,
+    mode: 'implicit',
+    state: 'isolated-state-789',
+    validate: true,
+    fetch: mock.fetch,
+    now_ms: NOW,
+  });
+  eq(conn.ok, true, 'connect: без savedState с валидным incomingState -> ok');
+  eq((await E.googleDrive.status()).hasToken, true, 'connect: токен сохранён без savedState');
+
+  // 10d. Ручной ввод: state не требуется даже при старом savedState
+  await E.googleDrive.clearToken();
+  lsE.api.setItem(
+    'cardminder_google_oauth_state_v1',
+    JSON.stringify({ state: 'saved-state-000', mode: 'implicit', at: Date.now() }),
+  );
+  conn = await E.googleDrive.connect({
+    access_token: CONNECT_TOKEN,
+    expires_in: 3600,
+    mode: 'implicit',
+    manual: true,
+    validate: true,
+    fetch: mock.fetch,
+    now_ms: NOW,
+  });
+  eq(conn.ok, true, 'connect: manual без state -> ok');
+  ok(!lsE.map.get('cardminder_google_oauth_state_v1'), 'connect: manual сбрасывает старый state');
+
+  // 10e. Нет savedState и нет state, не manual -> STATE_MISMATCH
+  await E.googleDrive.clearToken();
+  const noState = await E.googleDrive.connect({
+    access_token: CONNECT_TOKEN,
+    expires_in: 3600,
+    mode: 'implicit',
+    validate: false,
+    now_ms: NOW,
+  })
+    .then(() => null)
+    .catch((err) => err);
+  ok(noState && errCode(noState) === 'STATE_MISMATCH', 'connect: без savedState и state -> STATE_MISMATCH');
+
   /* 9. В бандл не попадают секреты/токены */
   ok(!bundleSource.includes('GOCSPX-'), 'в backend.bundle.js нет Google client_secret');
   ok(!bundleSource.includes(ACCESS) && !bundleSource.includes(CODE_ACCESS), 'в бандле нет тестовых токенов');

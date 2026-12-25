@@ -2751,19 +2751,33 @@ import {
     return st;
   }
 
-  function validateGoogleOAuthState(returnedState, mode) {
+  const GOOGLE_OAUTH_STATE_RE = /^[A-Za-z0-9._~-]{1,256}$/;
+
+  function isValidGoogleOAuthState(value) {
+    return GOOGLE_OAUTH_STATE_RE.test(String(value == null ? '' : value).trim());
+  }
+
+  function validateGoogleOAuthState(returnedState, mode, opts) {
+    if (opts && opts.manual) return true;
+    const incomingState = String(returnedState || '').trim();
     let stored = null;
     try {
       const raw = localStorage.getItem(GOOGLE_OAUTH_STATE_KEY);
       stored = raw ? JSON.parse(raw) : null;
-      localStorage.removeItem(GOOGLE_OAUTH_STATE_KEY);
     } catch (err) {
       stored = null;
     }
-    if (!returnedState) return true;
-    if (!stored || stored.state !== returnedState) return false;
-    if (mode && stored.mode && stored.mode !== mode) return false;
-    return true;
+    const savedState = stored && stored.state ? String(stored.state).trim() : '';
+    if (savedState) {
+      if (!incomingState || incomingState !== savedState) return false;
+      if (mode && stored.mode && stored.mode !== mode) return false;
+      return true;
+    }
+    // iPhone standalone PWA и Telegram Mini App открывают OAuth в изолированном
+    // SFSafariViewController/внешнем браузере с отдельным localStorage: savedState
+    // в основном окне может отсутствовать. Принимаем валидный incomingState с
+    // токеном/кодом, полученным со страницы oauth-google.html того же origin.
+    return Boolean(incomingState && isValidGoogleOAuthState(incomingState));
   }
 
   function openGoogleAuthUrl(url) {
@@ -2855,8 +2869,29 @@ import {
     }
   }
 
+  async function connectGoogleDriveTokens(tokens, opts) {
+    const drive =
+      window.CardMinderBackend &&
+      window.CardMinderBackend.googleDrive;
+    if (!drive) throw new Error('Google Диск недоступен');
+    const input = {
+      access_token: tokens.access_token,
+      token_type: tokens.token_type,
+      expires_in: tokens.expires_in,
+      scope: tokens.scope,
+      refresh_token: tokens.refresh_token || '',
+      mode: opts && opts.mode === 'code' ? 'code' : 'implicit',
+      validate: true,
+      state: opts && opts.state != null ? String(opts.state).trim() : '',
+      manual: Boolean(opts && opts.manual),
+    };
+    if (typeof drive.connect === 'function') return drive.connect(input);
+    return drive.setTokens(input);
+  }
+
   async function completeGoogleOAuthPayload(parsedInput, opts) {
     const parsed = parseGoogleOAuthInput(parsedInput);
+    const manual = Boolean(opts && opts.manual);
     if (parsed.error) {
       throw new Error(parsed.error_description || parsed.error);
     }
@@ -2866,7 +2901,7 @@ import {
           'Обмен кода доступен только в Telegram Mini App. Для PWA/APK скопируйте токен доступа со страницы oauth-google.html.',
         );
       }
-      if (!validateGoogleOAuthState(parsed.state, 'code')) {
+      if (!manual && !validateGoogleOAuthState(parsed.state, 'code', opts)) {
         throw new Error('Проверка state не пройдена — повторите вход через Google');
       }
       const tokens = await googleOAuthServerCall({
@@ -2875,28 +2910,30 @@ import {
         redirect_uri: GOOGLE_OAUTH_REDIRECT_URI,
       });
       if (!tokens || !tokens.access_token) throw new Error('Google не вернул access_token');
-      return window.CardMinderBackend.googleDrive.setTokens({
-        access_token: tokens.access_token,
-        token_type: tokens.token_type,
-        expires_in: tokens.expires_in,
-        scope: tokens.scope,
-        refresh_token: tokens.refresh_token || '',
-        mode: 'code',
-        validate: true,
-      });
+      return connectGoogleDriveTokens(
+        {
+          access_token: tokens.access_token,
+          token_type: tokens.token_type,
+          expires_in: tokens.expires_in,
+          scope: tokens.scope,
+          refresh_token: tokens.refresh_token || '',
+        },
+        { mode: 'code', state: parsed.state, manual: manual },
+      );
     }
     if (parsed.access_token) {
-      if (!validateGoogleOAuthState(parsed.state, 'implicit')) {
+      if (!manual && !validateGoogleOAuthState(parsed.state, 'implicit', opts)) {
         throw new Error('Проверка state не пройдена — повторите вход через Google');
       }
-      return window.CardMinderBackend.googleDrive.setTokens({
-        access_token: parsed.access_token,
-        token_type: parsed.token_type,
-        expires_in: parsed.expires_in,
-        scope: parsed.scope,
-        mode: 'implicit',
-        validate: true,
-      });
+      return connectGoogleDriveTokens(
+        {
+          access_token: parsed.access_token,
+          token_type: parsed.token_type,
+          expires_in: parsed.expires_in,
+          scope: parsed.scope,
+        },
+        { mode: 'implicit', state: parsed.state, manual: manual },
+      );
     }
     throw new Error('Не удалось найти код авторизации или токен');
   }
