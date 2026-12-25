@@ -700,6 +700,7 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'DEFAULT_INTEREST_RATE',
     'risk_gap',
     'profit',
+    'graceExtensionDueDate',
   ]) {
     assert(picker.includes(marker), `picker.js: нет ${marker}`);
   }
@@ -744,7 +745,9 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'grace_extension_days',
     'grace_extension_cost',
     'grace-extension-note',
+    'graceExtensionDueDate',
     ' дн. при платном продлении',
+    ' (до ',
   ]) {
     assert(main.includes(marker), `main.js: нет UI пикера/грейса ${marker}`);
   }
@@ -1095,7 +1098,10 @@ check('Скан публичных файлов на секреты и реал�
       // в формате <project>-<hash>.apps.googleusercontent.com — это не секрет.
       const scanText =
         label === '9+ значный идентификатор'
-          ? text.replace(/[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com/gi, '')
+          ? text
+              .replace(/[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com/gi, '')
+              // Хеши ассетов (app/backend/style/pwa-register) могут состоять из одних цифр.
+              .replace(/\b(?:app|backend|style|pwa-register)\.[0-9a-f]{10}\.(?:js|css)\b/g, '')
           : text;
       if (re.test(scanText)) hits.push(`${rel}: ${label}`);
     }

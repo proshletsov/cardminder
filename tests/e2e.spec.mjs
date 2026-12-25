@@ -711,6 +711,7 @@ test('Т-Банк лимиты Pro/Premium, продление грейса и �
   await page.fill('#card-form input[name="debt"]', '10000');
   await page.selectOption('#card-form select[name="type"]', 'floating_grace');
   await page.fill('#card-form input[name="grace_days"]', '60');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-23');
   await page.fill('#card-form input[name="grace_extension_days"]', '40');
   await page.fill('#card-form input[name="grace_extension_cost"]', '1200');
   const formOverflow = await page.evaluate(function () {
@@ -722,11 +723,13 @@ test('Т-Банк лимиты Pro/Premium, продление грейса и �
   await expect(page.locator('#card-form')).toHaveCount(0);
   const alfaCard = page.locator('.card', { hasText: 'Альфа 60 → 100' });
   await expect(alfaCard).toContainText('+40 дн. при платном продлении');
+  await expect(alfaCard).toContainText('(до 04.04.2027)');
   await expect(alfaCard).toContainText('1 200');
 
   await page.click('.payments-picker-btn');
   const alfaPickerCard = page.locator('.picker-card', { hasText: 'Альфа 60 → 100' });
   await expect(alfaPickerCard).toContainText('+40 дн. при платном продлении');
+  await expect(alfaPickerCard).toContainText('(до 04.04.2027)');
   await expect(alfaPickerCard).toContainText('1 200');
   const finalOverflow = await page.evaluate(function () {
     return document.documentElement.scrollWidth - window.innerWidth;

@@ -2,7 +2,7 @@
 // Чистые функции без sdk/config — импортируются и сервером (cards.js),
 // и клиентом (main.js через esbuild), как dates.js/format.js/ics.js.
 
-import { daysBetween } from './dates.js';
+import { addDays, daysBetween } from './dates.js';
 import { round2 } from './format.js';
 
 export const DEFAULT_INTEREST_RATE = 29.9;
@@ -35,6 +35,14 @@ export function normalizeFrozen(value) {
 
 function isPositiveDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/** Дата дедлайна после платного продления грейса (дни из grace_extension_days). */
+export function graceExtensionDueDate(card, baseDue) {
+  const days = Number(card && card.grace_extension_days);
+  if (!Number.isFinite(days) || days <= 0) return null;
+  if (!isPositiveDate(baseDue)) return null;
+  return addDays(baseDue, Math.round(days));
 }
 
 function firstValidDate(...values) {

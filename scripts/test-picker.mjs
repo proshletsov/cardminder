@@ -38,6 +38,7 @@ const {
   normalizeFrozen,
   calculateMissedGracePenalty,
   rankCardsForPayment,
+  graceExtensionDueDate,
   DEFAULT_INTEREST_RATE,
 } = picker;
 
@@ -467,6 +468,18 @@ const extCard = cardsLib.enrichCard(
 );
 eq(extCard.grace_extension_days, 40, 'grace_extension_days preserved');
 eq(extCard.grace_extension_cost, 1200, 'grace_extension_cost preserved');
+eq(
+  graceExtensionDueDate(extCard, '2027-01-15'),
+  '2027-02-24',
+  'graceExtensionDueDate: 15.01.2027 + 40 дн. = 24.02.2027',
+);
+eq(
+  graceExtensionDueDate(extCard, '2027-02-23'),
+  '2027-04-04',
+  'graceExtensionDueDate: 23.02.2027 + 40 дн. = 04.04.2027',
+);
+eq(graceExtensionDueDate(extDefaults, '2027-01-15'), null, 'graceExtensionDueDate без продления → null');
+eq(graceExtensionDueDate(extCard, null), null, 'graceExtensionDueDate без базовой даты → null');
 const extBad = cardsLib.enrichCard(
   { ...oldCard, grace_extension_days: 'abc', grace_extension_cost: -5 },
   '2026-12-25',

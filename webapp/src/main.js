@@ -39,6 +39,7 @@ import {
 
 import {
   rankCardsForPayment,
+  graceExtensionDueDate,
   DEFAULT_INTEREST_RATE,
 } from '../../tgcloud/lib/picker.js';
 
@@ -4129,11 +4130,13 @@ import {
       c.grace_extension_cost != null && Number(c.grace_extension_cost) > 0
         ? Number(c.grace_extension_cost)
         : null;
+    const extensionDue = graceExtensionDueDate(c, c.due_date_effective || c.due_date);
     const graceExtensionLine =
       extensionDays > 0
         ? '<div class="card-note grace-extension-note">⏳ +' +
           extensionDays +
           ' дн. при платном продлении' +
+          (extensionDue ? ' (до ' + formatDateRu(extensionDue) + ')' : '') +
           (extensionCost ? ' · ' + fmtMoney(extensionCost) : '') +
           '</div>'
         : '';
@@ -5442,12 +5445,14 @@ import {
       card.grace_extension_cost != null && Number(card.grace_extension_cost) > 0
         ? Number(card.grace_extension_cost)
         : null;
+    const extensionDue = graceExtensionDueDate(card, entry.due_date || card.due_date_effective);
     if (extensionDays > 0) {
       meta.push(
         '+' +
           extensionDays +
           ' дн. при платном продлении' +
-          (extensionCost ? ' (' + fmtMoney(extensionCost) + ')' : ''),
+          (extensionDue ? ' (до ' + formatDateRu(extensionDue) + ')' : '') +
+          (extensionCost ? ' · ' + fmtMoney(extensionCost) : ''),
       );
     }
     return (
