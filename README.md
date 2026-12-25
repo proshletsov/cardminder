@@ -4,7 +4,7 @@ CardMinder — учёт беспроцентных периодов кредит
 
 Приложение работает **без собственного сервера**: данные хранятся на устройстве в зашифрованном сейфе. Облачный `tgcloud` используется только для Telegram Mini App — проверки `initData`, нейтральных напоминаний и stateless-прокси Google OAuth; файл сейфа через него не проходит.
 
-- **Android APK** — WebView + общее JS-ядро и офлайн-бэкенд (`backend.bundle.js`), локальные уведомления через `AlarmManager`. Актуальный APK публикуется в [GitHub Releases](https://github.com/proshletsov/cardminder/releases/latest) (последний релиз — `v2.3`).
+- **Android APK** — WebView + общее JS-ядро и офлайн-бэкенд (`backend.bundle.js`), локальные уведомления через `AlarmManager`. Актуальный APK публикуется в [GitHub Releases](https://github.com/proshletsov/cardminder/releases/latest) (последний релиз — `v2.5`).
 - **PWA для iPhone** — та же статическая сборка `webapp/`, публикуется на GitHub Pages: `https://proshletsov.github.io/cardminder/`.
 - **Telegram Mini App** — открывается из бота, проверяет подпись `initData`; напоминания приходят в Telegram без токенов и Chat ID на устройстве.
 - **Хранение и синхронизация** — локальный зашифрованный сейф (`cardminder-vault-v1`), синхронизация с Яндекс Диском и Google Диском (скрытая папка `appDataFolder`).
@@ -155,16 +155,16 @@ Workflow `.github/workflows/deploy-pages.yml` на каждый push в `main`:
 Workflow `.github/workflows/release-apk.yml` запускается на `git push --tags` (тег `vX.Y` или `vX.Y.Z`) или вручную через `workflow_dispatch`.
 
 1. Запускает `npm run check:pwa`, ставит JDK 21 и Android SDK 35.
-2. Поднимает версию APK из тега: `v2.3` → `versionName=2.3`, `versionCode=20300` (`major * 10000 + minor * 100 + patch`), передаёт в `scripts/build-apk.sh` через `APK_VERSION_NAME` / `APK_VERSION_CODE` (`aapt2 --replace-version`).
+2. Поднимает версию APK из тега: `v2.5` → `versionName=2.5`, `versionCode=20500` (`major * 10000 + minor * 100 + patch`), передаёт в `scripts/build-apk.sh` через `APK_VERSION_NAME` / `APK_VERSION_CODE` (`aapt2 --replace-version`).
 3. Подписывает APK ключом из секретов репозитория `ANDROID_KEYSTORE_BASE64` и `ANDROID_KEYSTORE_PASS` (чтобы обновление устанавливалось поверх прежней версии). Если секреты не заданы — собирает с новым ключом и предупреждает в логе.
-4. Создаёт/обновляет GitHub Release для тега и прикрепляет `CardMinder.apk` (~137 KB) + `CardMinder.apk.sha256`.
+4. Создаёт/обновляет GitHub Release для тега и прикрепляет `CardMinder.apk` (~220 KB) + `CardMinder.apk.sha256`.
 
-Последний опубликованный релиз: [`v2.3` — CardMinder 2.3](https://github.com/proshletsov/cardminder/releases/tag/v2.3).
+Последний опубликованный релиз: [`v2.5` — CardMinder 2.5](https://github.com/proshletsov/cardminder/releases/tag/v2.5).
 
 Локальная сборка с явной версией:
 
 ```bash
-APK_VERSION_NAME=2.3 APK_VERSION_CODE=20300 npm run apk
+APK_VERSION_NAME=2.5 APK_VERSION_CODE=20500 npm run apk
 # или свой каталог ключа подписи:
 CARDMINDER_KEY_DIR=/path/to/keys npm run apk
 ```
@@ -202,3 +202,11 @@ CARDMINDER_KEY_DIR=/path/to/keys npm run apk
 - **Android APK:** установка, миграция старых данных, быстрый вход Keystore, локальные уведомления (включая пересчёт после синхронизации), экспорт `.ics`/JSON, Google Диск через внешний браузер + ручной код/токен, разрешение CAMERA для сканера QR, отсутствие секретов в APK.
 - **Безопасность:** CSP в `webapp/index.html` с sha256-хэшами inline-скриптов и `connect-src` только для нужных API; токен проверки чеков не возвращается в `getState`/`saveSettings` (только флаг `receipt_api_token_set`) и используется серверным эндпоинтом из настроек; лимиты на размер чеков/записей KV; Android WebView без file/cleartext/mixed-content, с проверкой origin для камеры, блокировкой внешней навигации и подтверждением Keyguard перед выдачей ключа сейфа.
 - **Шаблоны и расчёты:** чипы/фильтры шаблонов, WB Кэш и Сбер · Фикс (дедлайн в последний день месяца, лимиты 100 000 / 50 000 / 100 000 ₽/мес), чипы Т-Банка Pro/Premium, подсказка платного продления грейса, пикер карты, подписки и уведомления.
+
+## Лицензия / License
+
+Проект распространяется под лицензией **Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0, Некоммерческое использование / Non-Commercial)** — полный текст в [LICENSE](LICENSE).
+
+Разрешается свободно использовать, изучать, изменять и распространять исходный код и сборки в некоммерческих целях при сохранении указания авторства (`Copyright (c) 2026 proshletsov`). Продажа приложения, его копий и производных версий, а также любое коммерческое использование или монетизация без предварительного письменного согласия автора запрещены.
+
+License: **CC BY-NC 4.0 (Non-Commercial)**. Commercial use, sale or monetization requires prior written permission from the author.
