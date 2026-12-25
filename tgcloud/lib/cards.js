@@ -36,6 +36,7 @@ import {
 } from './format.js';
 import {
   calculateMissedGracePenalty,
+  calculateCarouselProfit,
   normalizeInterestRate,
   normalizeGraceType,
   normalizeFrozen,
@@ -1358,6 +1359,7 @@ export async function buildState() {
   const subscriptionSummary = computeSubscriptionSummary(subscriptions);
   const totals = computeTotals(cards);
   const savings = computeSavings(totals.total, settings, today);
+  const carouselProfit = calculateCarouselProfit(enriched, savings);
   const notificationTimelines = {
     d30: buildNotificationTimeline(enriched, today, 30, settings, subscriptions),
     d90: buildNotificationTimeline(enriched, today, 90, settings, subscriptions),
@@ -1386,6 +1388,7 @@ export async function buildState() {
     notification_log: notificationLog,
     totals,
     savings,
+    carousel_profit: carouselProfit,
     owners: owners,
     card_types: CARD_TYPE_LABELS,
     mini_app_url: MINI_APP_URL,

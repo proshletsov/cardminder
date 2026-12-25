@@ -41,6 +41,7 @@ import {
 import {
   rankCardsForPayment,
   graceExtensionDueDate,
+  calculateCarouselProfit,
   DEFAULT_INTEREST_RATE,
 } from '../../tgcloud/lib/picker.js';
 
@@ -4393,6 +4394,39 @@ import {
     const d = state.data;
     const totals = d.totals;
     const s = d.savings;
+    const carouselProfit =
+      d.carousel_profit && typeof d.carousel_profit === 'object'
+        ? d.carousel_profit
+        : calculateCarouselProfit(d.cards || [], s);
+    const carouselBalance = Number(s.balance != null ? s.balance : s.amount) || 0;
+    const carouselRate = Number(s.rate) || 0;
+    const carouselTotalDebt = Number(carouselProfit.total_grace_debt) || 0;
+    const carouselVisible = carouselRate > 0 && carouselTotalDebt > 0;
+    const carouselLimited = carouselBalance > 0 && carouselTotalDebt > carouselBalance;
+    const carouselHtml =
+      '<div class="carousel-profit-card" id="carousel-profit-card"' +
+      (carouselVisible ? '' : ' hidden') +
+      '>' +
+      '<div class="carousel-profit-head">' +
+      '<span class="carousel-profit-label">Профит от карусели</span>' +
+      '<span class="carousel-profit-rate" id="cp-rate">ставка НС ' +
+      esc(carouselRate) +
+      '%</span>' +
+      '</div>' +
+      '<div class="carousel-profit-value" id="cp-monthly">~' +
+      fmtMoney(Number(carouselProfit.monthly_profit) || 0) +
+      '/мес</div>' +
+      '<div class="carousel-profit-sub" id="cp-detail">В грейсе: ' +
+      fmtMoney(carouselTotalDebt) +
+      ' • До дат погашения набежит: ~' +
+      fmtMoney(Math.round(Number(carouselProfit.until_due_profit) || 0)) +
+      '</div>' +
+      '<div class="carousel-profit-note" id="cp-note"' +
+      (carouselLimited ? '' : ' hidden') +
+      '>На НС ' +
+      fmtMoney(carouselBalance) +
+      ' — меньше долга в грейсе, профит считается только с доступной суммы.</div>' +
+      '</div>';
     const breakdown = ownersList()
       .map(function (owner) {
         const key = owner.key;
@@ -4766,6 +4800,7 @@ import {
       esc(s.days_in_month) +
       '.</div>' +
       '</div>' +
+      carouselHtml +
       '</div>' +
       '<div class="section-card">' +
       '<div class="section-title">История по месяцам (Профит карусели)</div>' +
@@ -4815,6 +4850,35 @@ import {
     set('sv-daily', fmtMoney(daily));
     set('sv-monthly', fmtMoney(monthly));
     set('sv-accumulated', fmtMoney(accumulated));
+    const profit = calculateCarouselProfit(d.cards || [], { balance: amount, rate: safeRate });
+    const profitCard = document.getElementById('carousel-profit-card');
+    if (profitCard) {
+      const totalDebt = Number(profit.total_grace_debt) || 0;
+      const visible = safeRate > 0 && totalDebt > 0;
+      profitCard.hidden = !visible;
+      if (visible) {
+        set('cp-rate', 'ставка НС ' + safeRate + '%');
+        set('cp-monthly', '~' + fmtMoney(profit.monthly_profit) + '/мес');
+        set(
+          'cp-detail',
+          'В грейсе: ' +
+            fmtMoney(totalDebt) +
+            ' • До дат погашения набежит: ~' +
+            fmtMoney(Math.round(Number(profit.until_due_profit) || 0)),
+        );
+        const note = document.getElementById('cp-note');
+        if (note) {
+          const limited = amount > 0 && totalDebt > amount;
+          note.hidden = !limited;
+          if (limited) {
+            note.textContent =
+              'На НС ' +
+              fmtMoney(amount) +
+              ' — меньше долга в грейсе, профит считается только с доступной суммы.';
+          }
+        }
+      }
+    }
   }
 
   function timelineRelativeLabel(dateStr) {

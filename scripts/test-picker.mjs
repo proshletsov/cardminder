@@ -39,6 +39,7 @@ const {
   calculateMissedGracePenalty,
   rankCardsForPayment,
   graceExtensionDueDate,
+  calculateCarouselProfit,
   DEFAULT_INTEREST_RATE,
 } = picker;
 
@@ -625,6 +626,60 @@ eq(
 ok(
   /Лимит вывода в грейс превышен/.test(transfer80kNewTpl.ineligible[0].reason),
   'Пикер: причина отказа — лимит вывода 50k',
+);
+
+/* 12. calculateCarouselProfit — «Счётчик профита от кредитной карусели» */
+const carouselCards = [
+  { id: 1, active: true, debt: 100000, days_left: 30 },
+  { id: 2, active: true, debt: 50000, days_left: 15 },
+  { id: 3, active: true, debt: 20000, days_left: -3 },
+  { id: 4, active: false, debt: 40000, days_left: 10 },
+  { id: 5, active: true, debt: 0, days_left: 20 },
+];
+const carouselFull = calculateCarouselProfit(carouselCards, { balance: 500000, rate: 20 });
+eq(carouselFull.total_grace_debt, 150000, 'карусель: долг в грейсе 150k (просрочка/неактивные/0 исключены)');
+eq(carouselFull.working_amount, 150000, 'карусель: достаточно баланса НС — работает весь долг');
+eq(carouselFull.monthly_profit, 2500, 'карусель: доход в месяц ~2 500 ₽');
+near(carouselFull.until_due_profit, 2054.79, 'карусель: доход до дат погашения');
+eq(carouselFull.rate, 20, 'карусель: ставка НС 20%');
+
+const carouselPartial = calculateCarouselProfit(carouselCards, { balance: 30000, rate: 20 });
+eq(carouselPartial.total_grace_debt, 150000, 'карусель partial: общий долг 150k');
+eq(carouselPartial.working_amount, 30000, 'карусель partial: работает только остаток НС 30k');
+eq(carouselPartial.monthly_profit, 500, 'карусель partial: доход в месяц ~500 ₽');
+near(carouselPartial.until_due_profit, 410.96, 'карусель partial: until_due пропорционально доле 30/150');
+
+const carouselTheoretical = calculateCarouselProfit(carouselCards, { balance: 0, rate: 12 });
+eq(carouselTheoretical.working_amount, 150000, 'карусель: balance 0 — теоретический потенциал');
+eq(carouselTheoretical.monthly_profit, 1500, 'карусель: теоретический доход в месяц');
+near(carouselTheoretical.until_due_profit, 1232.88, 'карусель: теоретический доход до дат погашения');
+
+const carouselZeroRate = calculateCarouselProfit(carouselCards, { balance: 50000, rate: 0 });
+eq(carouselZeroRate.working_amount, 50000, 'карусель zero rate: working_amount остаётся');
+eq(carouselZeroRate.monthly_profit, 0, 'карусель zero rate: monthly_profit 0');
+eq(carouselZeroRate.until_due_profit, 0, 'карусель zero rate: until_due_profit 0');
+eq(carouselZeroRate.rate, 0, 'карусель zero rate: rate 0');
+
+const carouselNoDebt = calculateCarouselProfit([], { balance: 50000, rate: 20 });
+eq(carouselNoDebt.total_grace_debt, 0, 'карусель без долга: total 0');
+eq(carouselNoDebt.working_amount, 0, 'карусель без долга: working 0');
+eq(carouselNoDebt.monthly_profit, 0, 'карусель без долга: monthly 0');
+eq(carouselNoDebt.until_due_profit, 0, 'карусель без долга: until_due 0');
+
+const carouselAllOverdue = calculateCarouselProfit(
+  [{ active: true, debt: 50000, days_left: -1 }],
+  { balance: 50000, rate: 20 },
+);
+eq(carouselAllOverdue.total_grace_debt, 0, 'карусель: просроченные карты не учитываются');
+
+kv._reset();
+const carouselState = await cardsLib.buildState();
+ok(
+  carouselState.carousel_profit &&
+    typeof carouselState.carousel_profit === 'object' &&
+    typeof carouselState.carousel_profit.monthly_profit === 'number' &&
+    typeof carouselState.carousel_profit.until_due_profit === 'number',
+  'buildState: carousel_profit передаётся в состояние',
 );
 
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);

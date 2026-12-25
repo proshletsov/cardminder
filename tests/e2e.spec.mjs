@@ -1146,6 +1146,105 @@ test('Долг/Уведомления/Настройки: статистика �
   expect(settingsOverflow).toBeLessThanOrEqual(1);
 });
 
+
+test('Профит от карусели: плашка в накопительном счёте, частичное покрытие и 375px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.waitForSelector('.payments-topbar');
+
+  const today = await page.evaluate(function () {
+    return new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  });
+  const due = new Date(today + 'T00:00:00Z');
+  due.setUTCDate(due.getUTCDate() + 30);
+  const dueDate = due.toISOString().slice(0, 10);
+
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Карта для карусели');
+  await page.fill('#card-form input[name="debt"]', '100000');
+  await page.fill('#card-form input[name="due_date"]', dueDate);
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  await page.click('[data-tab="debt"]');
+  const profitCard = page.locator('#carousel-profit-card');
+  await expect(page.locator('#savings-rate')).toBeVisible({ timeout: 15000 });
+
+  // Ставка 0 — плашка скрыта.
+  await page.fill('#savings-rate', '0');
+  await page.fill('#savings-override', '');
+  await page.click('[data-action="save-savings"]');
+  await expect(profitCard).toBeHidden({ timeout: 15000 });
+
+  // Ставка 20%, баланс НС по умолчанию = долг: 100 000 × 20% / 12 ≈ 1 667 ₽/мес.
+  await page.fill('#savings-rate', '20');
+  await page.fill('#savings-override', '');
+  await page.click('[data-action="save-savings"]');
+  await expect(profitCard).toBeVisible({ timeout: 15000 });
+  await expect(profitCard).toContainText('Профит от карусели');
+  await expect(profitCard).toContainText('ставка НС 20%');
+  await expect(profitCard).toContainText('~1 667 ₽/мес');
+  await expect(profitCard).toContainText('В грейсе: 100 000 ₽');
+  await expect(profitCard).toContainText('До дат погашения набежит: ~');
+  await expect(profitCard.locator('#cp-note')).toBeHidden();
+
+  // Частичное покрытие: на НС 50 000 ₽ → ~833 ₽/мес и мягкая пометка.
+  await page.fill('#savings-override', '50000');
+  await page.click('[data-action="save-savings"]');
+  await expect(profitCard).toBeVisible({ timeout: 15000 });
+  await expect(profitCard).toContainText('~833 ₽/мес');
+  await expect(profitCard).toContainText('В грейсе: 100 000 ₽');
+  await expect(profitCard.locator('#cp-note')).toBeVisible();
+  await expect(profitCard.locator('#cp-note')).toContainText(
+    'На НС 50 000 ₽ — меньше долга в грейсе',
+  );
+
+  // Живое обновление при вводе ставки без сохранения.
+  await page.fill('#savings-rate', '10');
+  await expect(profitCard).toContainText('~417 ₽/мес');
+  await page.fill('#savings-rate', '20');
+
+  const lightCheck = await page.evaluate(function () {
+    return {
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      bg: getComputedStyle(document.querySelector('#carousel-profit-card')).backgroundColor,
+    };
+  });
+  expect(lightCheck.overflow).toBeLessThanOrEqual(1);
+  expect(lightCheck.bg).not.toBe('rgba(0, 0, 0, 0)');
+
+  // Светлая и тёмная темы: плашка меняет фон и остаётся видимой.
+  await page.click('[data-tab="backup"]');
+  await page.click('[data-action="set-theme"][data-theme-value="light"]');
+  await page.click('[data-tab="debt"]');
+  await expect(profitCard).toBeVisible({ timeout: 10000 });
+  const lightBg = await profitCard.evaluate(function (el) {
+    return getComputedStyle(el).backgroundColor;
+  });
+  await page.click('[data-tab="backup"]');
+  await page.click('[data-action="set-theme"][data-theme-value="dark"]');
+  await page.click('[data-tab="debt"]');
+  await expect(profitCard).toBeVisible({ timeout: 10000 });
+  const darkBg = await profitCard.evaluate(function (el) {
+    return getComputedStyle(el).backgroundColor;
+  });
+  expect(lightBg).not.toBe(darkBg);
+  const finalOverflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(finalOverflow).toBeLessThanOrEqual(1);
+});
+
 test('Сводка и общий фильтр Все/Карты/Подписки в Платежах, Сводке и Уведомлениях', async ({
   page,
 }) => {
@@ -1437,7 +1536,32 @@ test('Telegram Mini App: валидный initData → облачный режи
       { key: 'wife', label: 'Жена' },
       { key: 'father', label: 'Отец' },
     ],
-    cards: [],
+    cards: [
+      {
+        id: 1,
+        name: 'Карта для карусели',
+        owner: 'me',
+        owner_label: 'Я',
+        type: 'floating_grace',
+        type_label: 'Плавающий грейс',
+        grace_days: 100,
+        debt: 100000,
+        amount_due: 100000,
+        active: true,
+        due_date: '2027-01-24',
+        due_date_effective: '2027-01-24',
+        days_left: 30,
+        status_text: 'Через 30 дн.',
+        urgency: 'green',
+        credit_limit: 0,
+        cash_allowance_limit: 0,
+        cash_allowance_remaining: 0,
+        is_frozen: false,
+        pick_due_date: '2027-01-24',
+        pick_free_days: 30,
+        grace_penalty: 0,
+      },
+    ],
     subscriptions: [],
     subscription_summary: {
       total: 0,
@@ -1462,20 +1586,27 @@ test('Telegram Mini App: валидный initData → облачный режи
     cash_gap_forecast: [],
     notification_log: [],
     totals: {
-      total: 0,
-      by_owner: { me: 0, wife: 0, father: 0 },
-      active_counts: { me: 0, wife: 0, father: 0 },
+      total: 100000,
+      by_owner: { me: 100000, wife: 0, father: 0 },
+      active_counts: { me: 1, wife: 0, father: 0 },
     },
     savings: {
-      rate: 0,
+      rate: 16.5,
       savings_override: null,
-      amount: 0,
-      balance: 0,
+      amount: 100000,
+      balance: 100000,
       days_in_month: 31,
       day_of_month: 25,
-      daily: 0,
-      monthly: 0,
-      accumulated: 0,
+      daily: 45.21,
+      monthly: 1401.37,
+      accumulated: 1130.14,
+    },
+    carousel_profit: {
+      total_grace_debt: 100000,
+      working_amount: 100000,
+      monthly_profit: 1375,
+      until_due_profit: 2712.33,
+      rate: 16.5,
     },
     card_types: {},
     mini_app_url: 'https://example.com/',
@@ -1542,6 +1673,14 @@ test('Telegram Mini App: валидный initData → облачный режи
     return window.__serverlessCalls;
   });
   expect(calls).toContain('getState');
+
+  // Плашка «Профит от карусели» работает и в Telegram Mini App (облачный getState).
+  await page.click('[data-tab="debt"]');
+  const tgProfit = page.locator('#carousel-profit-card');
+  await expect(tgProfit).toBeVisible({ timeout: 10000 });
+  await expect(tgProfit).toContainText('Профит от карусели');
+  await expect(tgProfit).toContainText('~1 375 ₽/мес');
+  await expect(tgProfit).toContainText('В грейсе: 100 000 ₽');
 
   // Без необработанных исключений.
   expect(pageErrors).toEqual([]);

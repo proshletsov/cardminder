@@ -1079,6 +1079,68 @@ button {
   line-height: 1.45;
 }
 
+.carousel-profit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--text);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.carousel-profit-card[hidden],
+.carousel-profit-note[hidden] {
+  display: none;
+}
+
+.carousel-profit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.carousel-profit-label {
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
+  color: var(--accent-text-strong);
+}
+
+.carousel-profit-rate {
+  font-size: 11px;
+  color: var(--hint);
+  white-space: nowrap;
+}
+
+.carousel-profit-value {
+  font-size: 20px;
+  font-weight: 780;
+  line-height: 1.2;
+  color: var(--green-text);
+  overflow-wrap: anywhere;
+}
+
+.carousel-profit-sub {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.carousel-profit-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--yellow-text);
+  overflow-wrap: anywhere;
+}
+
 .history-list {
   display: flex;
   flex-direction: column;

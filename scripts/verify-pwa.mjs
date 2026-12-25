@@ -715,6 +715,7 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'risk_gap',
     'profit',
     'graceExtensionDueDate',
+    'calculateCarouselProfit',
   ]) {
     assert(picker.includes(marker), `picker.js: нет ${marker}`);
   }
@@ -727,6 +728,7 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'interest_rate_purchase',
     'grace_type',
     'is_frozen',
+    'carousel_profit',
     "from './picker.js'",
   ]) {
     assert(cards.includes(marker), `cards.js: нет ${marker}`);
@@ -762,6 +764,12 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     'graceExtensionDueDate',
     ' дн. при платном продлении',
     ' (до ',
+    'calculateCarouselProfit',
+    'carousel-profit-card',
+    'Профит от карусели',
+    'В грейсе: ',
+    'До дат погашения набежит: ~',
+    'меньше долга в грейсе',
   ]) {
     assert(main.includes(marker), `main.js: нет UI пикера/грейса ${marker}`);
   }
@@ -775,6 +783,9 @@ check('Smart Card Picker и цена пропуска грейса', () => {
     '.picker-card-badge',
     '.picker-ineligible',
     '.grace-penalty-note',
+    '.carousel-profit-card',
+    '.carousel-profit-value',
+    '.carousel-profit-note',
   ]) {
     assert(css.includes(marker), `style.css: нет стиля пикера/грейса ${marker}`);
   }

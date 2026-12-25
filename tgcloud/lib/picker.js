@@ -117,6 +117,57 @@ export function calculateMissedGracePenalty(card, transactions, today) {
 }
 
 /**
+ * «Счётчик профита от кредитной карусели»: пассивный доход на накопительном счёте
+ * за счёт беспроцентного периода по активным непросроченным картам.
+ * cards — обогащённые карты (enrichCard): active, debt, days_left.
+ * savings — { rate, balance } (если balance <= 0 — считаем теоретический потенциал).
+ */
+export function calculateCarouselProfit(cards, savings) {
+  const list = Array.isArray(cards) ? cards : [];
+  const s = savings && typeof savings === 'object' ? savings : {};
+  const rawRate = Number(String(s.rate == null ? '' : s.rate).replace(',', '.'));
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0;
+  const rawBalance = Number(s.balance);
+  const balance = Number.isFinite(rawBalance) && rawBalance > 0 ? rawBalance : 0;
+
+  const activeCards = [];
+  let total = 0;
+  for (const card of list) {
+    if (!card || typeof card !== 'object') continue;
+    if (card.active === false) continue;
+    const debt = Number(card.debt);
+    if (!Number.isFinite(debt) || debt <= 0.005) continue;
+    const daysRaw = Number(card.days_left);
+    if (Number.isFinite(daysRaw) && daysRaw < 0) continue;
+    const days = Number.isFinite(daysRaw) ? Math.max(0, daysRaw) : 0;
+    activeCards.push({ debt, days });
+    total += debt;
+  }
+
+  const totalGraceDebt = round2(total);
+  const workingRaw = balance > 0 ? Math.min(total, balance) : total;
+  const workingAmount = round2(workingRaw);
+  const share = total > 0.005 ? workingRaw / total : 0;
+  const monthlyProfit = Math.round((workingRaw * (rate / 100)) / 12);
+
+  let untilDue = 0;
+  if (rate > 0 && total > 0.005) {
+    for (const item of activeCards) {
+      const cardWorkingDebt = item.debt * share;
+      untilDue += cardWorkingDebt * (rate / 100 / 365) * item.days;
+    }
+  }
+
+  return {
+    total_grace_debt: totalGraceDebt,
+    working_amount: workingAmount,
+    monthly_profit: monthlyProfit,
+    until_due_profit: round2(untilDue),
+    rate,
+  };
+}
+
+/**
  * Ранжирование карт для оплаты сегодня на сумму amount типом opType.
  * cards — обогащённые карты (enrichCard): у каждой есть pick_due_date,
  * pick_free_days, credit_limit, debt, cash_allowance_* и is_frozen.
