@@ -718,6 +718,60 @@ async function main() {
   }
   setMockFetch(null);
 
+  /* 8. Ссылка OAuth-токена Яндекс Диска и ручной приём #access_token */
+  const constants = await import('../webapp/src/constants.js');
+  eq(
+    constants.YANDEX_OAUTH_TOKEN_REDIRECT_URI,
+    'https://yandex.ru',
+    'Yandex OAuth token redirect_uri',
+  );
+  const yandexAuthUrl = constants.buildYandexTokenAuthUrl('test-yandex-client-id');
+  ok(
+    yandexAuthUrl.startsWith(
+      'https://oauth.yandex.ru/authorize?response_type=token&client_id=test-yandex-client-id',
+    ),
+    'buildYandexTokenAuthUrl: authorize URL с client_id',
+  );
+  ok(
+    yandexAuthUrl.includes('redirect_uri=' + encodeURIComponent('https://yandex.ru')),
+    'buildYandexTokenAuthUrl: redirect_uri=https://yandex.ru',
+  );
+  ok(
+    !yandexAuthUrl.includes(encodeURIComponent('https://proshletsov.github.io/cardminder/')),
+    'buildYandexTokenAuthUrl: не редиректит в веб-версию CardMinder',
+  );
+  const parsedYandexHash = constants.parseYandexOAuthHash(
+    '#access_token=manual-token-777&expires_in=3600&state=st-1',
+  );
+  eq(parsedYandexHash.token, 'manual-token-777', 'parseYandexOAuthHash: access_token');
+  eq(parsedYandexHash.state, 'st-1', 'parseYandexOAuthHash: state');
+  eq(parsedYandexHash.error, '', 'parseYandexOAuthHash: без ошибки');
+  eq(
+    constants.parseYandexOAuthHash('#error=access_denied&error_description=denied').error,
+    'denied',
+    'parseYandexOAuthHash: error_description',
+  );
+  eq(
+    constants.parseYandexOAuthHash('').token,
+    '',
+    'parseYandexOAuthHash: пустой hash',
+  );
+  const mainOauthSrc = fs.readFileSync(path.join(ROOT, 'webapp/src/main.js'), 'utf8');
+  for (const marker of [
+    'buildYandexTokenAuthUrl',
+    'parseYandexOAuthHash',
+    'pendingYandexManualToken',
+    'Ваш OAuth-токен Яндекс Диска',
+    '📋 Скопировать токен',
+    'copy-yandex-manual-token',
+    'yandex-manual-token',
+  ]) {
+    ok(
+      mainOauthSrc.includes(marker),
+      `webapp/src/main.js: есть обработчик OAuth-токена (${marker})`,
+    );
+  }
+
   console.log(`ALL SYNC TESTS PASSED (${checks} assertions)`);
 }
 

@@ -2586,6 +2586,49 @@ test('Telegram Mini App: валидный initData → облачный режи
   expect(jsErrors).toEqual([]);
 });
 
+test('Яндекс OAuth: #access_token в обычном браузере → окно копирования токена', async ({
+  page,
+  context,
+}) => {
+  const pageErrors = [];
+  page.on('pageerror', function (err) {
+    pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/#access_token=yandex-e2e-token-123&expires_in=3600', {
+    waitUntil: 'load',
+  });
+  const modal = page.locator('#modal-root .modal');
+  await expect(modal).toBeVisible({ timeout: 20000 });
+  await expect(modal).toContainText('Ваш OAuth-токен Яндекс Диска');
+  await expect(modal).toContainText('Скопируйте его и вставьте в Telegram Mini App');
+  const tokenArea = page.locator('#yandex-manual-token');
+  await expect(tokenArea).toHaveValue('yandex-e2e-token-123');
+  const copyBtn = modal.locator('[data-modal-action="copy-yandex-manual-token"]');
+  await expect(copyBtn).toContainText('📋 Скопировать токен');
+  // Хэш не затёрт молча, пока окно копирования открыто.
+  const hashWhileOpen = await page.evaluate(function () {
+    return window.location.hash;
+  });
+  expect(hashWhileOpen).toContain('access_token=yandex-e2e-token-123');
+
+  await copyBtn.click();
+  const clipboardText = await page.evaluate(function () {
+    return navigator.clipboard.readText();
+  });
+  expect(clipboardText).toBe('yandex-e2e-token-123');
+  await expect(copyBtn).toContainText('Токен скопирован');
+
+  // Закрытие окна убирает токен из адресной строки.
+  await modal.locator('.modal-close[data-modal-action="close"]').click();
+  await expect(page.locator('#modal-root .modal')).toHaveCount(0);
+  const hashAfterClose = await page.evaluate(function () {
+    return window.location.hash;
+  });
+  expect(hashAfterClose).not.toContain('access_token');
+  expect(pageErrors).toEqual([]);
+});
+
 test('Telegram Mini App: режим синхронизации/бэкапов и автовыгрузка на Яндекс Диск', async ({
   page,
   context,
@@ -2825,9 +2868,8 @@ test('Telegram Mini App: режим синхронизации/бэкапов и
   expect(openLinks.length).toBe(1);
   expect(openLinks[0]).toContain('https://oauth.yandex.ru/authorize?response_type=token&client_id=');
   expect(openLinks[0]).toContain('client_id=fc908c9a6cb54b8bb14514c71d6025a4');
-  expect(openLinks[0]).toContain(
-    'redirect_uri=' + encodeURIComponent('https://proshletsov.github.io/cardminder/'),
-  );
+  expect(openLinks[0]).toContain('redirect_uri=' + encodeURIComponent('https://yandex.ru'));
+  expect(openLinks[0]).not.toContain(encodeURIComponent('https://proshletsov.github.io/cardminder/'));
 
   // Сохранение токена (маскированное поле, токен не отображается в UI).
   await tokenInput.fill('yandex-e2e-token-123');

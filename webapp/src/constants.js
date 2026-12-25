@@ -3,9 +3,33 @@
 
 export const YANDEX_OAUTH_CLIENT_ID_DEFAULT = 'fc908c9a6cb54b8bb14514c71d6025a4';
 export const YANDEX_OAUTH_REDIRECT_FALLBACK = 'https://proshletsov.github.io/cardminder/';
+export const YANDEX_OAUTH_TOKEN_REDIRECT_URI = 'https://yandex.ru';
 export const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';
 export const YANDEX_OAUTH_STATE_KEY = 'cardminder_yandex_oauth_state';
 export const NEW_DEVICE_OAUTH_FLAG = 'cardminder_restore_after_oauth';
+
+/** OAuth-ссылка Яндекса для получения токена вручную (redirect_uri=https://yandex.ru). */
+export function buildYandexTokenAuthUrl(clientId) {
+  const id = String(clientId == null ? '' : clientId).trim();
+  return (
+    'https://oauth.yandex.ru/authorize?response_type=token&client_id=' +
+    encodeURIComponent(id) +
+    '&redirect_uri=' +
+    encodeURIComponent(YANDEX_OAUTH_TOKEN_REDIRECT_URI)
+  );
+}
+
+/** Разбирает hash OAuth-редиректа Яндекса (#access_token=... / #error=...). */
+export function parseYandexOAuthHash(hash) {
+  const raw = String(hash == null ? '' : hash);
+  if (!raw || raw === '#') return { token: '', error: '', state: '' };
+  const params = new URLSearchParams(raw.charAt(0) === '#' ? raw.slice(1) : raw);
+  return {
+    token: String(params.get('access_token') || ''),
+    error: String(params.get('error_description') || params.get('error') || ''),
+    state: String(params.get('state') || ''),
+  };
+}
 
 export const GOOGLE_OAUTH_REDIRECT_URI =
   'https://proshletsov.github.io/cardminder/oauth-google.html';

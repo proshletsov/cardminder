@@ -4,6 +4,8 @@
 import {
   YANDEX_OAUTH_CLIENT_ID_DEFAULT,
   YANDEX_OAUTH_REDIRECT_FALLBACK,
+  buildYandexTokenAuthUrl,
+  parseYandexOAuthHash,
   YANDEX_CLIENT_ID_STORAGE,
   YANDEX_OAUTH_STATE_KEY,
   NEW_DEVICE_OAUTH_FLAG,
@@ -149,6 +151,8 @@ import {
 
   let pendingOAuthToken = null;
   let pendingOAuthError = null;
+  let pendingYandexManualToken = null;
+  let yandexManualTokenModalShown = false;
   let googleAuthInFlight = false;
 
   function randomOAuthState() {
@@ -165,14 +169,28 @@ import {
     }
   }
 
+  function clearYandexOAuthHash() {
+    try {
+      if (window.location.hash) {
+        window.history.replaceState(
+          null,
+          '',
+          window.location.pathname + window.location.search,
+        );
+      }
+    } catch (e) {
+      debugLog('clearYandexOAuthHash', e);
+    }
+  }
+
   function captureOAuthRedirect() {
     try {
       const hash = String(window.location.hash || '');
       if (!hash || hash.length < 2) return;
-      const params = new URLSearchParams(hash.slice(1));
-      const token = params.get('access_token');
-      const err = params.get('error_description') || params.get('error');
-      const returnedState = params.get('state');
+      const parsed = parseYandexOAuthHash(hash);
+      const token = parsed.token;
+      const err = parsed.error;
+      const returnedState = parsed.state;
       if (!token && !err) return;
       let stored = null;
       try {
@@ -181,28 +199,28 @@ import {
       } catch (e) {
         stored = null;
       }
+      const storedState = stored && stored.state ? String(stored.state) : '';
+      if (token && !storedState) {
+        // Обычный браузер без активной OAuth-сессии (например, редирект из
+        // Telegram Mini App): не затираем хэш молча и показываем окно для
+        // копирования токена, чтобы его можно было вставить в Mini App.
+        pendingYandexManualToken = token;
+        return;
+      }
       try {
         localStorage.removeItem(YANDEX_OAUTH_STATE_KEY);
       } catch (e) {
         debugLog('captureOAuthRedirect', e);
       }
       if (token) {
-        if (!stored || !stored.state || stored.state !== returnedState) {
+        if (!storedState || storedState !== returnedState) {
           pendingOAuthError = 'Проверка state не пройдена — повторите вход через Яндекс';
         } else {
           pendingOAuthToken = token;
         }
       }
       if (err) pendingOAuthError = err;
-      try {
-        window.history.replaceState(
-          null,
-          '',
-          window.location.pathname + window.location.search,
-        );
-      } catch (e) {
-        debugLog('captureOAuthRedirect', e);
-      }
+      clearYandexOAuthHash();
     } catch (err) {
       debugLog('captureOAuthRedirect', err);
     }
@@ -7141,13 +7159,66 @@ import {
       toast('⚠️ Не указан Client ID приложения Яндекс OAuth', 'error');
       return;
     }
-    const url =
-      'https://oauth.yandex.ru/authorize?response_type=token&client_id=' +
-      encodeURIComponent(clientId) +
-      '&redirect_uri=' +
-      encodeURIComponent(yandexRedirectUri());
+    const url = buildYandexTokenAuthUrl(clientId);
     openExternalUrl(url);
     haptic('selection');
+  }
+
+  function openYandexManualTokenModal() {
+    if (!pendingYandexManualToken) return;
+    const html =
+      '<div class="modal-header"><div class="modal-title">☁️ Ваш OAuth-токен Яндекс Диска</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Яндекс вернул токен в адресную строку. Скопируйте его и вставьте в Telegram Mini App → «Настройки» → «Синхронизация и бэкапы» → «OAuth-токен Яндекс Диска».</div>' +
+      '<div class="field"><label for="yandex-manual-token">Токен</label><textarea id="yandex-manual-token" rows="3" readonly autocomplete="off" spellcheck="false">' +
+      esc(pendingYandexManualToken) +
+      '</textarea></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="copy-yandex-manual-token">📋 Скопировать токен</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>';
+    openModal(html);
+  }
+
+  function maybeShowYandexManualTokenModal() {
+    if (yandexManualTokenModalShown || !pendingYandexManualToken) return;
+    if (modalRoot.innerHTML.trim()) return;
+    yandexManualTokenModalShown = true;
+    openYandexManualTokenModal();
+  }
+
+  async function copyYandexManualToken(btn) {
+    const token = pendingYandexManualToken;
+    if (!token) return;
+    const area = modalRoot.querySelector('#yandex-manual-token');
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(token);
+        copied = true;
+      }
+    } catch (err) {
+      copied = false;
+    }
+    if (!copied && area) {
+      try {
+        area.focus();
+        area.select();
+        copied = Boolean(document.execCommand && document.execCommand('copy'));
+      } catch (err) {
+        copied = false;
+      }
+    }
+    if (copied) {
+      haptic('success');
+      if (btn) btn.textContent = '✓ Токен скопирован';
+      toast('📋 Токен скопирован — вставьте его в Telegram Mini App');
+    } else {
+      if (area) {
+        area.focus();
+        area.select();
+      }
+      haptic('error');
+      toast('⚠️ Не удалось скопировать — выделите токен и скопируйте вручную', 'error');
+    }
   }
 
   async function setSyncBackupMode(mode, btn) {
@@ -7702,6 +7773,10 @@ import {
     modalRoot.innerHTML = '';
     state.editId = null;
     state.editOpts = null;
+    if (pendingYandexManualToken) {
+      pendingYandexManualToken = null;
+      clearYandexOAuthHash();
+    }
     updateBackButton();
   }
 
@@ -9903,6 +9978,8 @@ import {
       saveYandexTokenFromModal(el);
     } else if (action === 'yandex-token-clear') {
       clearYandexToken(el);
+    } else if (action === 'copy-yandex-manual-token') {
+      copyYandexManualToken(el);
     } else if (action === 'google-oauth-submit-manual') {
       submitManualGoogleOAuth(el);
     } else if (action === 'google-oauth-reopen') {
@@ -10278,6 +10355,7 @@ import {
       }
     });
 
+    maybeShowYandexManualTokenModal();
     if (APP_MODE === 'local') {
       setAppModeUi();
       ensureLocalBackend()
