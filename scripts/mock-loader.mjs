@@ -11,5 +11,11 @@ export async function resolve(specifier, context, nextResolve) {
       shortCircuit: true,
     };
   }
+  if (specifier === './seed.js') {
+    return {
+      url: new URL('./mock-seed.mjs', import.meta.url).href,
+      shortCircuit: true,
+    };
+  }
   return nextResolve(specifier, context);
 }

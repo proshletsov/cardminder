@@ -88,6 +88,7 @@ const PUBLIC_FILES = [
   'scripts/mock-loader.mjs',
   'scripts/mock-sdk.mjs',
   'scripts/mock-config.mjs',
+  'scripts/mock-seed.mjs',
   'scripts/test-google-oauth.mjs',
   'scripts/test-google-drive.mjs',
   'scripts/test-ics.mjs',
