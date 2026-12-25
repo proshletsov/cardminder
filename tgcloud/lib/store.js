@@ -805,6 +805,28 @@ export async function removeTransactionRecord(id, month) {
   return { transaction: clone(removed), month: found.month };
 }
 
+/** Обновляет запись операции в её шарде (без изменения балансов/долга). */
+export async function updateTransactionRecord(record, month) {
+  if (!record || typeof record !== 'object' || !record.id) {
+    throw new Error('Некорректная запись операции');
+  }
+  await ensureSeeded();
+  const targetId = String(record.id);
+  const found = await getTransactionById(targetId, normalizeTransactionMonth(month) || txMonthOf(record));
+  if (!found) return null;
+  const key = txShardKey(found.month);
+  const updated = await mutateKey(key, (current) => {
+    const list = Array.isArray(current) ? current : [];
+    const idx = list.findIndex((e) => e && String(e.id) === targetId);
+    if (idx < 0) return { result: null };
+    const next = list.slice();
+    next[idx] = record;
+    return { next: sortTransactionsDesc(next), result: record };
+  });
+  if (!updated) return null;
+  return { transaction: clone(updated), month: found.month };
+}
+
 /** Полная замена всех операций (импорт/откат): пересобирает шарды и индекс. */
 export async function replaceAllTransactions(transactions) {
   await ensureSeeded();

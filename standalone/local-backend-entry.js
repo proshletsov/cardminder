@@ -29,6 +29,8 @@ import deleteAccount from '../tgcloud/endpoints/deleteAccount.js';
 import saveTransaction from '../tgcloud/endpoints/saveTransaction.js';
 import deleteTransaction from '../tgcloud/endpoints/deleteTransaction.js';
 import getTransactionsMonth from '../tgcloud/endpoints/getTransactionsMonth.js';
+import fetchReceiptDetails from '../tgcloud/endpoints/fetchReceiptDetails.js';
+import updateTransactionReceipt from '../tgcloud/endpoints/updateTransactionReceipt.js';
 
 const handlers = {
   getState,
@@ -53,6 +55,8 @@ const handlers = {
   saveTransaction,
   deleteTransaction,
   getTransactionsMonth,
+  fetchReceiptDetails,
+  updateTransactionReceipt,
 };
 
 const ctx = { initData: { user: { id: OWNER_ID } } };

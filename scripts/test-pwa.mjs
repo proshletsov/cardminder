@@ -169,6 +169,22 @@ try {
       appJs.includes('is_primary_savings'),
     'app.js: нет UI/вызовов счетов, операций и основного накопительного счёта',
   );
+  ok(
+    appJs.includes('parseReceiptQr') &&
+      appJs.includes('receipt-scan-camera') &&
+      appJs.includes('receipt-parse-paste') &&
+      appJs.includes('CARDMINDER_QR_DECODER_URL') &&
+      appJs.includes('fetchReceiptDetails') &&
+      appJs.includes('updateTransactionReceipt') &&
+      appJs.includes('app:/receipts/'),
+    'app.js: нет сканера QR чека/проверки чеков/фото на Яндекс Диске',
+  );
+  ok(
+    html.includes('CARDMINDER_QR_DECODER_URL') &&
+      /qr-decoder\.[0-9a-f]+\.js/.test(html) &&
+      fs.existsSync(path.join(outA, (html.match(/qr-decoder\.[0-9a-f]+\.js/) || [''])[0])),
+    'PWA: ленивый jsQR-ассет не подключён/не скопирован',
+  );
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
   ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
   ok(appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'), 'app.js: нет кнопок сохранения .ics по областям');
@@ -190,6 +206,7 @@ try {
   ok(swA.includes("const CACHE_VERSION = 'test-build-a'"), 'SW A без версии');
   ok(swB.includes("const CACHE_VERSION = 'test-build-b'"), 'SW B без версии');
   ok(swA !== swB, 'SW одинаков для разных версий сборки');
+  ok(/qr-decoder\.[0-9a-f]+\.js/.test(swA), 'SW precache: нет ленивого jsQR-ассета');
   ok(!swA.includes('__CACHE_VERSION__') && !swA.includes('__PRECACHE__'), 'в sw.js остались плейсхолдеры');
   const m = /const PRECACHE_URLS = (\[[\s\S]*?\]);/.exec(swA);
   ok(Boolean(m), 'в sw.js не найден PRECACHE_URLS');
@@ -546,6 +563,14 @@ try {
       bundle.includes('getTransactionsMonth'),
     'в бандле нет помесячных операций/счетов',
   );
+  ok(
+    bundle.includes('fetchReceiptDetails') &&
+      bundle.includes('app:/receipts') &&
+      bundle.includes('uploadReceiptPhoto') &&
+      bundle.includes('downloadReceiptPhoto') &&
+      bundle.includes('proverkacheka.com'),
+    'в бандле нет проверки чеков/фото на Яндекс Диск',
+  );
   ok(appJs.includes('openOwnersEditorModal') && appJs.includes('saveOwners'), 'app.js не умеет редактировать владельцев');
   ok(appJs.includes('YANDEX_OAUTH_CLIENT_ID_DEFAULT') && appJs.includes('yandex-sync-now'), 'app.js не умеет синхронизацию Яндекс Диска');
   ok(appJs.includes('yandex-backups') && appJs.includes('openYandexBackupsModal') && appJs.includes('sync-restore-backup'), 'app.js: нет восстановления из бэкапов Яндекса');
@@ -645,7 +670,7 @@ try {
   ok(icsBundlePart.includes('BEGIN:VALARM') && icsBundlePart.includes('TRIGGER;VALUE=DATE-TIME:'), 'в бандле нет VALARM для .ics');
   ok(!/Банк\s*\*[0-9]{4}/.test(bundle), 'в бандле есть номера реальных карт');
   ok(!/\b\d{9,}\b/.test(bundle), 'в бандле есть 9+ значные идентификаторы');
-  ok(/https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
+  ok(/https?:\/\/(?!cloud-api\.yandex\.net|www\.googleapis\.com|proverkacheka\.com)/.test(bundle) === false, 'в бандле есть посторонние внешние URL');
   ok(!/token"\s*:\s*"[0-9a-f]{32,}"/.test(bundle), 'в бандле есть токен');
 
   console.log(`ALL PWA BUILD TESTS PASSED (${checks} assertions)`);

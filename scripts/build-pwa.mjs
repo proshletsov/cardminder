@@ -136,9 +136,12 @@ function transformIndexHtml(html, assets) {
   // Регистрация SW — синхронно (маленький скрипт).
   if (!out.includes('CARDMINDER_BACKEND_URL')) {
     const re = new RegExp(`(<script src="\\./${escapeRegExp(assets.app)}"></script>)`);
+    const qrScript = assets.qr
+      ? `<script>window.CARDMINDER_QR_DECODER_URL = "./${assets.qr}";</script>\n    `
+      : '';
     out = out.replace(
       re,
-      `<script>window.CARDMINDER_BACKEND_URL = "./${assets.backend}";</script>\n    <script src="./${assets.pwaRegister}"></script>\n    $1`,
+      `<script>window.CARDMINDER_BACKEND_URL = "./${assets.backend}";</script>\n    ${qrScript}<script src="./${assets.pwaRegister}"></script>\n    $1`,
     );
   }
   if (!out.includes(assets.pwaRegister)) {
@@ -176,6 +179,7 @@ const assets = {
   style: copyHashed('webapp/style.min.css', 'style', '.css'),
   app: copyHashed('webapp/app.js', 'app', '.js'),
   pwaRegister: copyHashed('webapp/pwa-register.js', 'pwa-register', '.js'),
+  qr: copyHashed('webapp/qr-decoder.js', 'qr-decoder', '.js'),
   backend: '',
 };
 
@@ -196,6 +200,7 @@ const precacheUrls = [
   `./${assets.app}`,
   `./${assets.backend}`,
   `./${assets.pwaRegister}`,
+  `./${assets.qr}`,
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

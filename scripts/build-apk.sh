@@ -29,7 +29,7 @@ BUILD="$ROOT/android/build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/assets/www" "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$ROOT/dist"
 
-cp "$ROOT/webapp/index.html" "$ROOT/webapp/oauth-google.html" "$ROOT/webapp/app.js" "$BUILD/assets/www/"
+cp "$ROOT/webapp/index.html" "$ROOT/webapp/oauth-google.html" "$ROOT/webapp/app.js" "$ROOT/webapp/qr-decoder.js" "$BUILD/assets/www/"
 cp "$ROOT/webapp/style.min.css" "$BUILD/assets/www/style.css"
 
 echo "== offline backend bundle =="
@@ -44,6 +44,9 @@ let html = fs.readFileSync(file, 'utf8');
 const injections = [];
 if (!html.includes('CARDMINDER_BACKEND_URL')) {
   injections.push('<script>window.CARDMINDER_BACKEND_URL = "backend.bundle.js";</script>');
+}
+if (!html.includes('CARDMINDER_QR_DECODER_URL')) {
+  injections.push('<script>window.CARDMINDER_QR_DECODER_URL = "qr-decoder.js";</script>');
 }
 if (!html.includes('CARDMINDER_REMINDER_URL')) {
   const reminderUrl = String(process.env.REMINDER_ENDPOINT_URL || '').trim();

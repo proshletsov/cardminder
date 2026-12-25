@@ -14,6 +14,7 @@ import {
   getAllTransactions,
   addTransactionRecord,
   removeTransactionRecord,
+  updateTransactionRecord,
   getTransactionById,
 } from './store.js';
 import { applySpendingToCards, reverseCardSpendingEffect } from './cards.js';
@@ -22,6 +23,7 @@ import {
   decorateAccount,
   normalizeTransactionInput,
   normalizeMonth,
+  normalizeReceipt,
   summarizeTransactions,
 } from './money.js';
 
@@ -31,6 +33,10 @@ function bad(description, code) {
 
 function asRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
 export async function saveAccount(rawInput) {
@@ -273,4 +279,29 @@ export async function getTransactionsMonth(rawInput) {
     summary: summarizeTransactions(transactions),
     months,
   };
+}
+
+/** Обновляет только receipt_json операции (например, yadisk_path/товары), не трогая балансы. */
+export async function updateTransactionReceipt(rawInput) {
+  const input = asRecord(rawInput);
+  const id = input.id == null ? '' : String(input.id).trim();
+  if (!id) throw bad('Не указан id операции', 'INVALID_ID');
+  if (!hasOwn(input, 'receipt_json')) throw bad('Нет данных чека', 'NO_RECEIPT');
+  const found = await getTransactionById(id, normalizeMonth(input.month));
+  if (!found) throw bad('Операция не найдена', 'NOT_FOUND');
+  const current = found.transaction;
+  let nextReceipt = null;
+  if (input.receipt_json !== null) {
+    const incoming = asRecord(input.receipt_json);
+    const merged = { ...(current.receipt_json || {}), ...incoming };
+    nextReceipt = normalizeReceipt(merged);
+  }
+  const updated = {
+    ...current,
+    receipt_json: nextReceipt,
+    updated_at: new Date().toISOString(),
+  };
+  const res = await updateTransactionRecord(updated, found.month);
+  if (!res) throw bad('Операция не найдена', 'NOT_FOUND');
+  return { ok: true, transaction: res.transaction, month: res.month };
 }

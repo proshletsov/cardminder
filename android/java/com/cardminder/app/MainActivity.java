@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.webkit.ValueCallback;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -29,6 +30,7 @@ public class MainActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
     private static final int REQ_VAULT_AUTH = 1003;
+    private static final int REQ_CAMERA = 1004;
     private static final String APP_ORIGIN = "https://appassets.androidplatform.net";
     private static final String ASSET_PREFIX = "/assets/www/";
     private static final String START_URL = APP_ORIGIN + ASSET_PREFIX + "index.html";
@@ -37,6 +39,7 @@ public class MainActivity extends Activity {
     private WebBridge webBridge;
     private ValueCallback<Uri[]> fileChooserCallback;
     private String pendingVaultAuthId = null;
+    private PermissionRequest pendingWebPermission = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -101,13 +104,53 @@ public class MainActivity extends Activity {
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     intent.setType("*/*");
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    startActivityForResult(Intent.createChooser(intent, "Выберите JSON-бэкап"), REQ_FILE_CHOOSER);
+                    startActivityForResult(Intent.createChooser(intent, "Выберите файл"), REQ_FILE_CHOOSER);
                     return true;
                 } catch (Exception err) {
                     fileChooserCallback = null;
                     callback.onReceiveValue(null);
                     return false;
                 }
+            }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    try {
+                        boolean wantsVideo = false;
+                        for (String res : request.getResources()) {
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                                wantsVideo = true;
+                                break;
+                            }
+                        }
+                        if (!wantsVideo) {
+                            request.deny();
+                            return;
+                        }
+                        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+                                == PackageManager.PERMISSION_GRANTED) {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                            return;
+                        }
+                        if (pendingWebPermission != null) {
+                            pendingWebPermission.deny();
+                        }
+                        pendingWebPermission = request;
+                        requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA);
+                    } catch (Exception err) {
+                        try {
+                            request.deny();
+                        } catch (Exception ignore) {
+                            // ignore
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingWebPermission == request) pendingWebPermission = null;
             }
         });
         webBridge = new WebBridge(this);
@@ -177,6 +220,24 @@ public class MainActivity extends Activity {
         if (p.endsWith(".svg")) return "image/svg+xml";
         if (p.endsWith(".ico")) return "image/x-icon";
         return "application/octet-stream";
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_CAMERA) return;
+        PermissionRequest req = pendingWebPermission;
+        pendingWebPermission = null;
+        if (req == null) return;
+        try {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                req.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+            } else {
+                req.deny();
+            }
+        } catch (Exception err) {
+            // разрешение уже отозвано WebView
+        }
     }
 
     @Override

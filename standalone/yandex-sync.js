@@ -5,6 +5,7 @@
 export const YANDEX_API_BASE = 'https://cloud-api.yandex.net/v1/disk';
 export const SYNC_VAULT_PATH = 'app:/vault.enc';
 export const SYNC_BACKUPS_DIR = 'app:/backups';
+export const SYNC_RECEIPTS_DIR = 'app:/receipts';
 export const SYNC_BACKUP_KEEP = 12;
 
 export class SyncError extends Error {
@@ -126,7 +127,7 @@ export async function getResourceMeta(token, path, fetchFn) {
   }
 }
 
-export async function downloadResource(token, path, fetchFn) {
+async function downloadResourceInternal(token, path, fetchFn, binary) {
   const f = getFetch(fetchFn);
   const url = YANDEX_API_BASE + '/resources/download?path=' + encodeURIComponent(path);
   const r = await request(f, url, { method: 'GET', headers: authHeaders(token) }, token);
@@ -144,7 +145,20 @@ export async function downloadResource(token, path, fetchFn) {
     throw new SyncError('Нет связи с Яндекс Диском при скачивании', 'NETWORK');
   }
   if (!res.ok) throw new SyncError('Не удалось скачать файл с Яндекс Диска (' + res.status + ')', 'API', res.status);
+  if (binary) {
+    const buf = typeof res.arrayBuffer === 'function' ? await res.arrayBuffer() : null;
+    if (!buf) throw new SyncError('Не удалось прочитать бинарный файл с Яндекс Диска', 'API');
+    return new Uint8Array(buf);
+  }
   return await res.text();
+}
+
+export async function downloadResource(token, path, fetchFn) {
+  return downloadResourceInternal(token, path, fetchFn, false);
+}
+
+export async function downloadResourceBytes(token, path, fetchFn) {
+  return downloadResourceInternal(token, path, fetchFn, true);
 }
 
 export async function uploadResource(token, path, content, fetchFn) {
@@ -189,6 +203,22 @@ export async function ensureFolder(token, path, fetchFn) {
     if (err && (err.code === 'CONFLICT' || err.status === 409)) return {};
     throw err;
   }
+}
+
+/** Создаёт вложенные папки по пути вида app:/a/b/c (родительские — по очереди). */
+export async function ensureFolderPath(token, path, fetchFn) {
+  const parts = String(path || '')
+    .split('/')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!parts.length) return null;
+  let current = parts[0];
+  let last = null;
+  for (let i = 1; i < parts.length; i++) {
+    current += '/' + parts[i];
+    last = await ensureFolder(token, current, fetchFn);
+  }
+  return last;
 }
 
 export async function copyResource(token, fromPath, toPath, fetchFn) {

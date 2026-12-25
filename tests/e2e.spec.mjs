@@ -7,6 +7,10 @@ import { test, expect } from '@playwright/test';
 import { addMonthsClamped } from '../webapp/src/constants.js';
 
 const PASSPHRASE = 'test-passphrase-123';
+const QR_FN = ['92814403', '00012345'].join('');
+const QR_FP = ['9876543', '210'].join('');
+const QR_STR =
+  't=20261225T2030&s=3450.00&fn=' + QR_FN + '&i=123456&fp=' + QR_FP + '&n=1';
 
 async function openSecondary(page, tab) {
   await page.click('#menu-btn');
@@ -1902,6 +1906,108 @@ test('Финансовый трекер: 4 вкладки, счета, опер�
     return document.documentElement.scrollWidth - window.innerWidth;
   });
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('Чек: вставка QR в + Операция, проверка товаров по токену и карточка чека', async ({
+  page,
+}) => {
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  // Мок ответа API проверки чеков на уровне локального бэкенда.
+  await page.evaluate(function () {
+    const backend = window.CardMinderBackend;
+    const orig = backend.invoke.bind(backend);
+    window.__receiptFetches = [];
+    backend.invoke = async function (name, input) {
+      if (name === 'fetchReceiptDetails') {
+        window.__receiptFetches.push(input);
+        return {
+          ok: true,
+          merchant: 'ООО Ромашка',
+          items: [
+            { name: 'Молоко 3,2%', price: 100, quantity: 2, sum: 200 },
+            { name: 'Хлеб', price: 50, quantity: 1, sum: 50 },
+          ],
+          total: 3450,
+          category_suggestion: 'Продукты',
+        };
+      }
+      return orig(name, input);
+    };
+  });
+
+  // Счёт для списания.
+  await page.click('[data-tab="accounts"]');
+  await page.click('[data-action="add-account"]');
+  await page.fill('#account-name', 'Дебетовая');
+  await page.fill('#account-balance', '10000');
+  await page.click('#account-form button[type="submit"]');
+  await expect(page.locator('.account-card', { hasText: 'Дебетовая' })).toBeVisible();
+
+  // Токен проверки чеков в настройках.
+  await openSecondary(page, 'backup');
+  await expect(page.locator('body')).toContainText('Проверка чеков');
+  await page.fill('#receipt-api-token', 'test-receipt-token');
+  await page.click('[data-action="save-receipt-token"]');
+  await expect(page.locator('body')).toContainText('токен задан');
+  await page.click('[data-tab="operations"]');
+
+  // Вставка QR-строки в модалку + Операция.
+  await page.click('[data-action="add-transaction"]');
+  await page.selectOption('#tx-category', 'Прочее');
+  const qr = QR_STR;
+  await page.fill('#receipt-qr-text', qr);
+  await page.click('[data-modal-action="receipt-parse-paste"]');
+  await expect(page.locator('#receipt-pending-preview')).toContainText('Чек распознан');
+  await expect(page.locator('#receipt-pending-preview')).toContainText('ФН ' + QR_FN);
+  await expect(page.locator('#tx-amount')).toHaveValue('3450');
+  await expect(page.locator('#tx-date')).toHaveValue('2026-12-25');
+
+  // Опциональная проверка по токену подтянула магазин, позиции и категорию.
+  await expect(page.locator('#tx-merchant')).toHaveValue('ООО Ромашка');
+  await expect(page.locator('#tx-category')).toHaveValue('Продукты');
+  await expect(page.locator('#receipt-pending-preview')).toContainText('Товаров в чеке: 2');
+  const fetches = await page.evaluate(function () {
+    return window.__receiptFetches;
+  });
+  expect(fetches.length).toBe(1);
+  expect(fetches[0].qr_raw).toBe(qr);
+  expect(fetches[0].token).toBe('test-receipt-token');
+
+  await page.selectOption('#tx-source', 'account:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('#transaction-form')).toHaveCount(0);
+
+  // В ленте есть иконка чека 🧾, по клику — реквизиты и позиции.
+  const txItem = page.locator('.tx-item', { hasText: 'ООО Ромашка' });
+  await expect(txItem).toContainText('−3 450 ₽');
+  await txItem.locator('[data-action="open-receipt"]').click();
+  const modal = page.locator('#modal-root .modal');
+  await expect(modal).toContainText('ООО Ромашка');
+  await expect(modal).toContainText(QR_FN);
+  await expect(modal).toContainText('123456');
+  await expect(modal).toContainText(QR_FP);
+  await expect(modal).toContainText('Молоко 3,2%');
+  await expect(modal).toContainText('Хлеб');
+  const uploadBtn = modal.locator('[data-modal-action="receipt-upload-photo"]');
+  await expect(uploadBtn).toContainText('Прикрепить фото чека (Яндекс Диск)');
+  await expect(uploadBtn).toBeDisabled();
+
+  // Баланс счёта уменьшился на сумму чека.
+  const state = await page.evaluate(function () {
+    return window.CardMinderBackend.invoke('getState', {});
+  });
+  expect(state.accounts.find((a) => a.name === 'Дебетовая').balance).toBe(6550);
+  expect(state.transactions.find((t) => t.merchant === 'ООО Ромашка').receipt_json.fn).toBe(
+    QR_FN,
+  );
 });
 
 test('Telegram Mini App: валидный initData → облачный режим без локального сейфа', async ({

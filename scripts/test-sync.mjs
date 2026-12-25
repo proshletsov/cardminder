@@ -42,10 +42,17 @@ function errCode(err) {
 }
 
 function response(status, payload) {
+  const isBinary = payload instanceof Uint8Array;
   return {
     ok: status >= 200 && status < 300,
     status,
-    text: async () => (typeof payload === 'string' ? payload : JSON.stringify(payload)),
+    text: async () =>
+      isBinary ? Buffer.from(payload).toString('utf8') : typeof payload === 'string' ? payload : JSON.stringify(payload),
+    arrayBuffer: async () => {
+      if (isBinary) return payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);
+      const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      return new TextEncoder().encode(text).buffer;
+    },
   };
 }
 
@@ -56,12 +63,18 @@ function makeMockYandex(goodToken) {
   let revision = 0;
   const nowIso = () => new Date(Date.now() + revision).toISOString();
 
-  function putFile(filePath, text) {
+  function putFile(filePath, content) {
     revision++;
     const now = nowIso();
-    const md5 = createHash('md5').update(String(text)).digest('hex');
+    const isBinary = content instanceof Uint8Array;
+    const text = isBinary ? '' : String(content);
+    const bytes = isBinary ? new Uint8Array(content) : null;
+    const md5 = createHash('md5')
+      .update(isBinary ? Buffer.from(bytes) : text)
+      .digest('hex');
     files.set(filePath, {
-      text: String(text),
+      text,
+      bytes,
       md5,
       revision,
       modified: now,
@@ -77,7 +90,7 @@ function makeMockYandex(goodToken) {
     if (u.origin === 'https://upload.test') {
       if (method !== 'PUT') return response(405, { message: 'method' });
       const filePath = decodeURIComponent(u.pathname.slice(1));
-      putFile(filePath, options.body == null ? '' : String(options.body));
+      putFile(filePath, options.body == null ? '' : options.body);
       return response(201, {});
     }
     if (u.origin === 'https://download.test') {
@@ -92,7 +105,7 @@ function makeMockYandex(goodToken) {
       if (!options.headers || options.headers.Authorization !== 'OAuth ' + goodToken) {
         return response(401, { message: 'unauthorized download' });
       }
-      return response(200, f.text);
+      return response(200, f.bytes || f.text);
     }
     if (u.origin !== 'https://cloud-api.yandex.net' || !u.pathname.startsWith('/v1/disk')) {
       return response(404, { message: 'unknown host' });
@@ -122,7 +135,7 @@ function makeMockYandex(goodToken) {
               created: f.created,
               modified: f.modified,
               md5: f.md5,
-              size: f.text.length,
+              size: f.bytes ? f.bytes.length : f.text.length,
             };
           })
           .sort((a, b) => String(b.created).localeCompare(String(a.created)));
@@ -143,7 +156,7 @@ function makeMockYandex(goodToken) {
         path: f.path,
         type: 'file',
         md5: f.md5,
-        size: f.text.length,
+        size: f.bytes ? f.bytes.length : f.text.length,
         revision: f.revision,
         modified: f.modified,
         created: f.created,
@@ -407,6 +420,44 @@ async function main() {
     ok(yandex.backups().length <= 2, 'ротация ' + i + ': бэкапов <= 2');
   }
 
+  /* 4b. Фото чека на Яндекс Диске: app:/receipts/YYYY-MM/<tx_id>.jpg и обратное скачивание */
+  const jpegBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 0xff, 0xd9]);
+  const jpegBase64 = Buffer.from(jpegBytes).toString('base64');
+  const uploadedReceipt = await A.sync.uploadReceiptPhoto({
+    tx_id: 'tx-test-1',
+    month: '2026-12',
+    base64: jpegBase64,
+    fetch: yandex.fetch,
+  });
+  eq(uploadedReceipt.ok, true, 'uploadReceiptPhoto: ok');
+  eq(uploadedReceipt.yadisk_path, 'app:/receipts/2026-12/tx-test-1.jpg', 'uploadReceiptPhoto: путь в app:/receipts');
+  ok(yandex.dirs.has('app:/receipts'), 'uploadReceiptPhoto: создана папка app:/receipts');
+  ok(yandex.dirs.has('app:/receipts/2026-12'), 'uploadReceiptPhoto: создана папка месяца');
+  const remoteReceipt = yandex.getFile('app:/receipts/2026-12/tx-test-1.jpg');
+  ok(remoteReceipt && remoteReceipt.bytes, 'uploadReceiptPhoto: файл загружен');
+  eq(remoteReceipt.bytes.length, jpegBytes.length, 'uploadReceiptPhoto: размер JPEG');
+  eq(Buffer.from(remoteReceipt.bytes).toString('base64'), jpegBase64, 'uploadReceiptPhoto: байты JPEG совпадают');
+  ok(!yandex.getFile('disk:/CardMinder/receipts/2026-12/tx-test-1.jpg'), 'uploadReceiptPhoto: не используется disk:/CardMinder');
+
+  const downloadedReceipt = await A.sync.downloadReceiptPhoto({
+    yadisk_path: 'app:/receipts/2026-12/tx-test-1.jpg',
+    fetch: yandex.fetch,
+  });
+  eq(downloadedReceipt.ok, true, 'downloadReceiptPhoto: ok');
+  eq(downloadedReceipt.mime, 'image/jpeg', 'downloadReceiptPhoto: mime');
+  eq(downloadedReceipt.base64, jpegBase64, 'downloadReceiptPhoto: base64 совпадает');
+
+  const badReceiptPath = await A.sync
+    .downloadReceiptPhoto({ yadisk_path: '../vault.enc', fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(badReceiptPath && errCode(badReceiptPath) === 'INVALID_PATH', 'downloadReceiptPhoto: путь вне receipts отклонён');
+  const badMonth = await A.sync
+    .uploadReceiptPhoto({ tx_id: 'x', month: '../2026', base64: jpegBase64, fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(badMonth && errCode(badMonth) === 'INVALID_MONTH', 'uploadReceiptPhoto: некорректный месяц отклонён');
+
   /* 5. Нет токена / отключение */
   const storageC = { raw: '{}' };
   const lsC = makeLocalStorage();
@@ -417,6 +468,11 @@ async function main() {
     .then(() => null)
     .catch((e) => e);
   ok(noToken && errCode(noToken) === 'NO_TOKEN', 'без токена sync.now отклонён (NO_TOKEN)');
+  const noTokenPhoto = await C.sync
+    .uploadReceiptPhoto({ tx_id: 'x', month: '2026-12', base64: jpegBase64, fetch: yandex.fetch })
+    .then(() => null)
+    .catch((e) => e);
+  ok(noTokenPhoto && errCode(noTokenPhoto) === 'NO_TOKEN', 'без токена uploadReceiptPhoto отклонён (NO_TOKEN)');
   let flakyCalls = 0;
   const flakyFetch = async (url, options) => {
     if (String(url).includes('fields=user') && flakyCalls < 1) {

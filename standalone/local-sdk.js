@@ -14,6 +14,7 @@ import {
   parseVault,
   randomBytes,
   bytesToBase64,
+  base64ToBytes,
   utf8Encode,
   VaultError,
 } from './vault-crypto.js';
@@ -31,7 +32,10 @@ import {
   checkYandexToken,
   getResourceMeta,
   downloadResource,
+  downloadResourceBytes,
   uploadResource,
+  ensureFolderPath,
+  SYNC_RECEIPTS_DIR,
   backupRemoteVault,
   listRemoteBackups,
 } from './yandex-sync.js';
@@ -1735,6 +1739,53 @@ export const googleDrive = {
   listBackups: googleDriveListBackups,
 };
 
+function receiptRemotePath(month, txId) {
+  const m = String(month || '').trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) {
+    throw new SyncError('Некорректный месяц чека', 'INVALID_MONTH');
+  }
+  const id = String(txId || '').trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80);
+  if (!id) throw new SyncError('Не указан id операции', 'INVALID_ID');
+  return SYNC_RECEIPTS_DIR + '/' + m + '/' + id + '.jpg';
+}
+
+async function syncUploadReceiptPhoto(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const token = await getYandexToken();
+  if (!token) throw new SyncError('Подключите Яндекс Диск (введите токен)', 'NO_TOKEN');
+  const base64 = String(input.base64 || '').trim();
+  if (!base64 || base64.length > 12 * 1024 * 1024) {
+    throw new SyncError('Некорректные данные фото чека', 'INVALID_PHOTO');
+  }
+  let bytes;
+  try {
+    bytes = base64ToBytes(base64);
+  } catch (err) {
+    throw new SyncError('Не удалось прочитать фото чека', 'INVALID_PHOTO');
+  }
+  if (!bytes.length) throw new SyncError('Пустое фото чека', 'INVALID_PHOTO');
+  const path = receiptRemotePath(input.month, input.tx_id);
+  const fetchFn = getFetchFn(input);
+  const folder = path.slice(0, path.lastIndexOf('/'));
+  await ensureFolderPath(token, folder, fetchFn);
+  await uploadResource(token, path, bytes, fetchFn);
+  return { ok: true, path: path, yadisk_path: path, size: bytes.length };
+}
+
+async function syncDownloadReceiptPhoto(rawInput) {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  if (!unlocked || !vaultKey) throw new VaultError('Сейф заблокирован', 'VAULT_LOCKED');
+  const token = await getYandexToken();
+  if (!token) throw new SyncError('Подключите Яндекс Диск (введите токен)', 'NO_TOKEN');
+  const path = String(input.yadisk_path || input.path || '').trim();
+  if (!/^app:\/receipts\/[0-9]{4}-[0-9]{2}\/[A-Za-z0-9._-]+\.jpg$/.test(path)) {
+    throw new SyncError('Некорректный путь фото чека', 'INVALID_PATH');
+  }
+  const bytes = await downloadResourceBytes(token, path, getFetchFn(input));
+  return { ok: true, path: path, base64: bytesToBase64(bytes), mime: 'image/jpeg' };
+}
+
 export const sync = {
   path: SYNC_VAULT_PATH,
   backupsKeep: SYNC_BACKUP_KEEP,
@@ -1746,6 +1797,8 @@ export const sync = {
   restoreBackup: syncRestoreBackup,
   prepareNewDevice: syncPrepareNewDevice,
   cancelNewDevice: cleanPendingNewDevice,
+  uploadReceiptPhoto: syncUploadReceiptPhoto,
+  downloadReceiptPhoto: syncDownloadReceiptPhoto,
 };
 
 export const vault = {
@@ -1879,3 +1932,16 @@ export const api = {
     return true;
   },
 };
+
+
+// sdk/fetch для локального вызова облачных эндпоинтов (например, проверки чеков).
+export function fetch(input, init) {
+  const nativeFetch =
+    typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function'
+      ? globalThis.fetch
+      : null;
+  if (!nativeFetch) {
+    return Promise.reject(new Error('fetch недоступен'));
+  }
+  return nativeFetch.call(globalThis, input, init);
+}

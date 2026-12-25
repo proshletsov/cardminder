@@ -3327,3 +3327,252 @@ body.is-tg-miniapp .toast {
 .analytics-subs-head {
   margin-bottom: 0;
 }
+
+/* Чек: сканер QR, карточка чека и фото на Яндекс Диске */
+.receipt-scan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
+
+.receipt-scan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.receipt-scan-head .field-hint {
+  font-size: 11.5px;
+}
+
+.receipt-scan-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.receipt-scan-actions .btn {
+  flex: 1 1 150px;
+  min-height: var(--tap-size);
+}
+
+.receipt-paste-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.receipt-paste-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--tap-size);
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+}
+
+.receipt-paste-btn {
+  flex: 0 0 auto;
+  min-height: var(--tap-size);
+  padding: 0 12px;
+}
+
+.receipt-scanner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.receipt-scanner video {
+  width: 100%;
+  max-height: 280px;
+  border-radius: 12px;
+  background: #000;
+  object-fit: cover;
+}
+
+.receipt-scanner-status {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.receipt-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.receipt-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.receipt-preview-meta {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.receipt-preview-req,
+.receipt-preview-merchant,
+.receipt-preview-status {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.receipt-preview-status {
+  color: var(--accent-text-strong);
+}
+
+.receipt-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.receipt-info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.receipt-info-row span {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.receipt-info-row b {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.receipt-requisites b {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.receipt-qr-details {
+  padding: 0 2px;
+}
+
+.receipt-qr-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.receipt-qr-raw {
+  display: block;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tile);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.receipt-items-title,
+.receipt-photo-title {
+  margin-top: 2px;
+}
+
+.receipt-items {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.receipt-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.receipt-item:last-child {
+  border-bottom: none;
+}
+
+.receipt-item-main {
+  min-width: 0;
+}
+
+.receipt-item-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.receipt-item-meta {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.receipt-item-sum {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.receipt-photo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.receipt-photo-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.receipt-photo-img {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #000;
+}
+
+.tx-receipt-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 16px;
+}

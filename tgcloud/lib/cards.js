@@ -3166,6 +3166,14 @@ export async function updateSettings(rawInput) {
     if (hasOwn(input, 'report_enabled')) {
       next.report_enabled = Boolean(input.report_enabled);
     }
+    if (hasOwn(input, 'receipt_api_token')) {
+      const rawToken = String(input.receipt_api_token == null ? '' : input.receipt_api_token).trim();
+      if (rawToken.length > 512) {
+        throw bad('Токен проверки чеков слишком длинный (максимум 512 символов)', 'INVALID_TOKEN');
+      }
+      if (rawToken) next.receipt_api_token = rawToken;
+      else delete next.receipt_api_token;
+    }
     return { next, result: next };
   });
 
@@ -3217,6 +3225,8 @@ export async function buildBackup() {
     await ensureSeeded();
   const history = await getAllHistory();
   const transactions = await getAllTransactions();
+  const backupSettings = { ...settings };
+  delete backupSettings.receipt_api_token;
   return {
     app: 'cardminder',
     version: 1,
@@ -3225,7 +3235,7 @@ export async function buildBackup() {
     subscriptions: Array.isArray(subscriptions) ? subscriptions : [],
     accounts: Array.isArray(accounts) ? accounts : [],
     transactions,
-    settings,
+    settings: backupSettings,
     owners,
     history,
     savings_history: savingsHistory,
@@ -3470,6 +3480,11 @@ export async function restoreBackup(rawInput) {
     return normalized;
   });
 
+  const existingSettingsForRestore = await getSettings();
+  const preservedReceiptApiToken =
+    existingSettingsForRestore.receipt_api_token != null
+      ? String(existingSettingsForRestore.receipt_api_token)
+      : '';
   const settingsIn = asRecord(data.settings);
   const rateNum = Number(settingsIn.rate);
   const overrideRaw = settingsIn.savings_override;
@@ -3481,6 +3496,7 @@ export async function restoreBackup(rawInput) {
     rate: Number.isFinite(rateNum) && rateNum >= 0 && rateNum <= 100 ? rateNum : 16.5,
     savings_override: overrideNum,
   };
+  if (preservedReceiptApiToken) settings.receipt_api_token = preservedReceiptApiToken;
 
   const history = Array.isArray(data.history) ? data.history.slice(0, 1000) : [];
   const savingsHistory = Array.isArray(data.savings_history)

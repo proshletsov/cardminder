@@ -3,6 +3,12 @@
 const mem = new Map();
 let failOnce = null;
 let beforeCasOnce = null;
+let mockFetchImpl = null;
+
+/** Подменяет sdk/fetch для тестов эндпоинтов, обращающихся во внешний API. */
+export function setMockFetch(fn) {
+  mockFetchImpl = typeof fn === 'function' ? fn : null;
+}
 
 /** Однократный отказ KV-операции: op = 'get' | 'getMany' | 'set' | 'delete' | 'compareAndSwap'. */
 export function failNext(op, predicate) {
@@ -54,6 +60,7 @@ export const kv = {
     editedMessages.length = 0;
     failOnce = null;
     beforeCasOnce = null;
+    mockFetchImpl = null;
   },
   _dump() {
     return Object.fromEntries([...mem.entries()].map(([k, v]) => [k, copy(v)]));
@@ -118,6 +125,11 @@ export const api = {
   async setMyCommands() {
     return true;
   },
+};
+
+export const fetch = function (input, init) {
+  if (!mockFetchImpl) return Promise.reject(new TypeError('fetch недоступен'));
+  return Promise.resolve(mockFetchImpl(input, init));
 };
 
 export class EndpointError extends Error {

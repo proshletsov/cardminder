@@ -922,6 +922,22 @@ check('Скрипты сборки и публичные тесты', () => {
     'tx-source',
     'EXPENSE_CATEGORIES',
     'INCOME_CATEGORIES',
+    'parseReceiptQr',
+    'receipt-scan-camera',
+    'receipt-parse-paste',
+    'receipt-pending-preview',
+    'receipt-upload-photo',
+    'receipt-show-photo',
+    'receipt-load-details',
+    'fetchReceiptDetails',
+    'updateTransactionReceipt',
+    'receipt_api_token',
+    'CARDMINDER_QR_DECODER_URL',
+    'CardMinderDecodeQr',
+    'app:/receipts/',
+    'Сканировать QR чека',
+    'Прикрепить фото чека (Яндекс Диск)',
+    'Проверка чеков',
     'renderPaymentsViewSwitch',
     'view-switch-bar',
     'renderIcsExportCard',
@@ -1162,7 +1178,7 @@ check('Скан публичных файлов на секреты и реал�
           ? text
               .replace(/[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com/gi, '')
               // Хеши ассетов (app/backend/style/pwa-register) могут состоять из одних цифр.
-              .replace(/\b(?:app|backend|style|pwa-register)\.[0-9a-f]{10}\.(?:js|css)\b/g, '')
+              .replace(/\b(?:app|backend|style|pwa-register|qr-decoder)\.[0-9a-f]{10}\.(?:js|css)\b/g, '')
           : text;
       if (re.test(scanText)) hits.push(`${rel}: ${label}`);
     }

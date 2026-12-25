@@ -4,6 +4,8 @@
 import { EndpointError } from 'sdk';
 import { mskDateString, isValidDateOnly } from './dates.js';
 import { round2 } from './format.js';
+import { parseReceiptQr } from './receipt-qr.js';
+import { normalizeReceiptItems } from './receipts.js';
 
 export const ACCOUNT_TYPES = ['debit', 'cash', 'savings'];
 export const ACCOUNT_TYPE_LABELS = {
@@ -156,14 +158,70 @@ function normalizeReceipt(raw) {
   const qrRaw = source.qr_raw == null ? '' : String(source.qr_raw).trim().slice(0, 4096);
   const yadiskPath =
     source.yadisk_path == null ? '' : String(source.yadisk_path).trim().slice(0, 512);
-  let items = [];
-  if (Array.isArray(source.items)) {
-    items = clone(source.items.slice(0, 500));
+  const parsed = qrRaw ? parseReceiptQr(qrRaw) : null;
+  const parsedValid = Boolean(parsed && parsed.valid);
+  const digits = (value, max = 32) => {
+    const s = String(value == null ? '' : value).trim();
+    return /^\d+$/.test(s) && s.length <= max ? s : '';
+  };
+  const fn = digits(source.fn) || (parsedValid ? parsed.fn || '' : '');
+  const fd = digits(source.fd ?? source.fiscal_drive) || (parsedValid ? parsed.fd || '' : '');
+  const fp = digits(source.fp ?? source.fiscal_sign) || (parsedValid ? parsed.fp || '' : '');
+  let n = null;
+  const nSource = source.n;
+  if (nSource !== null && nSource !== undefined && nSource !== '') {
+    const num = Number(nSource);
+    if (Number.isInteger(num) && num >= 0 && num <= 99) n = num;
   }
-  if (!qrRaw && !yadiskPath && !items.length) return null;
-  return { qr_raw: qrRaw, items, yadisk_path: yadiskPath };
-}
+  if (n == null && parsedValid) n = parsed.n;
 
+  let amount = null;
+  if (source.amount !== null && source.amount !== undefined && source.amount !== '') {
+    const num = Number(String(source.amount).replace(/\s+/g, '').replace(',', '.'));
+    if (Number.isFinite(num) && num > 0 && num <= 1e12) amount = round2(num);
+  }
+  if (amount == null && parsedValid) amount = parsed.amount;
+
+  let date = '';
+  const rawDate = String(source.date == null ? '' : source.date).trim();
+  if (isValidDateOnly(rawDate)) date = rawDate;
+  else if (parsedValid) date = parsed.date || '';
+  let time = '';
+  const rawTime = String(source.time == null ? '' : source.time).trim();
+  if (/^\d{2}:\d{2}(:\d{2})?$/.test(rawTime)) time = rawTime;
+  else if (parsedValid) time = parsed.time || '';
+
+  const merchant = String(source.merchant == null ? '' : source.merchant)
+    .trim()
+    .slice(0, 120);
+  const items = normalizeReceiptItems(source.items);
+  if (
+    !qrRaw &&
+    !yadiskPath &&
+    !items.length &&
+    !merchant &&
+    !date &&
+    !fn &&
+    !fd &&
+    !fp &&
+    amount == null
+  ) {
+    return null;
+  }
+  return {
+    qr_raw: qrRaw,
+    fn,
+    fd,
+    fp,
+    n,
+    date,
+    time,
+    amount,
+    merchant,
+    items,
+    yadisk_path: yadiskPath,
+  };
+}
 function normalizeCardEffect(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const effect = asRecord(raw);
@@ -407,4 +465,4 @@ export function summarizeTransactions(transactions) {
   };
 }
 
-export { normalizeCardEffect, normalizeReceipt };
+export { normalizeCardEffect, normalizeReceipt, parseReceiptQr };
