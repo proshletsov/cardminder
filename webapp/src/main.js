@@ -6431,6 +6431,30 @@ import {
     input.click();
   }
 
+  async function pasteReceiptQrFromClipboard() {
+    const input = modalRoot.querySelector('#receipt-qr-text');
+    let text = '';
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.readText === 'function'
+      ) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch (err) {
+      text = '';
+    }
+    text = String(text == null ? '' : text).trim();
+    if (!text) {
+      if (input) input.focus();
+      toast('Буфер обмена пуст или недоступен — вставьте строку QR в поле вручную', 'error');
+      return;
+    }
+    if (input) input.value = text;
+    handleScannedQrText(text, false);
+  }
+
   function findTransactionById(id, month) {
     const target = String(id);
     const m = normalizeMonthKey(month);
@@ -6873,6 +6897,7 @@ import {
         '<div class="receipt-scan-actions">' +
         '<button type="button" class="btn btn-ghost" data-modal-action="receipt-scan-camera">📷 Сканировать QR чека</button>' +
         '<button type="button" class="btn btn-ghost" data-modal-action="receipt-pick-file">🖼 Фото с QR</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="receipt-paste-clipboard">📋 Вставить из буфера</button>' +
         '</div>' +
         '<div class="receipt-paste-row"><input id="receipt-qr-text" type="text" autocomplete="off" spellcheck="false" placeholder="Вставить строку QR: t=...&amp;s=..."><button type="button" class="btn btn-ghost receipt-paste-btn" data-modal-action="receipt-parse-paste">Распознать</button></div>' +
         '<div id="receipt-scanner-panel" class="receipt-scanner hidden">' +
@@ -9079,6 +9104,8 @@ import {
       openReceiptScanner();
     } else if (action === 'receipt-pick-file') {
       pickReceiptImageFile();
+    } else if (action === 'receipt-paste-clipboard') {
+      pasteReceiptQrFromClipboard();
     } else if (action === 'receipt-parse-paste') {
       const input = modalRoot.querySelector('#receipt-qr-text');
       handleScannedQrText(input ? input.value : '', false);
@@ -9585,6 +9612,11 @@ import {
     window.addEventListener('storage', handleGoogleOAuthStorage);
     window.addEventListener('storage', handleThemeStorageChange);
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.id === 'receipt-qr-text') {
+        e.preventDefault();
+        handleScannedQrText(e.target.value, false);
+        return;
+      }
       if (e.key === 'Escape' && modalRoot.innerHTML.trim()) closeModal();
     });
 

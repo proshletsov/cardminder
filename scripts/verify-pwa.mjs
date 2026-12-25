@@ -169,12 +169,18 @@ check('manifest.webmanifest: относительные пути для подп
   assert(manifest.display === 'standalone', 'display должен быть standalone');
   const sizes = new Set();
   for (const icon of manifest.icons || []) {
-    assert(typeof icon.src === 'string' && icon.src.startsWith('./'), `иконка не относительная: ${icon.src}`);
+    assert(
+      typeof icon.src === 'string' && icon.src.startsWith('./'),
+      `иконка не относительная: ${icon.src}`,
+    );
     assert(icon.type === 'image/png', `неверный тип иконки: ${icon.src}`);
     sizes.add(icon.sizes);
   }
   assert(sizes.has('192x192') && sizes.has('512x512'), 'нет иконок 192/512');
-  assert((manifest.icons || []).some((i) => i.purpose === 'maskable'), 'нет maskable-иконки');
+  assert(
+    (manifest.icons || []).some((i) => i.purpose === 'maskable'),
+    'нет maskable-иконки',
+  );
   return `иконок: ${(manifest.icons || []).length}, start_url=./, scope=./, display=standalone`;
 });
 
@@ -187,14 +193,20 @@ check('Иконки PNG (размеры и apple-touch-icon)', () => {
   };
   for (const [rel, size] of Object.entries(expected)) {
     const s = pngSize(rel);
-    assert(s.width === size && s.height === size, `${rel}: ${s.width}x${s.height}, ожидалось ${size}`);
+    assert(
+      s.width === size && s.height === size,
+      `${rel}: ${s.width}x${s.height}, ожидалось ${size}`,
+    );
   }
   return '180/192/512/512 OK';
 });
 
 check('SW-шаблон и PWA-регистрация', () => {
   const sw = read('webapp/sw.template.js');
-  assert(sw.includes('__CACHE_VERSION__') && sw.includes('__PRECACHE__'), 'нет плейсхолдеров сборки');
+  assert(
+    sw.includes('__CACHE_VERSION__') && sw.includes('__PRECACHE__'),
+    'нет плейсхолдеров сборки',
+  );
   assert(sw.includes('skipWaiting') && sw.includes('clients.claim'), 'нет активации новой версии');
   assert(
     sw.includes('precacheAll') &&
@@ -215,13 +227,24 @@ check('SW-шаблон и PWA-регистрация', () => {
   const navStart = sw.indexOf('async function handleNavigate');
   const navEnd = sw.indexOf('async function handleAsset');
   assert(
-    navStart >= 0 && navEnd > navStart && !sw.slice(navStart, navEnd).includes('return Response.error'),
+    navStart >= 0 &&
+      navEnd > navStart &&
+      !sw.slice(navStart, navEnd).includes('return Response.error'),
     'SW: handleNavigate не должен пробрасывать Response.error() (ERR_FAILED)',
   );
   const reg = read('webapp/pwa-register.js');
-  assert(reg.includes("register('./sw.js'") && reg.includes("scope: './'"), 'SW регистрируется не относительно');
-  assert(reg.includes('updateViaCache') && reg.includes('controllerchange'), 'нет авто-обновления SW');
-  assert(reg.includes('startRegistration') && reg.includes('navigator.onLine'), 'SW регистрация не ранняя/без онлайн-проверки');
+  assert(
+    reg.includes("register('./sw.js'") && reg.includes("scope: './'"),
+    'SW регистрируется не относительно',
+  );
+  assert(
+    reg.includes('updateViaCache') && reg.includes('controllerchange'),
+    'нет авто-обновления SW',
+  );
+  assert(
+    reg.includes('startRegistration') && reg.includes('navigator.onLine'),
+    'SW регистрация не ранняя/без онлайн-проверки',
+  );
   assert(
     reg.includes('tgWebAppPlatform=tdesktop') &&
       reg.includes('tdesktop') &&
@@ -393,8 +416,7 @@ check('Telegram Mini App окружение и уведомления', () => {
     'telegram.js: нет is-tg-miniapp/safe-area/BackButton/initData',
   );
   assert(
-    telegram.includes('hasIosTelegramBridge') &&
-      telegram.includes('TelegramWebviewProxy'),
+    telegram.includes('hasIosTelegramBridge') && telegram.includes('TelegramWebviewProxy'),
     'telegram.js: нет iOS-моста TelegramWebviewProxy',
   );
   const main = readAppSrc();
@@ -590,8 +612,7 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
   );
   const buildApk = read('scripts/build-apk.sh');
   assert(
-    buildApk.includes('oauth-google.html') &&
-      buildApk.includes('CARDMINDER_GOOGLE_CLIENT_ID'),
+    buildApk.includes('oauth-google.html') && buildApk.includes('CARDMINDER_GOOGLE_CLIENT_ID'),
     'build-apk: нет oauth-google.html/Google Client ID',
   );
   return 'OAuth-прокси, Drive API v3, шифрованный токен, oauth-google.html и UI Google Диска на месте';
@@ -807,40 +828,97 @@ check('Smart Card Picker и цена пропуска грейса', () => {
 check('Модульность UI и дедупликация хелперов', () => {
   const buildApp = read('scripts/build-app.mjs');
   assert(buildApp.includes("'webapp', 'src', 'main.js'"), 'build-app не собирает src/main.js');
-  assert(buildApp.includes('format:') && buildApp.includes("'iife'"), 'build-app не делает IIFE-бандл');
+  assert(
+    buildApp.includes('format:') && buildApp.includes("'iife'"),
+    'build-app не делает IIFE-бандл',
+  );
   assert(buildApp.includes('minify: true'), 'build-app не минифицирует app.js');
   assert(buildApp.includes('style.min.css'), 'build-app не минифицирует style.css');
   const main = read('webapp/src/main.js');
-  assert(main.includes('ensureLocalBackend') && main.includes('CARDMINDER_BACKEND_URL'), 'main.js: нет lazy-загрузки backend');
+  assert(
+    main.includes('ensureLocalBackend') && main.includes('CARDMINDER_BACKEND_URL'),
+    'main.js: нет lazy-загрузки backend',
+  );
   const format = read('webapp/src/format.js');
   assert(
-    format.includes("'../../tgcloud/lib/format.js'") && format.includes("'../../tgcloud/lib/dates.js'"),
+    format.includes("'../../tgcloud/lib/format.js'") &&
+      format.includes("'../../tgcloud/lib/dates.js'"),
     'format.js не реэкспортирует хелперы из ядра (дублирование)',
   );
-  assert(format.includes('export function h(') && format.includes('export function raw('), 'format.js: нет h/raw (XSS-защита)');
+  assert(
+    format.includes('export function h(') && format.includes('export function raw('),
+    'format.js: нет h/raw (XSS-защита)',
+  );
   const debug = read('webapp/src/debug.js');
-  assert(debug.includes('debugEnabled') && debug.includes('debugLog'), 'debug.js: нет debugEnabled/debugLog');
+  assert(
+    debug.includes('debugEnabled') && debug.includes('debugLog'),
+    'debug.js: нет debugEnabled/debugLog',
+  );
   const pwaBuild = read('scripts/build-pwa.mjs');
-  assert(pwaBuild.includes('CARDMINDER_BACKEND_URL'), 'build-pwa не передаёт URL backend для lazy-загрузки');
+  assert(
+    pwaBuild.includes('CARDMINDER_BACKEND_URL'),
+    'build-pwa не передаёт URL backend для lazy-загрузки',
+  );
   const apkBuild = read('scripts/build-apk.sh');
-  assert(apkBuild.includes('CARDMINDER_BACKEND_URL') && apkBuild.includes('style.min.css'), 'build-apk не lazy-загружает backend/не берёт минифицированный CSS');
+  assert(
+    apkBuild.includes('CARDMINDER_BACKEND_URL') && apkBuild.includes('style.min.css'),
+    'build-apk не lazy-загружает backend/не берёт минифицированный CSS',
+  );
   return 'src-модули, esbuild-бандл+minify, единые хелперы ядра, debug-флаг, lazy-backend';
 });
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:templates', 'test:subscriptions', 'test:google-oauth', 'test:google-drive', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
+  for (const name of [
+    'build:pwa',
+    'build:app',
+    'check:app',
+    'test:pwa',
+    'test:format',
+    'test:templates',
+    'test:subscriptions',
+    'test:google-oauth',
+    'test:google-drive',
+    'test:vault',
+    'test:device',
+    'test:owners',
+    'test:sync',
+    'test:ics',
+    'verify:pwa',
+    'check:pwa',
+    'test:offline',
+    'test:e2e',
+    'lint',
+    'format',
+    'format:check',
+  ]) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');
   assert(build.includes('build-offline-bundle.mjs'), 'build-pwa не собирает backend.bundle.js');
-  assert(build.includes('manifest.webmanifest') && build.includes('version.json'), 'build-pwa не копирует manifest/version');
-  assert(build.includes('precacheUrls') && build.includes('buildServiceWorker'), 'build-pwa не генерирует precache SW');
+  assert(
+    build.includes('manifest.webmanifest') && build.includes('version.json'),
+    'build-pwa не копирует manifest/version',
+  );
+  assert(
+    build.includes('precacheUrls') && build.includes('buildServiceWorker'),
+    'build-pwa не генерирует precache SW',
+  );
   const app = readAppSrc();
-  for (const marker of ['vaultSupport', 'vault-create', 'vault-unlock', 'vault-device-unlock', 'changePassphrase', 'lock-vault']) {
+  for (const marker of [
+    'vaultSupport',
+    'vault-create',
+    'vault-unlock',
+    'vault-device-unlock',
+    'changePassphrase',
+    'lock-vault',
+  ]) {
     assert(app.includes(marker), `app.js: нет UI-хука сейфа ${marker}`);
   }
-  assert(app.includes('openVaultGate(false)'), 'app.js: «Заблокировать сейчас» не отключает авто-разблокировку по устройству');
+  assert(
+    app.includes('openVaultGate(false)'),
+    'app.js: «Заблокировать сейчас» не отключает авто-разблокировку по устройству',
+  );
   for (const marker of [
     'navigator.share',
     'navigator.canShare',
@@ -878,7 +956,7 @@ check('Скрипты сборки и публичные тесты', () => {
     'share-backup-encrypted',
     'share-backup-json',
     'shareBackupFile',
-    'new File([jsonString], filename, { type: \'application/json\' })',
+    "new File([jsonString], filename, { type: 'application/json' })",
     "title: 'CardMinder Backup'",
     'Сохранить в Файлы / iCloud',
     'downloadEncryptedBackup',
@@ -925,6 +1003,7 @@ check('Скрипты сборки и публичные тесты', () => {
     'parseReceiptQr',
     'receipt-scan-camera',
     'receipt-parse-paste',
+    'receipt-paste-clipboard',
     'receipt-pending-preview',
     'receipt-upload-photo',
     'receipt-show-photo',
@@ -963,7 +1042,10 @@ check('Скрипты сборки и публичные тесты', () => {
     assert(app.includes(marker), `app.js: нет UI-доработки ${marker}`);
   }
   const icsLib = read('tgcloud/lib/ics.js');
-  assert(icsLib.includes('BEGIN:VALARM') && icsLib.includes('ACTION:DISPLAY'), 'ics.js: нет VALARM');
+  assert(
+    icsLib.includes('BEGIN:VALARM') && icsLib.includes('ACTION:DISPLAY'),
+    'ics.js: нет VALARM',
+  );
   assert(icsLib.includes('TRIGGER;VALUE=DATE-TIME:'), 'ics.js: нет абсолютного UTC-триггера');
   assert(
     icsLib.includes('filterIcsEvents') &&
@@ -1017,21 +1099,56 @@ check('Скрипты сборки и публичные тесты', () => {
     'style.css: нет ландшафта/учёта клавиатуры (--vv-height)',
   );
   const crypto = read('standalone/vault-crypto.js');
-  assert(crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'), 'vault-crypto: нет формата/шифра');
-  assert(crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'), 'vault-crypto: нет PBKDF2 310000');
-  assert(crypto.includes('deriveVaultKeyRaw') && crypto.includes('importVaultKey'), 'vault-crypto: нет raw-key API для устройства');
+  assert(
+    crypto.includes('cardminder-vault-v1') && crypto.includes('AES-256-GCM'),
+    'vault-crypto: нет формата/шифра',
+  );
+  assert(
+    crypto.includes('PBKDF2-SHA256') && crypto.includes('310000'),
+    'vault-crypto: нет PBKDF2 310000',
+  );
+  assert(
+    crypto.includes('deriveVaultKeyRaw') && crypto.includes('importVaultKey'),
+    'vault-crypto: нет raw-key API для устройства',
+  );
   const localSdk = read('standalone/local-sdk.js');
-  assert(localSdk.includes('vault-crypto.js') && localSdk.includes('VAULT_LOCKED'), 'local-sdk не подключён к сейфу');
-  assert(localSdk.includes('device-unlock.js') && localSdk.includes('unlockWithDevice'), 'local-sdk не подключён к быстрой разблокировке');
+  assert(
+    localSdk.includes('vault-crypto.js') && localSdk.includes('VAULT_LOCKED'),
+    'local-sdk не подключён к сейфу',
+  );
+  assert(
+    localSdk.includes('device-unlock.js') && localSdk.includes('unlockWithDevice'),
+    'local-sdk не подключён к быстрой разблокировке',
+  );
   const device = read('standalone/device-unlock.js');
-  assert(device.includes('webauthn-prf') && device.includes('indexeddb-key') && device.includes('android-keystore'), 'device-unlock: нет методов разблокировки');
-  assert(device.includes('vaultKeySave') && device.includes('vaultKeyLoad'), 'device-unlock: нет Android-моста');
+  assert(
+    device.includes('webauthn-prf') &&
+      device.includes('indexeddb-key') &&
+      device.includes('android-keystore'),
+    'device-unlock: нет методов разблокировки',
+  );
+  assert(
+    device.includes('vaultKeySave') && device.includes('vaultKeyLoad'),
+    'device-unlock: нет Android-моста',
+  );
   const yandex = read('standalone/yandex-sync.js');
-  assert(yandex.includes('cloud-api.yandex.net') && yandex.includes('app:/vault.enc'), 'yandex-sync: нет API/пути сейфа');
-  assert(yandex.includes('app:/backups') && yandex.includes('backupRemoteVault'), 'yandex-sync: нет бэкапов/ротации');
+  assert(
+    yandex.includes('cloud-api.yandex.net') && yandex.includes('app:/vault.enc'),
+    'yandex-sync: нет API/пути сейфа',
+  );
+  assert(
+    yandex.includes('app:/backups') && yandex.includes('backupRemoteVault'),
+    'yandex-sync: нет бэкапов/ротации',
+  );
   assert(yandex.includes('fetchWithRetry'), 'yandex-sync: нет retry/backoff');
-  assert(localSdk.includes('yandex-sync.js') && localSdk.includes('syncNow'), 'local-sdk: нет синхронизации Яндекс Диска');
-  assert(localSdk.includes('importEncryptedVault') && localSdk.includes('VAULT_COOLDOWN'), 'local-sdk: нет импорта .enc/задержки попыток');
+  assert(
+    localSdk.includes('yandex-sync.js') && localSdk.includes('syncNow'),
+    'local-sdk: нет синхронизации Яндекс Диска',
+  );
+  assert(
+    localSdk.includes('importEncryptedVault') && localSdk.includes('VAULT_COOLDOWN'),
+    'local-sdk: нет импорта .enc/задержки попыток',
+  );
   assert(
     localSdk.includes('prepareNewDevice') &&
       localSdk.includes('restoreNewDevice') &&
@@ -1039,11 +1156,29 @@ check('Скрипты сборки и публичные тесты', () => {
     'local-sdk: нет восстановления на новом устройстве/индикатора изменений',
   );
   const mainActivity = read('android/java/com/cardminder/app/MainActivity.java');
-  assert(mainActivity.includes('https://appassets.androidplatform.net'), 'MainActivity: нет secure origin для WebView');
-  assert(mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'), 'MainActivity: нет раздачи assets по HTTPS-origin');
-  assert(mainActivity.includes('startVaultKeyAuth') && mainActivity.includes('createConfirmDeviceCredentialIntent'), 'MainActivity: нет подтверждения личности для быстрого входа');
+  assert(
+    mainActivity.includes('https://appassets.androidplatform.net'),
+    'MainActivity: нет secure origin для WebView',
+  );
+  assert(
+    mainActivity.includes('shouldInterceptRequest') && mainActivity.includes('getAssets().open'),
+    'MainActivity: нет раздачи assets по HTTPS-origin',
+  );
+  assert(
+    mainActivity.includes('startVaultKeyAuth') &&
+      mainActivity.includes('createConfirmDeviceCredentialIntent'),
+    'MainActivity: нет подтверждения личности для быстрого входа',
+  );
   const webBridge = read('android/java/com/cardminder/app/WebBridge.java');
-  for (const m of ['vaultKeySave', 'vaultKeyLoad', 'vaultKeyAvailable', 'vaultKeyClear', 'vaultKeyAuthRequired', 'vaultKeyRequestAuth', 'AndroidKeyStore']) {
+  for (const m of [
+    'vaultKeySave',
+    'vaultKeyLoad',
+    'vaultKeyAvailable',
+    'vaultKeyClear',
+    'vaultKeyAuthRequired',
+    'vaultKeyRequestAuth',
+    'AndroidKeyStore',
+  ]) {
     assert(webBridge.includes(m), `WebBridge: нет ${m}`);
   }
   return 'build:pwa, test:pwa, test:vault, test:device, test:owners, test:sync, verify:pwa, check:pwa, test:offline; UI, крипто, owners, sync и platform-хуки на месте';
@@ -1052,30 +1187,59 @@ check('Скрипты сборки и публичные тесты', () => {
 check('GitHub Actions: деплой только dist-pwa', () => {
   const wf = read('.github/workflows/deploy-pages.yml');
   assert(wf.includes('branches: [main]'), 'workflow не на main');
-  assert(wf.includes('permissions:') && wf.includes('pages: write') && wf.includes('id-token: write'), 'нет прав Pages');
+  assert(
+    wf.includes('permissions:') && wf.includes('pages: write') && wf.includes('id-token: write'),
+    'нет прав Pages',
+  );
   assert(wf.includes('npm run check:pwa'), 'workflow не запускает публичные проверки');
   assert(wf.includes('scripts/build-pwa.mjs'), 'workflow не собирает PWA');
   assert(wf.includes('path: dist-pwa'), 'workflow деплоит не dist-pwa');
   assert(wf.includes('actions/checkout@v7'), 'checkout не обновлён до v7 (Node 24)');
   assert(wf.includes('actions/setup-node@v7'), 'setup-node не обновлён до v7 (Node 24)');
   assert(wf.includes('actions/configure-pages@v6'), 'configure-pages не обновлён до v6 (Node 24)');
-  assert(wf.includes('actions/upload-pages-artifact@v5'), 'upload-pages-artifact не обновлён до v5');
+  assert(
+    wf.includes('actions/upload-pages-artifact@v5'),
+    'upload-pages-artifact не обновлён до v5',
+  );
   assert(wf.includes('actions/deploy-pages@v5'), 'deploy-pages не обновлён до v5 (Node 24)');
-  assert(!/@v4\b/.test(wf) && !/configure-pages@v5/.test(wf) && !/upload-pages-artifact@v3/.test(wf), 'остались старые версии действий с Node 20');
+  assert(
+    !/@v4\b/.test(wf) && !/configure-pages@v5/.test(wf) && !/upload-pages-artifact@v3/.test(wf),
+    'остались старые версии действий с Node 20',
+  );
   assert(!wf.includes('secrets.'), 'workflow не должен использовать secrets');
   return 'push в main → check:pwa → build-pwa → Pages(dist-pwa); действия на Node 24';
 });
 
 check('GitHub Actions: автосборка APK по тегу', () => {
   const wf = read('.github/workflows/release-apk.yml');
-  assert(wf.includes("tags:") && wf.includes("'v*'"), 'нет триггера push тега v*');
+  assert(wf.includes('tags:') && wf.includes("'v*'"), 'нет триггера push тега v*');
   assert(wf.includes('workflow_dispatch'), 'нет ручного запуска workflow_dispatch');
-  assert(wf.includes('permissions:') && wf.includes('contents: write'), 'нет прав на публикацию Release');
-  assert(wf.includes('actions/checkout@v7') && wf.includes('actions/setup-node@v7') && wf.includes('actions/setup-java@v6'), 'действия не на Node 24');
-  assert(wf.includes('npm run check:pwa') && wf.includes('bash scripts/build-apk.sh'), 'workflow не проверяет и не собирает APK');
-  assert(wf.includes('APK_VERSION_NAME') && wf.includes('APK_VERSION_CODE'), 'workflow не передаёт версию из тега');
-  assert(wf.includes('secrets.ANDROID_KEYSTORE_BASE64') && wf.includes('secrets.ANDROID_KEYSTORE_PASS'), 'не подписывает APK ключом из секретов');
-  assert(wf.includes('gh release upload') && wf.includes('dist/CardMinder.apk'), 'APK не прикрепляется к GitHub Release');
+  assert(
+    wf.includes('permissions:') && wf.includes('contents: write'),
+    'нет прав на публикацию Release',
+  );
+  assert(
+    wf.includes('actions/checkout@v7') &&
+      wf.includes('actions/setup-node@v7') &&
+      wf.includes('actions/setup-java@v6'),
+    'действия не на Node 24',
+  );
+  assert(
+    wf.includes('npm run check:pwa') && wf.includes('bash scripts/build-apk.sh'),
+    'workflow не проверяет и не собирает APK',
+  );
+  assert(
+    wf.includes('APK_VERSION_NAME') && wf.includes('APK_VERSION_CODE'),
+    'workflow не передаёт версию из тега',
+  );
+  assert(
+    wf.includes('secrets.ANDROID_KEYSTORE_BASE64') && wf.includes('secrets.ANDROID_KEYSTORE_PASS'),
+    'не подписывает APK ключом из секретов',
+  );
+  assert(
+    wf.includes('gh release upload') && wf.includes('dist/CardMinder.apk'),
+    'APK не прикрепляется к GitHub Release',
+  );
   const build = read('scripts/build-apk.sh');
   assert(
     build.includes('APK_VERSION_NAME') &&
@@ -1126,8 +1290,11 @@ check('Скан публичных файлов на секреты и реал�
     [/\b192\.168\.\d{1,3}\.\d{1,3}\b/, 'внутренний IP'],
     [/\b\d{9,}\b/, '9+ значный идентификатор'],
     [new RegExp(googleSecretPrefix + '[A-Za-z0-9_-]{8,}', 'i'), 'Google OAuth client_secret'],
-    [new RegExp("['\"]client" + "_secret['\"]\\s*:", 'i'), 'JSON-поле client_secret'],
-    [new RegExp("client" + "_secret\\s*[:=]\\s*['\"][A-Za-z0-9._-]{12,}['\"]", 'i'), 'присваивание client_secret'],
+    [new RegExp('[\'"]client' + '_secret[\'"]\\s*:', 'i'), 'JSON-поле client_secret'],
+    [
+      new RegExp('client' + '_secret\\s*[:=]\\s*[\'"][A-Za-z0-9._-]{12,}[\'"]', 'i'),
+      'присваивание client_secret',
+    ],
     [new RegExp('client' + '_secret_[A-Za-z0-9._-]+\\.json', 'i'), 'файл client_secret*.json'],
   ];
   const filesToScan = [];
@@ -1178,7 +1345,10 @@ check('Скан публичных файлов на секреты и реал�
           ? text
               .replace(/[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com/gi, '')
               // Хеши ассетов (app/backend/style/pwa-register) могут состоять из одних цифр.
-              .replace(/\b(?:app|backend|style|pwa-register|qr-decoder)\.[0-9a-f]{10}\.(?:js|css)\b/g, '')
+              .replace(
+                /\b(?:app|backend|style|pwa-register|qr-decoder)\.[0-9a-f]{10}\.(?:js|css)\b/g,
+                '',
+              )
           : text;
       if (re.test(scanText)) hits.push(`${rel}: ${label}`);
     }
