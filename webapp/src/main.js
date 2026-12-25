@@ -219,6 +219,21 @@ import {
     return 'all';
   }
 
+  const PAYMENTS_VIEW_STORAGE_KEY = 'cardminder_payments_view';
+
+  function normalizePaymentsView(value) {
+    return value === 'cards' || value === 'subs' ? value : 'all';
+  }
+
+  function loadPaymentsView() {
+    try {
+      return normalizePaymentsView(localStorage.getItem(PAYMENTS_VIEW_STORAGE_KEY));
+    } catch (err) {
+      debugLog('loadPaymentsView', err);
+      return 'all';
+    }
+  }
+
   function isEndOfMonthCardType(type) {
     return type === 'end_of_month_offset' || type === 'end_of_month';
   }
@@ -240,6 +255,7 @@ import {
     error: null,
     data: null,
     ownerFilter: loadOwnerFilter(),
+    paymentsView: loadPaymentsView(),
     themePref: loadThemePref(),
     busy: false,
     editId: null,
@@ -1679,9 +1695,11 @@ import {
       state.pendingImport = null;
       state.pendingSyncInput = null;
       state.ownerFilter = 'all';
+      state.paymentsView = 'all';
       state.onboardingChecked = false;
       try {
         localStorage.removeItem('cardminder_owner_filter');
+        localStorage.removeItem(PAYMENTS_VIEW_STORAGE_KEY);
         localStorage.removeItem('cardminder_onboarding_seen_v1');
         localStorage.removeItem('cardminder_state_cache_local_v2');
       } catch (err) {
@@ -3878,7 +3896,7 @@ import {
     }
     if (!list.length) {
       itemsHtml =
-        '<div class="subscription-empty">Подписок пока нет — выберите сервис из каталога или создайте свою.</div>';
+        '<div class="subscription-empty">Подписок пока нет — нажмите «+ Подписка» сверху и выберите сервис из каталога.</div>';
     }
     return (
       '<section class="subscriptions-section" id="subscriptions-section" aria-label="Подписки и регулярные платежи">' +
@@ -3887,16 +3905,59 @@ import {
       '<div class="field-hint" id="subscriptions-summary">' +
       esc(summaryText) +
       '</div></div>' +
-      '<button type="button" class="btn btn-primary subscriptions-add-btn" data-action="add-subscription">+ Подписка</button>' +
       '</div>' +
       itemsHtml +
       '</section>'
     );
   }
 
+  function renderPaymentsTopbar(view) {
+    const showCards = view !== 'subs';
+    const showSubs = view !== 'cards';
+    const views = [
+      ['all', 'Все'],
+      ['cards', 'Карты'],
+      ['subs', 'Подписки'],
+    ];
+    const switchHtml = views
+      .map(function (item) {
+        const active = view === item[0];
+        return (
+          '<button type="button" class="payments-view-btn' +
+          (active ? ' active' : '') +
+          '" data-action="set-payments-view" data-view="' +
+          item[0] +
+          '" aria-pressed="' +
+          (active ? 'true' : 'false') +
+          '">' +
+          item[1] +
+          '</button>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="payments-topbar">' +
+      '<div class="payments-view-switch" role="group" aria-label="Что показывать">' +
+      switchHtml +
+      '</div>' +
+      '<div class="payments-quick-add">' +
+      (showCards
+        ? '<button type="button" class="payments-quick-btn" data-action="add-card" aria-label="Добавить карту">+ Карта</button>'
+        : '') +
+      (showSubs
+        ? '<button type="button" class="payments-quick-btn" data-action="add-subscription" aria-label="Добавить подписку">+ Подписка</button>'
+        : '') +
+      '</div>' +
+      '</div>'
+    );
+  }
+
   function renderPaymentsHtml() {
     const d = state.data;
     const cards = d.cards || [];
+    const view = normalizePaymentsView(state.paymentsView);
+    const showCards = view !== 'subs';
+    const showSubs = view !== 'cards';
     const query = state.searchQuery.trim().toLowerCase();
     let filtered =
       state.ownerFilter === 'all'
@@ -3957,7 +4018,7 @@ import {
     let cardsHtml = '';
     if (!filtered.length) {
       cardsHtml =
-        '<div class="section-card"><div class="section-subtitle" style="margin:0">Карт пока нет. Нажмите «+ Добавить карту» — можно выбрать шаблон (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или создать пустую карту.</div></div>';
+        '<div class="section-card"><div class="section-subtitle" style="margin:0">Карт пока нет. Нажмите «+ Карта» сверху — можно выбрать шаблон (Альфа, ВТБ, WB Кэш, Сбер, Т-Банк, Кубышка, Сплит) или создать пустую карту.</div></div>';
     } else {
       if (activeCards.length) {
         cardsHtml += activeCards.map(renderCardHtml).join('');
@@ -3975,30 +4036,36 @@ import {
       }
     }
 
+    let cardsPart = '';
+    if (showCards) {
+      cardsPart =
+        '<div class="payments-tools">' +
+        '<input id="card-search" class="search-input" type="search" autocomplete="off" aria-label="Поиск карты, банка, владельца" placeholder="Поиск карты, банка, владельца…" value="' +
+        esc(state.searchQuery) +
+        '">' +
+        '<button type="button" class="urgent-toggle' +
+        (state.urgentOnly ? ' active' : '') +
+        '" data-action="toggle-urgent" aria-pressed="' +
+        (state.urgentOnly ? 'true' : 'false') +
+        '">🔥 ≤2 дн.</button>' +
+        '</div>' +
+        '<div class="owner-filter">' +
+        chips +
+        '</div>' +
+        '<div class="filter-summary"><span>Сумма по фильтру · ' +
+        activeCount +
+        ' активн.</span><b>' +
+        fmtMoney(filterSum) +
+        '</b></div>' +
+        '<div class="cards-grid">' +
+        cardsHtml +
+        '</div>';
+    }
+
     return (
-      '<div class="payments-tools">' +
-      '<input id="card-search" class="search-input" type="search" autocomplete="off" aria-label="Поиск карты, банка, владельца" placeholder="Поиск карты, банка, владельца…" value="' +
-      esc(state.searchQuery) +
-      '">' +
-      '<button type="button" class="urgent-toggle' +
-      (state.urgentOnly ? ' active' : '') +
-      '" data-action="toggle-urgent" aria-pressed="' +
-      (state.urgentOnly ? 'true' : 'false') +
-      '">🔥 ≤2 дн.</button>' +
-      '</div>' +
-      '<div class="owner-filter">' +
-      chips +
-      '</div>' +
-      '<div class="filter-summary"><span>Сумма по фильтру · ' +
-      activeCount +
-      ' активн.</span><b>' +
-      fmtMoney(filterSum) +
-      '</b></div>' +
-      '<div class="cards-grid">' +
-      cardsHtml +
-      '<button type="button" class="btn btn-add" data-action="add-card">+ Добавить карту</button>' +
-      '</div>' +
-      renderSubscriptionsSection()
+      renderPaymentsTopbar(view) +
+      cardsPart +
+      (showSubs ? renderSubscriptionsSection() : '')
     );
   }
 
@@ -6379,6 +6446,16 @@ import {
       openSpendModal(Number(btn.dataset.id));
     } else if (action === 'quick-edit') {
       openQuickEditModal(Number(btn.dataset.id));
+    } else if (action === 'set-payments-view') {
+      state.paymentsView = normalizePaymentsView(btn.dataset.view);
+      try {
+        localStorage.setItem(PAYMENTS_VIEW_STORAGE_KEY, state.paymentsView);
+      } catch (err) {
+        debugLog('handleViewClick', err);
+      }
+      haptic('selection');
+      render();
+      if (viewEl) viewEl.scrollTop = 0;
     } else if (action === 'toggle-urgent') {
       state.urgentOnly = !state.urgentOnly;
       haptic('selection');

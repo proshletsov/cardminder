@@ -375,7 +375,7 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(section).toBeVisible({ timeout: 15000 });
   await expect(section).toContainText('Подписки');
   await expect(section).toContainText('Расход в месяц');
-  await expect(section.locator('[data-action="add-subscription"]')).toBeVisible();
+  await expect(page.locator('[data-action="add-subscription"]')).toBeVisible();
 
   // Пикер: живой поиск по названию/категории, 16px на iOS, «Своя подписка».
   await page.click('[data-action="add-subscription"]');
@@ -468,4 +468,140 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(section.locator('#subscriptions-summary')).toContainText('Оплачено надолго: 1');
   // Долгосрочная предоплата не завышает расход в месяц.
   await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 2 000 ₽');
+});
+
+test('iPhone 17 (402×874): верхние кнопки добавления и фильтр Все / Карты / Подписки', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  const topbar = page.locator('.payments-topbar');
+  await expect(topbar).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.payments-topbar [data-action="add-card"]')).toBeVisible();
+  await expect(page.locator('.payments-topbar [data-action="add-subscription"]')).toBeVisible();
+
+  // Верхняя панель с фильтром и кнопками видна в первом экране iPhone 17 (402×874) без прокрутки.
+  const layout = await page.evaluate(function () {
+    const rect = function (el) {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    };
+    const view = document.querySelector('#view');
+    const bar = document.querySelector('.payments-topbar');
+    const switchEl = document.querySelector('.payments-view-switch');
+    const addCard = bar.querySelector('[data-action="add-card"]');
+    const addSub = bar.querySelector('[data-action="add-subscription"]');
+    const tabbar = document.querySelector('.tabbar');
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      scrollTop: view.scrollTop,
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      bar: rect(bar),
+      addCard: rect(addCard),
+      addSub: rect(addSub),
+      tabbarTop: tabbar ? tabbar.getBoundingClientRect().top : window.innerHeight,
+      barOverflow: bar.scrollWidth > bar.clientWidth + 1,
+      switchOverflow: switchEl.scrollWidth > switchEl.clientWidth + 1,
+      buttonOverflow: Array.from(bar.querySelectorAll('.payments-view-btn'))
+        .filter(function (b) {
+          return b.scrollWidth > b.clientWidth + 1;
+        })
+        .map(function (b) {
+          return b.textContent.trim();
+        }),
+    };
+  });
+  expect(layout.width).toBe(402);
+  expect(layout.height).toBe(874);
+  expect(layout.scrollTop).toBe(0);
+  expect(layout.docOverflow).toBeLessThanOrEqual(1);
+  expect(layout.barOverflow).toBe(false);
+  expect(layout.switchOverflow).toBe(false);
+  expect(layout.buttonOverflow).toEqual([]);
+  expect(layout.addCard.top).toBeGreaterThan(0);
+  expect(layout.addSub.right).toBeLessThanOrEqual(layout.width - 8);
+  expect(layout.addCard.bottom).toBeLessThanOrEqual(layout.tabbarTop);
+  expect(layout.addSub.bottom).toBeLessThanOrEqual(layout.tabbarTop);
+
+  // «Все» по умолчанию: видны обе секции; старых кнопок добавления внизу списков нет.
+  await expect(page.locator('.cards-grid')).toBeVisible();
+  await expect(page.locator('#subscriptions-section')).toBeVisible();
+  await expect(page.locator('.payments-view-btn.active')).toHaveText('Все');
+  await expect(page.locator('.cards-grid [data-action="add-card"]')).toHaveCount(0);
+  await expect(page.locator('#subscriptions-section [data-action="add-subscription"]')).toHaveCount(0);
+
+  // Режим «Подписки»: карты и их фильтры скрыты, остаётся только «+ Подписка».
+  await page.click('[data-action="set-payments-view"][data-view="subs"]');
+  await expect(page.locator('#subscriptions-section')).toBeVisible();
+  await expect(page.locator('.cards-grid')).toHaveCount(0);
+  await expect(page.locator('.owner-filter')).toHaveCount(0);
+  await expect(page.locator('#card-search')).toHaveCount(0);
+  await expect(page.locator('.payments-topbar [data-action="add-card"]')).toHaveCount(0);
+  await expect(page.locator('.payments-topbar [data-action="add-subscription"]')).toBeVisible();
+  await expect(page.locator('.payments-view-btn[data-view="subs"]')).toHaveClass(/active/);
+  expect(
+    await page.evaluate(function () {
+      return localStorage.getItem('cardminder_payments_view');
+    }),
+  ).toBe('subs');
+
+  // Добавление подписки из верхней кнопки в режиме «Подписки».
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await page.fill('#subscription-search', 'яндекс');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="yandex_plus"]');
+  await expect(page.locator('#subscription-form')).toBeVisible();
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+  await expect(page.locator('#subscriptions-section')).toContainText('Яндекс Плюс');
+  const subsGap = await page.evaluate(function () {
+    const bar = document.querySelector('.payments-topbar').getBoundingClientRect();
+    const sec = document.querySelector('#subscriptions-section').getBoundingClientRect();
+    return { top: sec.top - bar.bottom, scrollTop: document.querySelector('#view').scrollTop };
+  });
+  expect(subsGap.scrollTop).toBe(0);
+  expect(subsGap.top).toBeLessThan(80);
+
+  // Режим «Карты»: подписки скрыты, доступна только «+ Карта».
+  await page.click('[data-action="set-payments-view"][data-view="cards"]');
+  await expect(page.locator('.cards-grid')).toBeVisible();
+  await expect(page.locator('.owner-filter')).toBeVisible();
+  await expect(page.locator('#subscriptions-section')).toHaveCount(0);
+  await expect(page.locator('.payments-topbar [data-action="add-subscription"]')).toHaveCount(0);
+  await expect(page.locator('.payments-topbar [data-action="add-card"]')).toBeVisible();
+  expect(
+    await page.evaluate(function () {
+      return localStorage.getItem('cardminder_payments_view');
+    }),
+  ).toBe('cards');
+
+  // Добавление карты из верхней кнопки в режиме «Карты».
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'iPhone 17 Карта');
+  await page.fill('#card-form input[name="debt"]', '5000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+  await expect(page.locator('.cards-grid')).toContainText('iPhone 17 Карта');
+  await expect(page.locator('#subscriptions-section')).toHaveCount(0);
+
+  // Возврат «Все»: видны и карта, и подписка, и обе кнопки; горизонтального overflow нет.
+  await page.click('[data-action="set-payments-view"][data-view="all"]');
+  await expect(page.locator('.cards-grid')).toContainText('iPhone 17 Карта');
+  await expect(page.locator('#subscriptions-section')).toContainText('Яндекс Плюс');
+  await expect(page.locator('.payments-topbar [data-action="add-card"]')).toBeVisible();
+  await expect(page.locator('.payments-topbar [data-action="add-subscription"]')).toBeVisible();
+  const finalOverflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(finalOverflow).toBeLessThanOrEqual(1);
 });

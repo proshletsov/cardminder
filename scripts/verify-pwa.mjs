@@ -629,6 +629,10 @@ check('Подписки и регулярные платежи: каталог, 
     'sub-trial-1m',
     'sub-trial-3m',
     'sub-trial-custom',
+    'set-payments-view',
+    'payments-topbar',
+    'payments-quick-btn',
+    'cardminder_payments_view',
   ]) {
     assert(main.includes(marker), `main.js: нет UI подписок ${marker}`);
   }
@@ -640,6 +644,10 @@ check('Подписки и регулярные платежи: каталог, 
     '.subscription-search-input',
     '.subscription-trial-box',
     '.subscription-long-term',
+    '.payments-topbar',
+    '.payments-view-switch',
+    '.payments-view-btn',
+    '.payments-quick-btn',
   ]) {
     assert(css.includes(marker), `style.css: нет стилей подписок ${marker}`);
   }
