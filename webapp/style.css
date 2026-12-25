@@ -382,7 +382,10 @@ button {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
-  padding: 4px calc(14px + env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+  /* Верхний padding = 0: иначе sticky .payments-topbar оставляет
+     незакрашенную полосу под шапкой, сквозь которую видны карточки. */
+  padding: 0 calc(14px + env(safe-area-inset-right)) calc(22px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left));
+  background: var(--bg);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -477,7 +480,7 @@ button {
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   position: sticky;
-  top: 56px;
+  top: var(--payments-topbar-h, 56px);
   z-index: 5;
   padding: 6px 0 4px;
   background: linear-gradient(180deg, var(--bg) 82%, var(--owner-filter-fade));
@@ -2223,7 +2226,7 @@ a:focus-visible {
     display: none;
   }
   .view {
-    padding-top: 2px;
+    padding-top: 0;
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
   }
   .tabbar {
@@ -2242,7 +2245,7 @@ a:focus-visible {
     max-width: 1080px;
   }
   .view {
-    padding: 14px calc(24px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+    padding: 0 calc(24px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
     gap: 14px;
   }
   .cards-grid {

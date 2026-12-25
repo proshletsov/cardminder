@@ -604,6 +604,27 @@ test('iPhone 17 (402×874): верхние кнопки добавления и 
     return document.documentElement.scrollWidth - window.innerWidth;
   });
   expect(finalOverflow).toBeLessThanOrEqual(1);
+
+  // Залипающая панель: у шапки нет прозрачного зазора, карточки уходят под неё.
+  const sticky = await page.evaluate(function () {
+    const view = document.querySelector('#view');
+    view.scrollTop = 300;
+    const header = document.querySelector('.app-header').getBoundingClientRect();
+    const bar = document.querySelector('.payments-topbar').getBoundingClientRect();
+    const cs = getComputedStyle(view);
+    return {
+      scrollTop: view.scrollTop,
+      gap: bar.top - header.bottom,
+      viewPaddingTop: parseFloat(cs.paddingTop),
+      viewBg: cs.backgroundColor,
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+    };
+  });
+  expect(sticky.scrollTop).toBeGreaterThan(0);
+  expect(Math.abs(sticky.gap)).toBeLessThanOrEqual(0.5);
+  expect(sticky.viewPaddingTop).toBe(0);
+  expect(sticky.viewBg).toBe(sticky.bodyBg);
+  expect(sticky.viewBg).not.toBe('rgba(0, 0, 0, 0)');
 });
 
 test('Модалки поиска: visualViewport offsetTop не сдвигает шторку (подписки и рассрочки/BNPL)', async ({

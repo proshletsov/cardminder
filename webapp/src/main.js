@@ -3329,6 +3329,19 @@ import {
 
   /* ---------------- Рендер ---------------- */
 
+  /** Высота залипающей панели фильтров → отступ sticky-чипов владельцев под ней. */
+  function syncPaymentsTopbarHeight() {
+    if (!viewEl) return;
+    const bar = viewEl.querySelector('.payments-topbar');
+    if (!bar) {
+      viewEl.style.removeProperty('--payments-topbar-h');
+      return;
+    }
+    const h = Math.ceil(bar.getBoundingClientRect().height || 0);
+    if (h > 0) viewEl.style.setProperty('--payments-topbar-h', h + 'px');
+    else viewEl.style.removeProperty('--payments-topbar-h');
+  }
+
   function render() {
     if (!viewEl || state.setup) return;
     Array.prototype.forEach.call(tabbarEl.querySelectorAll('[data-tab]'), function (btn) {
@@ -3367,6 +3380,7 @@ import {
         html;
     }
     viewEl.innerHTML = html;
+    syncPaymentsTopbarHeight();
     updateThemeOptionButtons();
 
     if (state.tab === 'debt') updateSavingsPreview();
@@ -7373,6 +7387,10 @@ import {
       if (btn) switchTab(btn.dataset.tab);
     });
     viewEl.addEventListener('click', handleViewClick);
+    window.addEventListener('resize', syncPaymentsTopbarHeight);
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      window.visualViewport.addEventListener('resize', syncPaymentsTopbarHeight);
+    }
     viewEl.addEventListener('input', function (e) {
       if (e.target && e.target.id === 'card-search') {
         const val = e.target.value || '';

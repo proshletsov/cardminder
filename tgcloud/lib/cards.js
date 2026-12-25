@@ -652,6 +652,59 @@ export function paymentReminderOffsets(card) {
   return [3, 2, 1, 0];
 }
 
+/** Дедлайн новой траты по траншевому грейсу с явными траншами:
+ *  день транша (обычно 25-е) через 3 месяца от ближайшей выписки. */
+function trancheGraceSpendDueDate(card, today) {
+  const p = parseDateOnly(today);
+  if (!p) return nextTrancheDefaultDate(today);
+  const list = sortDated(card.tranches);
+  let trancheDay = 25;
+  if (list.length) {
+    const first = parseDateOnly(list[0].date);
+    if (first) trancheDay = first.d;
+  }
+  let stmt = statementDateInMonth(p.y, p.m, trancheDay);
+  if (stmt < today) {
+    const next = addMonthsParts(p.y, p.m, 1);
+    stmt = statementDateInMonth(next.y, next.m, trancheDay);
+  }
+  const repayMonths = parseIntInRange(card.repay_months, 0, 120);
+  const months = repayMonths > 0 ? repayMonths : 3;
+  return addMonthsClampedDate(stmt, months);
+}
+
+/** Дедлайн новой траты по плавающему грейсу: активный долг с действующим
+ *  дедлайном → текущий открытый цикл, иначе новый цикл от сегодня. */
+function floatingSpendDueDate(card, today) {
+  const debt = round2(card.debt);
+  const currentDue = effectiveDueDate(card, today);
+  if (debt > 0.005 && currentDue && currentDue >= today) return currentDue;
+  return floatingGraceDueFrom(today, card);
+}
+
+/** Дедлайн новой траты по фиксированному циклу: ближайшая выписка после today
+ *  + due_day следующего месяца + надбавки грейса. */
+function fixedCycleSpendDueDate(card, today) {
+  const statementDay = Number(card.statement_day) || 1;
+  const dueDay = Number(card.due_day) || 1;
+  return fixedCycleGraceDue(computeFixedNextDue(statementDay, dueDay, today), card);
+}
+
+/** Дедлайн новой траты по концу месяца: действующий дедлайн, иначе следующий. */
+function endOfMonthSpendDueDate(card, today) {
+  const stored = isValidDateOnly(card.due_date) ? card.due_date : null;
+  if (stored && stored >= today) return stored;
+  return computeNextEndOfMonthDue(today, card.offset_days ?? 1);
+}
+
+/** Дедлайн новой траты по Кубышке: активный долг → его дедлайн, иначе +срок. */
+function kubyshkaSpendDueDate(card, today) {
+  const debt = round2(card.debt);
+  const currentDue = effectiveDueDate(card, today);
+  if (debt > 0.005 && currentDue && currentDue >= today) return currentDue;
+  return addDays(today, Number(card.default_days) || 6);
+}
+
 /**
  * Дедлайн и число беспроцентных дней, если совершить трату сегодня.
  * Использует существующие хелперы расчёта дедлайнов (формулы не меняются).
@@ -660,16 +713,16 @@ function computeSpendTodayPick(card, today) {
   let due = null;
   switch (card.type) {
     case 'floating_grace':
-      due = floatingGraceDueFrom(today, card);
+      due = floatingSpendDueDate(card, today);
       break;
     case 'tranche_monthly':
       due = monthlyTrancheDueDate(today, card);
       break;
     case 'tranche_grace':
-      due = nextTrancheDefaultDate(today);
+      due = trancheGraceSpendDueDate(card, today);
       break;
     case 'kubyshka':
-      due = addDays(today, Number(card.default_days) || 6);
+      due = kubyshkaSpendDueDate(card, today);
       break;
     case 'installment_schedule': {
       const list = sortDated(card.schedule).filter((s) => s.date >= today);
@@ -677,8 +730,12 @@ function computeSpendTodayPick(card, today) {
       break;
     }
     case 'fixed_cycle':
+      due = fixedCycleSpendDueDate(card, today);
+      break;
     case 'end_of_month':
     case 'end_of_month_offset':
+      due = endOfMonthSpendDueDate(card, today);
+      break;
     default:
       due = effectiveDueDate(card, today);
       break;

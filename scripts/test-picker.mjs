@@ -214,16 +214,149 @@ const oldCard = {
   grace_days: 100,
   due_date: '2027-01-15',
 };
+// активный долг с действующим дедлайном → трата сегодня идёт в текущий цикл
 const enriched = cardsLib.enrichCard(oldCard, '2026-12-25');
 eq(enriched.interest_rate_purchase, 29.9, 'enrich default rate');
 eq(enriched.grace_type, 'unfair', 'enrich default grace_type');
 eq(enriched.is_frozen, false, 'enrich default is_frozen');
 ok(enriched.grace_penalty > 0, 'enrich grace_penalty computed');
-eq(enriched.pick_due_date, '2027-04-04', 'enrich pick_due_date (100d from today)');
-eq(enriched.pick_free_days, 100, 'enrich pick_free_days');
+eq(enriched.pick_due_date, '2027-01-15', 'enrich pick_due_date = current deadline when debt active');
+eq(enriched.pick_free_days, 21, 'enrich pick_free_days current cycle');
+
+// без долга/даты — новый грейс-цикл от сегодня
+const newCycleEnriched = cardsLib.enrichCard(
+  { ...oldCard, debt: 0, due_date: null },
+  '2026-12-25',
+);
+eq(newCycleEnriched.pick_due_date, '2027-04-04', 'enrich pick_due_date (100d from today)');
+eq(newCycleEnriched.pick_free_days, 100, 'enrich pick_free_days (new cycle)');
 
 // fair-грейс сохраняется при обогащении
 const fairEnriched = cardsLib.enrichCard({ ...oldCard, grace_type: 'fair' }, '2026-12-25');
 eq(fairEnriched.grace_type, 'fair', 'enrich preserves fair grace_type');
+
+/* 8. computeSpendTodayPick (через enrichCard): реальные кейсы по типам правил */
+// ВТБ floating_grace с активным долгом до 20.01.2027: новая трата 25.12.2026
+// должна попасть в текущий открытый цикл → 20.01.2027 (26 дней), а не +110 дней.
+const vtbActive = {
+  id: 5,
+  type: 'floating_grace',
+  name: 'ВТБ *3754',
+  owner: 'me',
+  debt: 99261.64,
+  grace_days: 110,
+  grace_start_day: 1,
+  due_date: '2027-01-20',
+};
+const vtbActivePick = cardsLib.enrichCard(vtbActive, '2026-12-25');
+eq(vtbActivePick.pick_due_date, '2027-01-20', 'ВТБ active debt pick due');
+eq(vtbActivePick.pick_free_days, 26, 'ВТБ active debt pick free days 26');
+
+// ВТБ без долга / с просроченным дедлайном → новый цикл от today (1-е число + 110 дн.).
+const vtbNewPick = cardsLib.enrichCard({ ...vtbActive, debt: 0, due_date: null }, '2026-12-25');
+eq(vtbNewPick.pick_due_date, '2027-03-21', 'ВТБ no debt new cycle due');
+eq(vtbNewPick.pick_free_days, 86, 'ВТБ no debt new cycle free days');
+const vtbOverduePick = cardsLib.enrichCard(
+  { ...vtbActive, due_date: '2026-12-01' },
+  '2026-12-25',
+);
+eq(vtbOverduePick.pick_due_date, '2027-03-21', 'ВТБ overdue starts new cycle');
+
+// Сбер tranche_grace с траншами 25.01 / 25.02 / 25.03: трата 25.12.2026
+// попадает в декабрьский транш → 25.03.2027 (90 дней), а не 25.01.2027.
+const sberTranche = {
+  id: 6,
+  type: 'tranche_grace',
+  name: 'СберКарта 120 дней',
+  owner: 'me',
+  debt: 147116.22,
+  tranches: [
+    { date: '2027-01-25', amount: 36936.16 },
+    { date: '2027-02-25', amount: 66558.35 },
+    { date: '2027-03-25', amount: 43621.71 },
+  ],
+  min_payment_reminder_day: 27,
+  min_payment_percent: 5,
+  min_payment_min: 0,
+};
+const sberPick = cardsLib.enrichCard(sberTranche, '2026-12-25');
+eq(sberPick.pick_due_date, '2027-03-25', 'Сбер tranche pick due 25.03.2027');
+eq(sberPick.pick_free_days, 90, 'Сбер tranche pick free days 90');
+
+// fixed_cycle: покупка 25.12.2026 при выписке 10-го и платеже 3-го → 03.02.2027 (40 дн.).
+const fixedPick = cardsLib.enrichCard(
+  {
+    id: 7,
+    type: 'fixed_cycle',
+    name: 'Т-Банк Платинум',
+    owner: 'me',
+    debt: 100000,
+    statement_day: 10,
+    due_day: 3,
+    next_due_date: '2027-02-03',
+    statement_amount: 100000,
+    current_amount: 0,
+  },
+  '2026-12-25',
+);
+eq(fixedPick.pick_due_date, '2027-02-03', 'fixed_cycle pick due');
+eq(fixedPick.pick_free_days, 40, 'fixed_cycle pick free days');
+
+// fixed_cycle с надбавкой циклов: 6 циклов → +5 месяцев к дате платежа.
+const fixedCyclesPick = cardsLib.enrichCard(
+  {
+    id: 16,
+    type: 'fixed_cycle',
+    name: 'Газпром 180',
+    owner: 'me',
+    debt: 10000,
+    statement_day: 10,
+    due_day: 3,
+    grace_cycles: 6,
+  },
+  '2026-12-22',
+);
+eq(fixedCyclesPick.pick_due_date, '2027-07-03', 'fixed_cycle grace cycles pick due');
+
+// end_of_month / end_of_month_offset: действующий дедлайн и пересчёт просроченного.
+const eomNow = cardsLib.enrichCard(
+  {
+    id: 3,
+    type: 'end_of_month_offset',
+    name: 'WB Кэш',
+    owner: 'me',
+    debt: 99999.45,
+    offset_days: 1,
+    due_date: '2026-12-30',
+  },
+  '2026-12-25',
+);
+eq(eomNow.pick_due_date, '2026-12-30', 'end_of_month current due');
+eq(eomNow.pick_free_days, 5, 'end_of_month current free days');
+const eomOverdue = cardsLib.enrichCard(
+  {
+    id: 17,
+    type: 'end_of_month',
+    name: 'WB Кошелёк',
+    owner: 'me',
+    debt: 5000,
+    offset_days: 1,
+    due_date: '2026-11-30',
+  },
+  '2026-12-25',
+);
+eq(eomOverdue.pick_due_date, '2026-12-30', 'end_of_month overdue rolls to next month');
+
+// kubyshka: активный долг → текущий дедлайн, без долга → +6 дней.
+const kubActive = cardsLib.enrichCard(
+  { id: 14, type: 'kubyshka', name: 'Кубышка', owner: 'father', debt: 25000, due_date: '2026-12-26', default_days: 6 },
+  '2026-12-25',
+);
+eq(kubActive.pick_due_date, '2026-12-26', 'kubyshka active pick due');
+const kubNew = cardsLib.enrichCard(
+  { id: 18, type: 'kubyshka', name: 'Кубышка 2', owner: 'me', debt: 0, due_date: null, default_days: 6 },
+  '2026-12-25',
+);
+eq(kubNew.pick_due_date, '2026-12-31', 'kubyshka no debt pick due +6');
 
 console.log(`ALL PICKER TESTS PASSED (${checks} assertions)`);
