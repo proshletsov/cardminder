@@ -85,6 +85,8 @@ const PUBLIC_FILES = [
   'scripts/test-reminders.mjs',
   'scripts/test-templates.mjs',
   'scripts/test-subscriptions.mjs',
+  'scripts/mock-loader.mjs',
+  'scripts/mock-sdk.mjs',
   'scripts/test-google-oauth.mjs',
   'scripts/test-google-drive.mjs',
   'scripts/test-ics.mjs',

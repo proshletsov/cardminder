@@ -39,8 +39,6 @@ scripts/verify.mjs
 scripts/test-logic.mjs
 scripts/test-failures.mjs
 scripts/test-standalone.mjs
-scripts/mock-loader.mjs
-scripts/mock-sdk.mjs
 scripts/smoke-cloud.mjs
 notes/
 html/
