@@ -1575,6 +1575,196 @@ test('Smart Card Picker: выбор карты, лимит, «Не подход�
   expect(overflowAfter).toBeLessThanOrEqual(1);
 });
 
+
+test('Бэкап: «Сохранить в Файлы / iCloud» — JSON и .enc через navigator.share', async ({
+  page,
+}) => {
+  await page.addInitScript(function () {
+    window.__shareCalls = [];
+    window.__downloads = [];
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: function (data) {
+        return Boolean(data && Array.isArray(data.files) && data.files.length > 0);
+      },
+    });
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: async function (data) {
+        const files = (data.files || []).map(function (f) {
+          return { name: f.name, type: f.type, size: f.size };
+        });
+        const texts = await Promise.all(
+          (data.files || []).map(function (f) {
+            return f.text();
+          }),
+        );
+        window.__shareCalls.push({ title: data.title, files: files, texts: texts });
+      },
+    });
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.hasAttribute && this.hasAttribute('download')) {
+        window.__downloads.push(this.download);
+        return;
+      }
+      return origClick.apply(this, arguments);
+    };
+  });
+
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.click('[data-tab="backup"]');
+
+  // JSON-бэкап.
+  await page.click('[data-action="download-backup"]');
+  const shareJsonBtn = page.locator('[data-modal-action="share-backup-json"]');
+  await expect(shareJsonBtn).toBeVisible();
+  await expect(shareJsonBtn).toContainText('📤 Сохранить в Файлы / iCloud');
+  await shareJsonBtn.click();
+  await page.waitForFunction(function () {
+    return window.__shareCalls.length === 1;
+  });
+  const jsonShare = await page.evaluate(function () {
+    return window.__shareCalls[0];
+  });
+  expect(jsonShare.title).toBe('CardMinder Backup');
+  expect(jsonShare.files).toHaveLength(1);
+  expect(jsonShare.files[0].name).toMatch(/^cardminder-backup-.*\.json$/);
+  expect(jsonShare.files[0].type).toBe('application/json');
+  const jsonBackup = JSON.parse(jsonShare.texts[0]);
+  expect(Array.isArray(jsonBackup.cards)).toBe(true);
+  await expect(page.locator('#toast')).toContainText('Бэкап передан в «Файлы» / iCloud');
+
+  // Зашифрованный сейф .enc.
+  await page.click('[data-action="download-backup"]');
+  const shareEncBtn = page.locator('[data-modal-action="share-backup-encrypted"]');
+  await expect(shareEncBtn).toBeVisible();
+  await expect(shareEncBtn).toContainText('Сохранить в Файлы / iCloud (.enc)');
+  await shareEncBtn.click();
+  await page.waitForFunction(function () {
+    return window.__shareCalls.length === 2;
+  });
+  const encShare = await page.evaluate(function () {
+    return window.__shareCalls[1];
+  });
+  expect(encShare.title).toBe('CardMinder Backup');
+  expect(encShare.files).toHaveLength(1);
+  expect(encShare.files[0].name).toMatch(/^cardminder-vault-.*\.enc$/);
+  expect(encShare.texts[0]).toContain('cardminder-vault-v1');
+
+  // При успешном share обычное скачивание <a download> не вызывалось.
+  const downloads = await page.evaluate(function () {
+    return window.__downloads;
+  });
+  expect(downloads).toEqual([]);
+});
+
+test('Бэкап: AbortError без ошибки, ошибка share и отсутствие API → fallback <a download>', async ({
+  page,
+}) => {
+  await page.addInitScript(function () {
+    window.__shareBehavior = 'ok';
+    window.__shareEnabled = true;
+    window.__shareCalls = 0;
+    window.__downloads = [];
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: function (data) {
+        return Boolean(
+          window.__shareEnabled && data && Array.isArray(data.files) && data.files.length > 0,
+        );
+      },
+    });
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: function () {
+        window.__shareCalls++;
+        if (window.__shareBehavior === 'abort') {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          return Promise.reject(err);
+        }
+        if (window.__shareBehavior === 'error') {
+          return Promise.reject(new Error('Share failed'));
+        }
+        return Promise.resolve();
+      },
+    });
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.hasAttribute && this.hasAttribute('download')) {
+        window.__downloads.push(this.download);
+        return;
+      }
+      return origClick.apply(this, arguments);
+    };
+  });
+
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.click('[data-tab="backup"]');
+
+  async function clickShareJson() {
+    await page.click('[data-action="download-backup"]');
+    await page.click('[data-modal-action="share-backup-json"]');
+  }
+
+  // AbortError: пользователь отменил меню — ни ошибки, ни скачивания.
+  await page.evaluate(function () {
+    window.__shareBehavior = 'abort';
+  });
+  await clickShareJson();
+  await page.waitForFunction(function () {
+    return window.__shareCalls === 1;
+  });
+  await expect(page.locator('#toast')).not.toContainText('⚠️');
+  expect(
+    await page.evaluate(function () {
+      return window.__downloads.length;
+    }),
+  ).toBe(0);
+
+  // Другая ошибка share → fallback на <a download>.
+  await page.evaluate(function () {
+    window.__shareBehavior = 'error';
+  });
+  await clickShareJson();
+  await page.waitForFunction(function () {
+    return window.__downloads.length === 1;
+  });
+  const firstDownload = await page.evaluate(function () {
+    return window.__downloads[0];
+  });
+  expect(firstDownload).toMatch(/^cardminder-backup-.*\.json$/);
+
+  // API отсутствует (navigator.share/canShare undefined) → fallback на <a download>.
+  await page.evaluate(function () {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: undefined });
+  });
+  await clickShareJson();
+  await page.waitForFunction(function () {
+    return window.__downloads.length === 2;
+  });
+  const secondDownload = await page.evaluate(function () {
+    return window.__downloads[1];
+  });
+  expect(secondDownload).toMatch(/^cardminder-backup-.*\.json$/);
+});
+
 test('Telegram Mini App: валидный initData → облачный режим без локального сейфа', async ({
   page,
   context,

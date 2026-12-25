@@ -134,6 +134,18 @@ try {
   ok(appJs.includes('text/plain') && appJs.includes('CardMinder: приближается плановая дата платежа'), 'app.js: нет обезличенной отправки уведомлений');
   ok(appJs.includes('navigator.share') && appJs.includes('navigator.canShare'), 'app.js не использует Web Share API');
   ok(appJs.includes('await deliverFile') && appJs.includes('openFileShareModal'), 'app.js не имеет fallback-доставки файлов');
+  ok(
+    appJs.includes('shareBackupFile') &&
+      appJs.includes('new File([jsonString], filename, { type: \'application/json\' })') &&
+      appJs.includes("title: 'CardMinder Backup'"),
+    'app.js: нет shareBackupFile для Файлы / iCloud',
+  );
+  ok(
+    appJs.includes('share-backup-json') &&
+      appJs.includes('share-backup-encrypted') &&
+      appJs.includes('Сохранить в Файлы / iCloud'),
+    'app.js: нет кнопок «Сохранить в Файлы / iCloud»',
+  );
   ok(appJs.includes('data:text/calendar;charset=utf-8,') && appJs.includes('window.location.href = dataUrl'), 'app.js: iOS .ics не открывается прямым data:text/calendar');
   ok(appJs.includes('iosCalendar: true') && appJs.includes('allowShare: false'), 'app.js: .ics не отключён от navigator.share');
   ok(appJs.includes('ics-export-card') && appJs.includes('Сохранить в календарь (.ics)'), 'app.js: нет кнопок сохранения .ics по областям');

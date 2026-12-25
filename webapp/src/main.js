@@ -713,6 +713,69 @@ import {
     }
   }
 
+  async function shareBackupFile(filename, jsonString) {
+    const content = jsonString == null ? '' : String(jsonString);
+    const downloadName = String(filename || 'cardminder-backup.json');
+    const file = new File([jsonString], filename, { type: 'application/json' });
+    let canShare = false;
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function'
+    ) {
+      try {
+        canShare = Boolean(navigator.canShare({ files: [file] }));
+      } catch (err) {
+        canShare = false;
+      }
+    }
+    if (canShare) {
+      try {
+        await navigator.share({ files: [file], title: 'CardMinder Backup' });
+        return {
+          shared: true,
+          cancelled: false,
+          downloaded: false,
+          message: 'Файл передан через меню «Поделиться»',
+        };
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          return { shared: false, cancelled: true, downloaded: false, message: '' };
+        }
+        console.warn('shareBackupFile failed', err);
+      }
+    }
+    // Fallback: обычное скачивание через <a download>.
+    try {
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 60000);
+      return {
+        shared: false,
+        cancelled: false,
+        downloaded: true,
+        message: 'Файл скачан: ' + downloadName,
+      };
+    } catch (err) {
+      return {
+        shared: false,
+        cancelled: false,
+        downloaded: false,
+        message: err && err.message ? err.message : String(err),
+      };
+    }
+  }
+
   async function deliverFile(filename, mime, content, options) {
     if (window.CardMinderAndroid && typeof window.CardMinderAndroid.saveFile === 'function') {
       try {
@@ -6845,7 +6908,10 @@ import {
       '<div class="error-box">JSON-файл содержит все карты, суммы и историю <b>в открытом виде</b>. Не пересылайте его в мессенджерах и не храните в облаке без защиты. Для хранения и переноса лучше скачать зашифрованный сейф.</div>' +
       '<div class="field-hint">Зашифрованный файл <b>.enc</b> — это конверт <b>cardminder-vault-v1</b>; для его открытия понадобится ваша парольная фраза.</div>' +
       '<button type="button" class="btn btn-primary" data-modal-action="export-backup-encrypted">🔐 Скачать зашифрованный сейф (.enc)</button>' +
+      '<button type="button" class="btn btn-primary" data-modal-action="share-backup-encrypted">📤 Сохранить в Файлы / iCloud (.enc)</button>' +
       '<button type="button" class="btn btn-ghost" data-modal-action="export-backup-json">📄 Скачать JSON (не зашифрован)</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="share-backup-json">📤 Сохранить в Файлы / iCloud</button>' +
+      '<div class="field-hint">На iPhone кнопка «Сохранить в Файлы / iCloud» открывает системное меню «Поделиться»: выберите «Сохранить в Файлы» → iCloud Drive. Если меню недоступно, файл скачается обычным способом.</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button></div>';
     openModal(html);
   }
@@ -6881,6 +6947,70 @@ import {
           ' карт)',
       );
       await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function shareJsonBackup(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('exportBackupFile', {});
+      const filename = res.filename || 'cardminder-backup.json';
+      const result = await shareBackupFile(filename, res.content || '');
+      if (result.cancelled) return;
+      if (!result.shared && !result.downloaded) {
+        throw new Error(result.message || 'Не удалось сохранить файл');
+      }
+      haptic('success');
+      toast(
+        (result.shared ? '📤 Бэкап передан в «Файлы» / iCloud: ' : '💾 Бэкап сохранён: ') +
+          filename +
+          ' (' +
+          (res.cards != null ? res.cards : 15) +
+          ' карт)',
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function shareEncryptedBackup(btn) {
+    if (state.busy) return;
+    if (
+      !vaultSupport() ||
+      typeof window.CardMinderBackend.vault.exportEncrypted !== 'function'
+    ) {
+      toast('⚠️ Зашифрованный экспорт недоступен', 'error');
+      return;
+    }
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await window.CardMinderBackend.vault.exportEncrypted();
+      const filename = res.filename || 'cardminder-vault.enc';
+      const result = await shareBackupFile(filename, res.content || '');
+      if (result.cancelled) return;
+      if (!result.shared && !result.downloaded) {
+        throw new Error(result.message || 'Не удалось сохранить файл');
+      }
+      haptic('success');
+      toast(
+        (result.shared
+          ? '📤 Зашифрованный сейф передан в «Файлы» / iCloud: '
+          : '🔐 Зашифрованный сейф сохранён: ') + filename,
+      );
     } catch (err) {
       haptic('error');
       toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
@@ -7500,6 +7630,12 @@ import {
     } else if (action === 'export-backup-json') {
       closeModal();
       exportJsonBackupStandalone();
+    } else if (action === 'share-backup-encrypted') {
+      closeModal();
+      shareEncryptedBackup();
+    } else if (action === 'share-backup-json') {
+      closeModal();
+      shareJsonBackup();
     } else if (action === 'share-pending-file') {
       const pending = state.pendingShareFile;
       if (!pending || !pending.file || typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
