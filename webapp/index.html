@@ -6,8 +6,25 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0f1115" />
+    <script>
+      // Раннее применение темы до загрузки CSS: исключает вспышку чужой темы.
+      (function () {
+        var pref = 'auto';
+        try {
+          var saved = localStorage.getItem('cardminder_theme');
+          if (saved === 'auto' || saved === 'light' || saved === 'dark') pref = saved;
+        } catch (err) {}
+        var root = document.documentElement;
+        root.dataset.theme = pref;
+        var resolved = pref === 'auto'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : pref;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', resolved === 'light' ? '#f0f3f8' : '#0f1115');
+      })();
+    </script>
     <title>CardMinder — беспроцентные периоды</title>
     <script>
       window.CARDMINDER_GOOGLE_CLIENT_ID = '';

@@ -26,13 +26,7 @@ import {
   parseGoogleOAuthInput,
 } from '../../tgcloud/lib/google-oauth.js';
 
-import {
-  mixHex,
-  darkenHex,
-  lightenHex,
-  hexToRgba,
-  luminance,
-} from './color.js';
+import { luminance } from './color.js';
 
 import {
   esc,
@@ -196,6 +190,21 @@ import {
     return DEFAULT_OWNERS_UI;
   }
 
+  const THEME_STORAGE_KEY = 'cardminder_theme';
+
+  function normalizeThemePref(value) {
+    return value === 'light' || value === 'dark' || value === 'auto' ? value : 'auto';
+  }
+
+  function loadThemePref() {
+    try {
+      return normalizeThemePref(localStorage.getItem(THEME_STORAGE_KEY));
+    } catch (err) {
+      debugLog('loadThemePref', err);
+      return 'auto';
+    }
+  }
+
   function loadOwnerFilter() {
     try {
       const saved = localStorage.getItem('cardminder_owner_filter');
@@ -228,6 +237,7 @@ import {
     error: null,
     data: null,
     ownerFilter: loadOwnerFilter(),
+    themePref: loadThemePref(),
     busy: false,
     editId: null,
     editOpts: null,
@@ -261,6 +271,8 @@ import {
   };
 
   let toastTimer = null;
+  let themeMediaQuery = null;
+  let themeMediaListenerBound = false;
 
   const viewEl = document.getElementById('view');
   const modalRoot = document.getElementById('modal-root');
@@ -269,91 +281,75 @@ import {
   const importInput = document.getElementById('import-input');
   const tabbarEl = document.getElementById('tabbar');
 
-  /* ---------------- Telegram theme ---------------- */
+  /* ---------------- Тема оформления ---------------- */
 
-  function applyTelegramTheme() {
-    const root = document.documentElement;
-    const tp = (tg && tg.themeParams) || {};
-    const scheme = tg && tg.colorScheme ? tg.colorScheme : '';
-    const providedBg = tp.bg_color || tp.secondary_bg_color || '';
-    const isDark = scheme
-      ? scheme === 'dark'
-      : providedBg
-        ? luminance(providedBg) < 0.5
-        : true;
-    root.dataset.theme = isDark ? 'dark' : 'light';
-
-    let palette;
-    if (!isDark) {
-      const bg = tp.secondary_bg_color || '#f0f3f8';
-      const card = tp.bg_color || '#ffffff';
-      const text = tp.text_color || '#111827';
-      const muted = tp.hint_color || '#5f6b7a';
-      const accent = tp.button_color || '#2f6fe0';
-      const bgElev = mixHex(bg, card, 0.55);
-      const card2 = mixHex(card, text, 0.05);
-      const tile = mixHex(card, text, 0.08);
-      palette = {
-        '--bg': bg,
-        '--bg-elev': bgElev,
-        '--card': card,
-        '--card-2': card2,
-        '--tile': tile,
-        '--border': hexToRgba(text, 0.1),
-        '--border-strong': hexToRgba(text, 0.17),
-        '--text': text,
-        '--muted': muted,
-        '--hint': mixHex(muted, bg, 0.3),
-        '--accent': accent,
-        '--accent-2': darkenHex(accent, 0.12),
-        '--accent-soft': hexToRgba(accent, 0.13),
-        '--accent-border': hexToRgba(accent, 0.4),
-        '--accent-text': darkenHex(accent, 0.15),
-        '--accent-text-strong': darkenHex(accent, 0.3),
-        '--hero-bg': 'linear-gradient(145deg, ' + card + ', ' + bgElev + ')',
-        '--tabbar-bg': hexToRgba(bg, 0.94),
-        '--owner-filter-fade': hexToRgba(bg, 0),
-        '--shadow': '0 10px 26px rgba(15, 23, 42, 0.12)',
-        '--backdrop': 'rgba(15, 23, 42, 0.42)',
-      };
-    } else {
-      const bg = tp.bg_color || '#0f1115';
-      const card = tp.secondary_bg_color || '#1a1f27';
-      const text = tp.text_color || '#f4f5f7';
-      const muted = tp.hint_color || '#9aa3b2';
-      const accent = tp.button_color || '#3d8bfd';
-      const bgElev = mixHex(bg, card, 0.5);
-      const card2 = mixHex(card, text, 0.05);
-      const tile = mixHex(card, text, 0.1);
-      palette = {
-        '--bg': bg,
-        '--bg-elev': bgElev,
-        '--card': card,
-        '--card-2': card2,
-        '--tile': tile,
-        '--border': hexToRgba(text, 0.1),
-        '--border-strong': hexToRgba(text, 0.18),
-        '--text': text,
-        '--muted': muted,
-        '--hint': mixHex(muted, bg, 0.25),
-        '--accent': accent,
-        '--accent-2': darkenHex(accent, 0.12),
-        '--accent-soft': hexToRgba(accent, 0.18),
-        '--accent-border': hexToRgba(accent, 0.45),
-        '--accent-text': lightenHex(accent, 0.35),
-        '--accent-text-strong': lightenHex(accent, 0.55),
-        '--hero-bg': 'linear-gradient(145deg, ' + mixHex(card, accent, 0.08) + ', ' + bg + ')',
-        '--tabbar-bg': hexToRgba(bg, 0.94),
-        '--owner-filter-fade': hexToRgba(bg, 0),
-        '--shadow': '0 12px 30px rgba(0, 0, 0, 0.4)',
-        '--backdrop': 'rgba(0, 0, 0, 0.62)',
-      };
+  function getTelegramColorScheme() {
+    if (!tg || !isTelegramMiniApp(tg)) return '';
+    try {
+      const scheme = String(tg.colorScheme || '').toLowerCase();
+      if (scheme === 'light' || scheme === 'dark') return scheme;
+      const tp = (tg && tg.themeParams) || {};
+      const providedBg = tp.bg_color || tp.secondary_bg_color || '';
+      if (providedBg) return luminance(providedBg) < 0.5 ? 'dark' : 'light';
+    } catch (err) {
+      debugLog('getTelegramColorScheme', err);
     }
-    Object.keys(palette).forEach(function (key) {
-      root.style.setProperty(key, palette[key]);
+    return '';
+  }
+
+  function systemPrefersLight() {
+    try {
+      return Boolean(
+        window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches,
+      );
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function bindThemeMediaListener() {
+    if (themeMediaListenerBound) return;
+    themeMediaListenerBound = true;
+    try {
+      themeMediaQuery = window.matchMedia
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null;
+      if (!themeMediaQuery) return;
+      const onChange = function () {
+        if (state.themePref === 'auto') applyTheme();
+      };
+      if (themeMediaQuery.addEventListener) {
+        themeMediaQuery.addEventListener('change', onChange);
+      } else if (themeMediaQuery.addListener) {
+        themeMediaQuery.addListener(onChange);
+      }
+    } catch (err) {
+      debugLog('bindThemeMediaListener', err);
+    }
+  }
+
+  function updateThemeOptionButtons() {
+    if (!viewEl) return;
+    const buttons = viewEl.querySelectorAll('[data-action="set-theme"]');
+    Array.prototype.forEach.call(buttons, function (btn) {
+      const active = normalizeThemePref(btn.dataset.themeValue) === state.themePref;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    root.style.colorScheme = isDark ? 'dark' : 'light';
-    const bg = palette['--bg'];
+  }
+
+  function applyTheme() {
+    const root = document.documentElement;
+    const pref = normalizeThemePref(state.themePref);
+    let attr = pref;
+    if (pref === 'auto') {
+      const tgScheme = getTelegramColorScheme();
+      if (tgScheme) attr = tgScheme;
+    }
+    root.dataset.theme = attr;
+    const resolved = attr === 'auto' ? (systemPrefersLight() ? 'light' : 'dark') : attr;
+    const bg = resolved === 'light' ? '#f0f3f8' : '#0f1115';
+    root.style.colorScheme = resolved;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', bg);
     try {
@@ -363,44 +359,56 @@ import {
         tg.setBottomBarColor && tg.setBottomBarColor(bg);
       }
     } catch (err) {
-      debugLog('applyTelegramTheme', err);
+      debugLog('applyTheme', err);
     }
-  }
-
-  /* ---------------- Автономная тема (без Telegram) ---------------- */
-
-  function applyStandaloneTheme(prefersLight) {
-    const root = document.documentElement;
-    const theme = prefersLight ? 'light' : 'dark';
-    root.dataset.theme = theme;
-    root.style.colorScheme = theme;
-    const bg = prefersLight ? '#f0f3f8' : '#0f1115';
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', bg);
     try {
       if (window.CardMinderAndroid && window.CardMinderAndroid.setSystemBars) {
-        window.CardMinderAndroid.setSystemBars(bg, prefersLight);
+        window.CardMinderAndroid.setSystemBars(bg, resolved === 'light');
       }
     } catch (err) {
-      debugLog('applyStandaloneTheme', err);
+      debugLog('applyThemeAndroid', err);
     }
+    updateThemeOptionButtons();
   }
 
-  function initStandaloneTheme() {
-    let mq = null;
+  function applyTelegramTheme() {
+    applyTheme();
+  }
+
+  function applyStandaloneTheme() {
+    applyTheme();
+  }
+
+  function setThemePreference(value) {
+    state.themePref = normalizeThemePref(value);
     try {
-      mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+      localStorage.setItem(THEME_STORAGE_KEY, state.themePref);
     } catch (err) {
-      mq = null;
+      debugLog('setThemePreference', err);
     }
-    applyStandaloneTheme(Boolean(mq && mq.matches));
-    if (mq) {
-      const onChange = function (ev) {
-        applyStandaloneTheme(Boolean(ev && ev.matches));
-      };
-      if (mq.addEventListener) mq.addEventListener('change', onChange);
-      else if (mq.addListener) mq.addListener(onChange);
-    }
+    haptic('selection');
+    applyTheme();
+  }
+
+  function themeOptionHtml(value, label) {
+    const active = normalizeThemePref(state.themePref) === value;
+    return (
+      '<button type="button" class="theme-option' +
+      (active ? ' active' : '') +
+      '" data-action="set-theme" data-theme-value="' +
+      value +
+      '" aria-pressed="' +
+      (active ? 'true' : 'false') +
+      '">' +
+      label +
+      '</button>'
+    );
+  }
+
+  function handleThemeStorageChange(e) {
+    if (!e || e.key !== THEME_STORAGE_KEY) return;
+    state.themePref = loadThemePref();
+    applyTheme();
   }
 
   /* ---------------- Telegram ---------------- */
@@ -452,15 +460,15 @@ import {
   function initTelegram() {
     unregisterServiceWorkersForDesktop();
     tg = getTg();
+    bindThemeMediaListener();
     if (!tg) {
-      if (STANDALONE) initStandaloneTheme();
-      else document.documentElement.dataset.theme = 'dark';
+      applyStandaloneTheme();
       return;
     }
     try {
       tg.ready && tg.ready();
       tg.expand && tg.expand();
-      applyTelegramTheme();
+      applyTheme();
       if (tg.onEvent) tg.onEvent('themeChanged', applyTelegramTheme);
       tg.disableVerticalSwipes && tg.disableVerticalSwipes();
       if (isTelegramMiniApp(tg)) {
@@ -1021,7 +1029,13 @@ import {
     if (s.length >= 24 && classes >= 2) score = Math.max(score, 3);
     if (s.length >= 20 && classes >= 4) score = 4;
     const labels = ['Очень слабая', 'Слабая', 'Средняя', 'Хорошая', 'Надёжная'];
-    const colors = ['#ff8585', '#ff8585', '#f5c56b', '#5fe39a', '#5fe39a'];
+    const colors = [
+      'var(--red-text)',
+      'var(--red-text)',
+      'var(--yellow-text)',
+      'var(--green-text)',
+      'var(--green-text)',
+    ];
     return { score: score, label: labels[score], color: colors[score] };
   }
 
@@ -3329,6 +3343,7 @@ import {
         html;
     }
     viewEl.innerHTML = html;
+    updateThemeOptionButtons();
 
     if (state.tab === 'debt') updateSavingsPreview();
   }
@@ -4262,6 +4277,15 @@ import {
       '<div class="mini-stat"><b>' +
       historyCount +
       '</b><span>в истории</span></div>' +
+      '</div>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">🎨 Тема оформления</div>' +
+      '<div class="field-hint">«Системная» следует теме устройства, а внутри Telegram — теме Telegram. Выбор сохраняется на этом устройстве.</div>' +
+      '<div class="theme-switch" role="group" aria-label="Тема оформления">' +
+      themeOptionHtml('auto', 'Системная') +
+      themeOptionHtml('light', 'Светлая') +
+      themeOptionHtml('dark', 'Тёмная') +
       '</div>' +
       '</div>' +
       '<div class="section-card">' +
@@ -5800,6 +5824,8 @@ import {
       state.timelineHorizon = Number(btn.dataset.days) || 90;
       haptic('selection');
       render();
+    } else if (action === 'set-theme') {
+      setThemePreference(btn.dataset.themeValue);
     } else if (action === 'export-ics') {
       exportIcs(btn);
     } else if (action === 'save-notify-settings') {
@@ -6227,6 +6253,7 @@ import {
     modalRoot.addEventListener('submit', handleModalSubmit);
     window.addEventListener('message', handleGoogleOAuthMessage);
     window.addEventListener('storage', handleGoogleOAuthStorage);
+    window.addEventListener('storage', handleThemeStorageChange);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && modalRoot.innerHTML.trim()) closeModal();
     });

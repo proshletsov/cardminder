@@ -134,6 +134,43 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   await expect(page.locator('#card-form input[name="name"]')).toHaveValue('ВТБ');
   await expect(page.locator('#card-form input[name="cash_monthly_limit"]')).toHaveValue('50000');
   await expect(page.locator('#card-form input[name="cash_first_month_limit"]')).toHaveValue('100000');
+
+  // Мобильная форма «Новая карта» (ВТБ) не распирает экран по ширине (iOS overflow-x).
+  const cardFormOverflow = await page.evaluate(function () {
+    const doc = document.documentElement;
+    const form = document.querySelector('#card-form');
+    const modal = document.querySelector('.modal');
+    const fields = Array.from(document.querySelectorAll('#card-form input, #card-form select'));
+    const outside = fields
+      .map(function (el) {
+        const rect = el.getBoundingClientRect();
+        return {
+          name: el.getAttribute('name') || el.getAttribute('type') || el.tagName,
+          left: rect.left,
+          right: rect.right,
+        };
+      })
+      .filter(function (item) {
+        return item.left < -0.5 || item.right > window.innerWidth + 0.5;
+      });
+    return {
+      docScrollWidth: doc.scrollWidth,
+      docClientWidth: doc.clientWidth,
+      innerWidth: window.innerWidth,
+      bodyScrollWidth: document.body.scrollWidth,
+      formScrollWidth: form ? form.scrollWidth : 0,
+      formClientWidth: form ? form.clientWidth : 0,
+      modalRight: modal ? modal.getBoundingClientRect().right : 0,
+      outside: outside,
+    };
+  });
+  expect(cardFormOverflow.docScrollWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
+  expect(cardFormOverflow.bodyScrollWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
+  expect(cardFormOverflow.docClientWidth).toBeLessThanOrEqual(cardFormOverflow.innerWidth);
+  expect(cardFormOverflow.formScrollWidth).toBeLessThanOrEqual(cardFormOverflow.formClientWidth + 1);
+  expect(cardFormOverflow.modalRight).toBeLessThanOrEqual(cardFormOverflow.innerWidth + 0.5);
+  expect(cardFormOverflow.outside).toEqual([]);
+
   await page.fill('#card-form input[name="debt"]', '10000');
   await page.click('#card-form button[type="submit"]');
   await expect(page.locator('body')).toContainText('ВТБ', { timeout: 15000 });
@@ -149,6 +186,32 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   await expect(page.locator('.cash-allowance-note').first()).toContainText('20 000', {
     timeout: 15000,
   });
+
+  // Переключение темы оформления на светлую (вкладка «Бэкап»).
+  await page.click('[data-tab="backup"]');
+  const lightThemeBtn = page.locator('[data-action="set-theme"][data-theme-value="light"]');
+  await expect(lightThemeBtn).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('[data-action="set-theme"][data-theme-value="auto"]')).toBeVisible();
+  await expect(page.locator('[data-action="set-theme"][data-theme-value="dark"]')).toBeVisible();
+  await lightThemeBtn.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(lightThemeBtn).toHaveAttribute('aria-pressed', 'true');
+  const lightThemeState = await page.evaluate(function () {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    return {
+      stored: localStorage.getItem('cardminder_theme'),
+      meta: meta ? meta.getAttribute('content') : '',
+      bg: getComputedStyle(document.body).backgroundColor,
+      text: getComputedStyle(document.body).color,
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    };
+  });
+  expect(lightThemeState.stored).toBe('light');
+  expect(lightThemeState.meta.toLowerCase()).toBe('#f0f3f8');
+  expect(lightThemeState.bg).toBe('rgb(240, 243, 248)');
+  expect(lightThemeState.text).toBe('rgb(17, 24, 39)');
+  expect(lightThemeState.docScrollWidth).toBeLessThanOrEqual(lightThemeState.innerWidth);
 });
 
 test('Поиск и чипы-фильтры шаблонов карт', async ({ page }) => {
