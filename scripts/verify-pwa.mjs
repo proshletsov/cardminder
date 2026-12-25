@@ -610,6 +610,10 @@ check('Подписки и регулярные платежи: каталог, 
     'Claude Pro',
     'Netflix',
     'VPN / Прокси',
+    'OpenCode Go',
+    'Google Gemini',
+    'Газпром Бонус',
+    'SUBSCRIPTION_CURRENCIES',
   ]) {
     assert(constants.includes(marker), `constants.js: нет каталога подписок ${marker}`);
   }
@@ -625,6 +629,9 @@ check('Подписки и регулярные платежи: каталог, 
     'subscription_summary',
     'Окончание пробного периода подписки',
     'Списание за подписку',
+    'INVALID_CURRENCY',
+    'monthly_load_by_currency',
+    'long_term_total_by_currency',
   ]) {
     assert(cards.includes(marker), `cards.js: нет логики подписок ${marker}`);
   }
@@ -668,6 +675,11 @@ check('Подписки и регулярные платежи: каталог, 
     'payments-topbar',
     'payments-quick-btn',
     'cardminder_payments_view',
+    'sub-currency-chip',
+    'currency-chip',
+    'subscription-currency',
+    'formatCurrencyTotals',
+    'formatCurrencyAmount',
   ]) {
     assert(main.includes(marker), `main.js: нет UI подписок ${marker}`);
   }
@@ -683,6 +695,8 @@ check('Подписки и регулярные платежи: каталог, 
     '.payments-view-switch',
     '.payments-view-btn',
     '.payments-quick-btn',
+    '.currency-chip',
+    '.currency-chips',
   ]) {
     assert(css.includes(marker), `style.css: нет стилей подписок ${marker}`);
   }

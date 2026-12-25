@@ -26,7 +26,14 @@ import {
   addMonthsParts,
   daysInMonth,
 } from './dates.js';
-import { round2, escapeHtml, formatMoney, utf8Encode } from './format.js';
+import {
+  round2,
+  escapeHtml,
+  formatMoney,
+  normalizeCurrency,
+  SUPPORTED_CURRENCIES,
+  utf8Encode,
+} from './format.js';
 import {
   calculateMissedGracePenalty,
   normalizeInterestRate,
@@ -1289,6 +1296,7 @@ export function buildNotificationTimeline(cards, today, horizonDays = 90, settin
           ? 'Окончание пробного периода подписки'
           : 'Списание за подписку',
         amount: round2(sub.amount),
+        currency: normalizeCurrency(sub.currency),
         next_date: occDate,
       });
     }
@@ -2041,6 +2049,17 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
     amount = parsed;
   }
 
+  let currency = existing ? normalizeCurrency(existing.currency) : 'RUB';
+  if (hasOwn(input, 'currency')) {
+    const rawCurrency = String(input.currency == null ? '' : input.currency)
+      .trim()
+      .toUpperCase();
+    if (!SUPPORTED_CURRENCIES.includes(rawCurrency)) {
+      throw bad('Валюта подписки: RUB, USD или EUR', 'INVALID_CURRENCY');
+    }
+    currency = rawCurrency;
+  }
+
   let period =
     existing && SUBSCRIPTION_PERIODS.includes(existing.period) ? existing.period : 'monthly';
   if (hasOwn(input, 'period')) {
@@ -2114,6 +2133,7 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
     id,
     name,
     amount: round2(amount),
+    currency,
     period,
     period_days: periodDays,
     next_date: nextDate,
@@ -2127,6 +2147,7 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
 export function enrichSubscription(subscription, today) {
   const s = asRecord(subscription);
   const amount = round2(s.amount);
+  const currency = normalizeCurrency(s.currency);
   const period = SUBSCRIPTION_PERIODS.includes(s.period) ? s.period : 'monthly';
   const periodDays =
     period === 'days' ? parseIntInRange(s.period_days, 1, 36500) || 30 : null;
@@ -2157,6 +2178,7 @@ export function enrichSubscription(subscription, today) {
     id: Number(s.id),
     name: String(s.name || ''),
     amount,
+    currency,
     period,
     period_days: periodDays,
     next_date: nextDate,
@@ -2183,8 +2205,12 @@ export function computeSubscriptionSummary(subscriptions) {
   let trials = 0;
   let paused = 0;
   let longTerm = 0;
-  let monthlyLoad = 0;
-  let longTermTotal = 0;
+  const monthlyByCurrency = {};
+  const longTermByCurrency = {};
+  const addTotal = (map, currency, amount) => {
+    const code = normalizeCurrency(currency);
+    map[code] = round2((Number(map[code]) || 0) + (Number(amount) || 0));
+  };
   for (const raw of list) {
     const s = raw && typeof raw === 'object' ? raw : null;
     if (!s) continue;
@@ -2197,11 +2223,12 @@ export function computeSubscriptionSummary(subscriptions) {
       continue;
     }
     active++;
+    const currency = normalizeCurrency(s.currency);
     if (s.long_term || (s.days_left !== null && s.days_left !== undefined && s.days_left > 60)) {
       longTerm++;
-      longTermTotal += Number(s.amount) || 0;
+      addTotal(longTermByCurrency, currency, s.amount);
     } else {
-      monthlyLoad += Number(s.monthly_equivalent) || 0;
+      addTotal(monthlyByCurrency, currency, s.monthly_equivalent);
     }
   }
   return {
@@ -2210,8 +2237,11 @@ export function computeSubscriptionSummary(subscriptions) {
     trial_count: trials,
     paused_count: paused,
     long_term_count: longTerm,
-    monthly_load: round2(monthlyLoad),
-    long_term_total: round2(longTermTotal),
+    // Совместимость: legacy-поля содержат только RUB, чтобы не складывать валюты.
+    monthly_load: round2(monthlyByCurrency.RUB || 0),
+    long_term_total: round2(longTermByCurrency.RUB || 0),
+    monthly_load_by_currency: monthlyByCurrency,
+    long_term_total_by_currency: longTermByCurrency,
   };
 }
 

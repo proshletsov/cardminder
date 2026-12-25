@@ -2,7 +2,17 @@
 // Единый источник истины: там, где можно, реэкспорт из ядра tgcloud/lib
 // (format.js / dates.js), чтобы UI и backend не расходились.
 
-import { round2, formatNumber, formatMoney, escapeHtml } from '../../tgcloud/lib/format.js';
+import {
+  round2,
+  formatNumber,
+  formatMoney,
+  formatCurrencyAmount,
+  formatCurrencyTotals,
+  normalizeCurrency,
+  currencySymbol,
+  SUPPORTED_CURRENCIES,
+  escapeHtml,
+} from '../../tgcloud/lib/format.js';
 
 import { MSK_OFFSET_MS, DAY_MS, mskDateString, formatDateRu } from '../../tgcloud/lib/dates.js';
 
@@ -13,6 +23,11 @@ export {
   round2,
   formatNumber,
   formatMoney,
+  formatCurrencyAmount,
+  formatCurrencyTotals,
+  normalizeCurrency,
+  currencySymbol,
+  SUPPORTED_CURRENCIES,
   escapeHtml,
   mskDateString,
   formatDateRu,
@@ -22,6 +37,8 @@ export {
 export const esc = escapeHtml;
 export const fmtNumber = formatNumber;
 export const fmtMoney = formatMoney;
+export const fmtMoneyCurrency = formatCurrencyAmount;
+export const fmtCurrencyTotals = formatCurrencyTotals;
 
 // Безопасное построение HTML: h`...` — тегированный шаблон с авто-экранированием
 // всех вставок (защита от XSS «по умолчанию»), raw() помечает фрагмент как уже

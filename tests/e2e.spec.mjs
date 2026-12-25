@@ -409,7 +409,9 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await page.click('[data-modal-action="pick-subscription-template"][data-key="chatgpt_plus"]');
   await expect(page.locator('#subscription-form')).toBeVisible();
   await expect(page.locator('#subscription-form input[name="name"]')).toHaveValue('ChatGPT Plus');
-  await expect(page.locator('#subscription-form input[name="amount"]')).toHaveValue('2000');
+  await expect(page.locator('#subscription-form input[name="amount"]')).toHaveValue('20');
+  await expect(page.locator('#subscription-form input[name="currency"]')).toHaveValue('USD');
+  await expect(page.locator('.currency-chip[data-currency="USD"]')).toHaveClass(/active/);
   const overflow = await page.evaluate(function () {
     return document.documentElement.scrollWidth - window.innerWidth;
   });
@@ -439,7 +441,7 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(page.locator('#subscription-form')).toHaveCount(0);
   await expect(section).toContainText('ChatGPT Plus');
   await expect(section.locator('.subscription-item').first()).toContainText('Триал до');
-  await expect(section.locator('.subscription-item').first()).toContainText('далее 2 000 ₽');
+  await expect(section.locator('.subscription-item').first()).toContainText('далее $20');
   await expect(section.locator('#subscriptions-summary')).toContainText('Триалов: 1');
   await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 0 ₽');
 
@@ -448,7 +450,7 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(section.locator('#subscriptions-summary')).toContainText('Триалов: 0', {
     timeout: 15000,
   });
-  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 2 000 ₽');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: $20');
   await expect(section.locator('.subscription-badge-trial')).toHaveCount(0);
 
   // Своя долгосрочная подписка до 2031 года.
@@ -468,7 +470,122 @@ test('Подписки: каталог, поиск, триал +1/+3 мес, д�
   await expect(section.locator('.subscription-long-term')).toContainText('Оплачено надолго');
   await expect(section.locator('#subscriptions-summary')).toContainText('Оплачено надолго: 1');
   // Долгосрочная предоплата не завышает расход в месяц.
-  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 2 000 ₽');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: $20');
+});
+
+test('Подписки: новые шаблоны и валюты RUB / USD / EUR, сводка по валютам', async ({
+  page,
+}) => {
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  const section = page.locator('#subscriptions-section');
+  await expect(section).toBeVisible({ timeout: 15000 });
+
+  async function addTemplateCard(searchText, key, expected) {
+    await page.click('[data-action="add-subscription"]');
+    const search = page.locator('#subscription-search');
+    await expect(search).toBeVisible();
+    await search.fill(searchText);
+    const tpl = page.locator(
+      '[data-modal-action="pick-subscription-template"][data-key="' + key + '"]',
+    );
+    await expect(tpl).toBeVisible();
+    await expect(tpl).toContainText(expected.price);
+    await tpl.click();
+    await expect(page.locator('#subscription-form')).toBeVisible();
+    await expect(page.locator('#subscription-form input[name="name"]')).toHaveValue(expected.name);
+    await expect(page.locator('#subscription-form input[name="amount"]')).toHaveValue(
+      expected.amount,
+    );
+    await expect(page.locator('#subscription-form input[name="currency"]')).toHaveValue(
+      expected.currency,
+    );
+    await expect(
+      page.locator('.currency-chip[data-currency="' + expected.currency + '"]'),
+    ).toHaveClass(/active/);
+    const chips = page.locator('.currency-chip');
+    await expect(chips).toHaveCount(3);
+    await expect(chips.nth(0)).toContainText('₽ RUB');
+    await expect(chips.nth(1)).toContainText('$ USD');
+    await expect(chips.nth(2)).toContainText('€ EUR');
+    const formOverflow = await page.evaluate(function () {
+      const form = document.querySelector('#subscription-form');
+      return form ? form.scrollWidth - form.clientWidth : -1;
+    });
+    expect(formOverflow).toBeLessThanOrEqual(1);
+    await page.click('#subscription-form button[type="submit"]');
+    await expect(page.locator('#subscription-form')).toHaveCount(0);
+    await expect(section).toContainText(expected.name);
+    await expect(section.locator('.subscription-item', { hasText: expected.name })).toContainText(
+      expected.listPrice,
+    );
+  }
+
+  await addTemplateCard('opencode', 'opencode_go', {
+    name: 'OpenCode Go',
+    amount: '10',
+    currency: 'USD',
+    price: '$10/мес',
+    listPrice: '$10/мес',
+  });
+  await addTemplateCard('gemini', 'google_gemini', {
+    name: 'Google Gemini',
+    amount: '20',
+    currency: 'USD',
+    price: '$20/мес',
+    listPrice: '$20/мес',
+  });
+  await addTemplateCard('газпром', 'gazprom_bonus', {
+    name: 'Газпром Бонус',
+    amount: '399',
+    currency: 'RUB',
+    price: '399 ₽/мес',
+    listPrice: '399 ₽/мес',
+  });
+
+  // Своя подписка в EUR через чип валюты.
+  await page.click('[data-action="add-subscription"]');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="custom"]');
+  await expect(page.locator('#subscription-form')).toBeVisible();
+  await page.fill('#subscription-form input[name="name"]', 'Евро сервис');
+  await page.fill('#subscription-form input[name="amount"]', '15');
+  await expect(page.locator('#subscription-form input[name="currency"]')).toHaveValue('RUB');
+  await page.click('.currency-chip[data-currency="EUR"]');
+  await expect(page.locator('#subscription-form input[name="currency"]')).toHaveValue('EUR');
+  await expect(page.locator('.currency-chip[data-currency="EUR"]')).toHaveClass(/active/);
+  await expect(page.locator('.currency-chip[data-currency="RUB"]')).not.toHaveClass(/active/);
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+  await expect(section.locator('.subscription-item', { hasText: 'Евро сервис' })).toContainText(
+    '€15/мес',
+  );
+
+  // Сводка группирует итоги по валютам, не складывая ₽/$/€ как одинаковые числа.
+  await expect(section.locator('#subscriptions-summary')).toContainText(
+    'Расход в месяц: 399 ₽ + $30 + €15',
+  );
+  await page.click('[data-tab="debt"]');
+  await expect(page.locator('#debt-subscriptions-stats')).toContainText('399 ₽ + $30 + €15');
+
+  // Таймлайн уведомлений показывает валюту события.
+  await page.click('[data-tab="timeline"]');
+  await expect(
+    page.locator('.timeline-item', { hasText: 'OpenCode Go' }).first(),
+  ).toContainText('$10');
+  await expect(
+    page.locator('.timeline-item', { hasText: 'Газпром Бонус' }).first(),
+  ).toContainText('399 ₽');
+
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
 });
 
 test('iPhone 17 (402×874): верхние кнопки добавления и фильтр Все / Карты / Подписки', async ({

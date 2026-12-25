@@ -14,9 +14,16 @@ const { buildIcs, filterIcsEvents } = await import('../tgcloud/lib/ics.js');
 const { REMINDER_TEXT, buildNeutralReminders } = await import('../webapp/src/reminders.js');
 const {
   SUBSCRIPTION_TEMPLATES,
+  SUBSCRIPTION_CURRENCIES,
   filterSubscriptionTemplates,
   addMonthsClamped,
 } = await import('../webapp/src/constants.js');
+const {
+  SUPPORTED_CURRENCIES,
+  normalizeCurrency,
+  formatCurrencyAmount,
+  formatCurrencyTotals,
+} = await import('../tgcloud/lib/format.js');
 
 let checks = 0;
 function ok(cond, msg) {
@@ -75,6 +82,9 @@ try {
     'Adobe Creative Cloud',
     'Notion',
     'VPN / Прокси',
+    'OpenCode Go',
+    'Google Gemini',
+    'Газпром Бонус',
   ];
   const labels = SUBSCRIPTION_TEMPLATES.map((t) => t.label);
   for (const label of requiredLabels) ok(labels.includes(label), `каталог: нет сервиса ${label}`);
@@ -84,11 +94,83 @@ try {
       Boolean(tpl.key && tpl.label && tpl.name && tpl.category) &&
         Number.isFinite(Number(tpl.amount)) &&
         Number(tpl.amount) >= 0 &&
-        ['monthly', 'yearly', 'days'].includes(tpl.period),
+        ['monthly', 'yearly', 'days'].includes(tpl.period) &&
+        SUPPORTED_CURRENCIES.includes(tpl.currency),
       `${tpl.key}: неполный шаблон подписки`,
     );
   }
+
+  /* 1b. Новые шаблоны подписок и валюты */
+  const tplByKey = (key) => SUBSCRIPTION_TEMPLATES.find((t) => t.key === key);
+  const opencode = tplByKey('opencode_go');
+  eq(opencode.label, 'OpenCode Go', 'OpenCode Go: название');
+  eq(opencode.category, 'AI / Разработка', 'OpenCode Go: категория');
+  eq(opencode.amount, 10, 'OpenCode Go: сумма 10');
+  eq(opencode.currency, 'USD', 'OpenCode Go: валюта USD');
+  eq(opencode.period, 'monthly', 'OpenCode Go: ежемесячно');
+
+  const gemini = tplByKey('google_gemini');
+  eq(gemini.label, 'Google Gemini', 'Google Gemini: название');
+  eq(gemini.category, 'AI / Сервисы', 'Google Gemini: категория');
+  eq(gemini.amount, 20, 'Google Gemini: сумма 20');
+  eq(gemini.currency, 'USD', 'Google Gemini: валюта USD');
+  eq(gemini.period, 'monthly', 'Google Gemini: ежемесячно');
+  ok(gemini.hint.includes('Google AI Pro / Advanced'), 'Google Gemini: подсказка Google AI Pro / Advanced');
+
+  const gazprom = tplByKey('gazprom_bonus');
+  eq(gazprom.label, 'Газпром Бонус', 'Газпром Бонус: название');
+  eq(gazprom.category, 'Экосистемы / Сервисы', 'Газпром Бонус: категория');
+  eq(gazprom.amount, 399, 'Газпром Бонус: сумма 399');
+  eq(gazprom.currency, 'RUB', 'Газпром Бонус: валюта RUB');
+  eq(gazprom.period, 'monthly', 'Газпром Бонус: ежемесячно');
+
+  for (const key of [
+    'chatgpt_plus',
+    'claude_pro',
+    'midjourney',
+    'github_copilot',
+    'google_gemini',
+    'opencode_go',
+    'spotify',
+    'youtube_premium',
+    'apple_one',
+    'netflix',
+    'playstation_plus',
+    'xbox_game_pass',
+    'google_one',
+    'adobe_creative_cloud',
+    'notion',
+  ]) {
+    eq(tplByKey(key).currency, 'USD', `${key}: зарубежный шаблон в USD`);
+  }
+  for (const key of ['yandex_plus', 'sberprime', 'tbank_pro', 'tbank_premium', 'gazprom_bonus']) {
+    eq(tplByKey(key).currency, 'RUB', `${key}: российский шаблон в RUB`);
+  }
+  eq(
+    SUBSCRIPTION_CURRENCIES.map((c) => c.code + ':' + c.label).join('|'),
+    'RUB:₽ RUB|USD:$ USD|EUR:€ EUR',
+    'чипы валют подписок',
+  );
+
+  /* 1c. Форматирование валют и группировка итогов */
+  eq(normalizeCurrency(undefined), 'RUB', 'normalizeCurrency: default RUB');
+  eq(normalizeCurrency('usd'), 'USD', 'normalizeCurrency: регистронезависимо');
+  eq(normalizeCurrency('GBP'), 'RUB', 'normalizeCurrency: неизвестная → RUB');
+  eq(formatCurrencyAmount(10, 'USD'), '$10', 'формат $10');
+  eq(formatCurrencyAmount(20, 'USD'), '$20', 'формат $20');
+  eq(formatCurrencyAmount(399, 'RUB'), '399 ₽', 'формат 399 ₽');
+  eq(formatCurrencyAmount(15, 'EUR'), '€15', 'формат €15');
+  eq(formatCurrencyTotals({ RUB: 1490, USD: 30 }), '1 490 ₽ + $30', 'итоги: 1 490 ₽ + $30');
+  eq(
+    formatCurrencyTotals({ EUR: 5, USD: 30, RUB: 1490 }),
+    '1 490 ₽ + $30 + €5',
+    'итоги: порядок RUB → USD → EUR',
+  );
+  eq(formatCurrencyTotals({}), '0 ₽', 'итоги: пусто → 0 ₽');
   const searchLabels = (q) => filterSubscriptionTemplates(q).map((t) => t.label);
+  ok(searchLabels('ии').includes('OpenCode Go'), 'поиск "ии" находит OpenCode Go');
+  ok(searchLabels('ии').includes('Google Gemini'), 'поиск "ии" находит Google Gemini');
+  ok(searchLabels('экосистемы').includes('Газпром Бонус'), 'поиск "экосистемы" находит Газпром Бонус');
   for (const label of ['Кинопоиск', 'Иви', 'Okko', 'Wink', 'Start', 'Premier', 'Netflix']) {
     ok(searchLabels('кино').includes(label), `поиск "кино" должен находить ${label}`);
   }
@@ -127,6 +209,7 @@ try {
   eq(manual.ok, true, 'saveSubscription вручную: ok');
   eq(manual.subscription.id, 1, 'saveSubscription вручную: id 1');
   eq(manual.subscription.amount, 450.5, 'saveSubscription вручную: сумма');
+  eq(manual.subscription.currency, 'RUB', 'saveSubscription вручную: валюта по умолчанию RUB');
   eq(manual.subscription.period_days, null, 'saveSubscription вручную: period_days null для monthly');
   eq(manual.subscription.owner, 'me', 'saveSubscription вручную: владелец');
   eq(manual.subscription.owner_label, 'Я', 'saveSubscription вручную: подпись владельца');
@@ -136,6 +219,7 @@ try {
   const fromTemplate = await cardsLib.saveSubscription({
     name: tpl.name,
     amount: tpl.amount,
+    currency: tpl.currency,
     period: tpl.period,
     next_date: '2026-12-30',
     is_trial: true,
@@ -143,7 +227,8 @@ try {
   });
   eq(fromTemplate.ok, true, 'saveSubscription из шаблона: ok');
   eq(fromTemplate.subscription.name, 'ChatGPT Plus', 'saveSubscription из шаблона: имя');
-  eq(fromTemplate.subscription.amount, 2000, 'saveSubscription из шаблона: сумма');
+  eq(fromTemplate.subscription.amount, 20, 'saveSubscription из шаблона: сумма 20');
+  eq(fromTemplate.subscription.currency, 'USD', 'saveSubscription из шаблона: валюта USD');
   eq(fromTemplate.subscription.is_trial, true, 'saveSubscription из шаблона: триал');
   eq(fromTemplate.subscription.remind_days, 2, 'по умолчанию remind_days = 2');
 
@@ -174,7 +259,13 @@ try {
   eq(advancedTrial.subscription.next_date, '2027-01-30', 'триал завершён: дата сдвинута на +1 мес');
   state = await cardsLib.buildState();
   eq(state.subscription_summary.trial_count, 0, 'после перевода триала: триалов 0');
-  eq(state.subscription_summary.monthly_load, 2450.5, 'после перевода триала сумма вошла в расход');
+  eq(state.subscription_summary.monthly_load, 450.5, 'после перевода триала RUB-расход без смешивания с USD');
+  eq(state.subscription_summary.monthly_load_by_currency.USD, 20, 'после перевода триала USD-расход 20');
+  eq(
+    formatCurrencyTotals(state.subscription_summary.monthly_load_by_currency),
+    '450,50 ₽ + $20',
+    'итоги после перевода триала по валютам',
+  );
 
   // Просроченный триал: остаётся платной с текущей даты
   const overdueTrial = await cardsLib.saveSubscription({
@@ -349,6 +440,152 @@ try {
   eq(oldRestored.subscriptions, 0, 'старый бэкап без subscriptions: 0');
   state = await cardsLib.buildState();
   eq(state.subscriptions.length, 0, 'старый бэкап: subscriptions = [] без ошибок');
+
+  /* 6. Валюты подписок: модель, сводка по валютам, таймлайн/ICS, бэкап */
+  kv._reset();
+  const rub1 = await cardsLib.saveSubscription({
+    name: 'Яндекс Плюс',
+    amount: 399,
+    currency: 'RUB',
+    period: 'monthly',
+    next_date: '2027-01-10',
+    remind_days: 2,
+  });
+  await cardsLib.saveSubscription({
+    name: 'Газпром Бонус',
+    amount: 399,
+    currency: 'RUB',
+    period: 'monthly',
+    next_date: '2027-01-11',
+    remind_days: 2,
+  });
+  await cardsLib.saveSubscription({
+    name: 'Российский сервис',
+    amount: 692,
+    currency: 'RUB',
+    period: 'monthly',
+    next_date: '2027-01-12',
+    remind_days: 2,
+  });
+  const opencodeSub = await cardsLib.saveSubscription({
+    name: 'OpenCode Go',
+    amount: 10,
+    currency: 'USD',
+    period: 'monthly',
+    next_date: '2027-01-13',
+    remind_days: 2,
+  });
+  await cardsLib.saveSubscription({
+    name: 'Google Gemini',
+    amount: 20,
+    currency: 'USD',
+    period: 'monthly',
+    next_date: '2027-01-14',
+    remind_days: 2,
+  });
+  const eurSub = await cardsLib.saveSubscription({
+    name: 'Евро сервис',
+    amount: 5,
+    currency: 'EUR',
+    period: 'monthly',
+    next_date: '2027-01-15',
+    remind_days: 2,
+  });
+  eq(eurSub.subscription.currency, 'EUR', 'saveSubscription: валюта EUR сохраняется');
+
+  await assert.rejects(
+    () =>
+      cardsLib.saveSubscription({
+        name: 'Неверная валюта',
+        amount: 10,
+        currency: 'GBP',
+        period: 'monthly',
+        next_date: '2027-01-15',
+      }),
+    /Валюта подписки/,
+    'saveSubscription: неизвестная валюта отклонена',
+  );
+
+  state = await cardsLib.buildState();
+  eq(state.subscription_summary.monthly_load_by_currency.RUB, 1490, 'сводка: RUB 1 490');
+  eq(state.subscription_summary.monthly_load_by_currency.USD, 30, 'сводка: USD 30');
+  eq(state.subscription_summary.monthly_load_by_currency.EUR, 5, 'сводка: EUR 5');
+  eq(state.subscription_summary.monthly_load, 1490, 'legacy monthly_load = только RUB');
+  eq(
+    formatCurrencyTotals(state.subscription_summary.monthly_load_by_currency),
+    '1 490 ₽ + $30 + €5',
+    'сводка: итоги по валютам не смешиваются',
+  );
+
+  const longUsd = await cardsLib.saveSubscription({
+    name: 'Долгий USD',
+    amount: 100,
+    currency: 'USD',
+    period: 'yearly',
+    next_date: '2031-05-01',
+  });
+  ok(Boolean(longUsd.id), 'долгосрочная USD-подписка создана');
+  state = await cardsLib.buildState();
+  eq(state.subscription_summary.long_term_total_by_currency.USD, 100, 'сводка: долгосрочные USD 100');
+  eq(state.subscription_summary.long_term_total, 0, 'legacy long_term_total = только RUB');
+  eq(
+    formatCurrencyTotals(state.subscription_summary.long_term_total_by_currency),
+    '$100',
+    'сводка: долгосрочные по валютам',
+  );
+  await cardsLib.deleteSubscription({ id: longUsd.id });
+  state = await cardsLib.buildState();
+
+  const d90Cur = state.notification_timelines.d90;
+  const opencodeEv = d90Cur.find(
+    (ev) => ev.kind === 'subscription' && ev.subscription_id === opencodeSub.id,
+  );
+  ok(Boolean(opencodeEv), 'таймлайн: событие OpenCode Go');
+  eq(opencodeEv.currency, 'USD', 'таймлайн: валюта события USD');
+  eq(formatCurrencyAmount(opencodeEv.amount, opencodeEv.currency), '$10', 'таймлайн: $10');
+  const rubEv = d90Cur.find((ev) => ev.kind === 'subscription' && ev.subscription_id === rub1.id);
+  eq(formatCurrencyAmount(rubEv.amount, rubEv.currency), '399 ₽', 'таймлайн: 399 ₽');
+
+  const icsCur = buildIcs(d90Cur, state.today);
+  ok(icsCur.includes('$10'), 'ICS: сумма $10');
+  ok(icsCur.includes('$20'), 'ICS: сумма $20');
+  ok(icsCur.includes('399 ₽'), 'ICS: сумма 399 ₽');
+
+  const backupCur = await cardsLib.buildBackup();
+  eq(
+    backupCur.subscriptions.find((sub) => sub.name === 'OpenCode Go').currency,
+    'USD',
+    'бэкап: валюта USD сохранена',
+  );
+  await cardsLib.deleteSubscription({ id: opencodeSub.id });
+  const restoredCur = await cardsLib.restoreBackup({ backup: backupCur });
+  eq(restoredCur.restored, true, 'restoreBackup с валютами: restored');
+  state = await cardsLib.buildState();
+  eq(
+    state.subscriptions.find((sub) => sub.name === 'OpenCode Go').currency,
+    'USD',
+    'restoreBackup: валюта USD восстановлена',
+  );
+
+  // Старые подписки без поля currency читаются как RUB.
+  kv._reset();
+  await kv.set('cardminder:subscriptions', [
+    {
+      id: 1,
+      name: 'Старая подписка',
+      amount: 100,
+      period: 'monthly',
+      period_days: null,
+      next_date: '2027-01-10',
+      is_trial: false,
+      remind_days: 2,
+      paused: false,
+      owner: '',
+    },
+  ]);
+  state = await cardsLib.buildState();
+  eq(state.subscriptions[0].currency, 'RUB', 'старая подписка без currency → RUB');
+  eq(state.subscription_summary.monthly_load_by_currency.RUB, 100, 'старая подписка в RUB-итогах');
 
   console.log(`ALL SUBSCRIPTION TESTS PASSED (${checks} assertions)`);
 } finally {

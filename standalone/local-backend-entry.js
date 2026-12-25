@@ -3,7 +3,7 @@
 
 import { OWNER_ID } from '../tgcloud/lib/config.js';
 import { buildState } from '../tgcloud/lib/cards.js';
-import { formatMoney } from '../tgcloud/lib/format.js';
+import { formatCurrencyAmount } from '../tgcloud/lib/format.js';
 import { EndpointError, googleDrive, vault, sync } from './local-sdk.js';
 import { exportBackupFile, exportIcsFile } from './exports.js';
 
@@ -90,7 +90,7 @@ async function buildNotificationSchedule(horizonDays = 90) {
       let line = `• ${ev.title || 'Уведомление'}`;
       if (ev.card_name) line += ` — ${ev.card_name}`;
       if (ev.amount != null && Number.isFinite(Number(ev.amount))) {
-        line += ` (${formatMoney(Number(ev.amount))})`;
+        line += ` (${formatCurrencyAmount(Number(ev.amount), ev.currency)})`;
       }
       return line;
     });

@@ -17,8 +17,44 @@ export function formatNumber(value) {
   return sign + grouped + (parts[1] ? ',' + parts[1] : '');
 }
 
+export const SUPPORTED_CURRENCIES = ['RUB', 'USD', 'EUR'];
+
+export function normalizeCurrency(value) {
+  const code = String(value == null ? '' : value).trim().toUpperCase();
+  return SUPPORTED_CURRENCIES.includes(code) ? code : 'RUB';
+}
+
+export function currencySymbol(currency) {
+  const code = normalizeCurrency(currency);
+  if (code === 'USD') return '$';
+  if (code === 'EUR') return '€';
+  return '₽';
+}
+
+/** Сумма с символом валюты: RUB — «399 ₽», USD — «$10», EUR — «€15». */
+export function formatCurrencyAmount(value, currency) {
+  const code = normalizeCurrency(currency);
+  const num = formatNumber(value);
+  if (code === 'USD') return '$' + num;
+  if (code === 'EUR') return '€' + num;
+  return num + ' ₽';
+}
+
+/** Итоги по валютам: { RUB: 1490, USD: 30 } → «1 490 ₽ + $30». */
+export function formatCurrencyTotals(groups) {
+  const map = groups && typeof groups === 'object' ? groups : {};
+  const parts = [];
+  for (const currency of SUPPORTED_CURRENCIES) {
+    const amount = Number(map[currency]);
+    if (Number.isFinite(amount) && Math.abs(amount) >= 0.005) {
+      parts.push(formatCurrencyAmount(amount, currency));
+    }
+  }
+  return parts.length ? parts.join(' + ') : formatCurrencyAmount(0, 'RUB');
+}
+
 export function formatMoney(value) {
-  return `${formatNumber(value)} ₽`;
+  return formatCurrencyAmount(value, 'RUB');
 }
 
 export function escapeHtml(value) {

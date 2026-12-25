@@ -1,7 +1,7 @@
 // Генерация iCalendar (.ics) для уведомлений CardMinder (все события — на дату).
 
 import { addDays, formatDateRu } from './dates.js';
-import { formatMoney } from './format.js';
+import { formatCurrencyAmount } from './format.js';
 
 const KIND_LABELS = {
   payment: 'Платёж',
@@ -128,7 +128,7 @@ export function buildIcs(events, today, calendarName = 'CardMinder — увед�
     const isSubscription = isSubscriptionIcsEvent(ev);
     const summaryParts = [kindLabel];
     if (eventName) summaryParts.push(eventName);
-    if (ev.amount != null) summaryParts.push(formatMoney(ev.amount));
+    if (ev.amount != null) summaryParts.push(formatCurrencyAmount(ev.amount, ev.currency));
     const summary = `${icon} ${summaryParts.join(' · ')}`;
     const descParts = [ev.title || kindLabel];
     if (eventName) {
@@ -136,7 +136,7 @@ export function buildIcs(events, today, calendarName = 'CardMinder — увед�
         `${isSubscription ? 'Подписка' : 'Карта'}: ${eventName}${ev.owner_label ? ' (' + ev.owner_label + ')' : ''}`,
       );
     }
-    if (ev.amount != null) descParts.push(`Сумма: ${formatMoney(ev.amount)}`);
+    if (ev.amount != null) descParts.push(`Сумма: ${formatCurrencyAmount(ev.amount, ev.currency)}`);
     const dateLabel = ev.due_date || ev.next_date || '';
     if (dateLabel) descParts.push(`${isSubscription ? 'Дата' : 'Дедлайн'}: ${formatDateRu(dateLabel)}`);
     descParts.push(`Время уведомления: ${ev.time_msk || '10:00'} МСК`);

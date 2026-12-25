@@ -20,6 +20,7 @@ import {
   filterCardTemplates,
   CASH_ALLOWANCE_LIMIT_PRESETS,
   SUBSCRIPTION_TEMPLATES,
+  SUBSCRIPTION_CURRENCIES,
   filterSubscriptionTemplates,
   addMonthsClamped,
 } from './constants.js';
@@ -47,6 +48,9 @@ import {
   esc,
   round2,
   fmtMoney,
+  formatCurrencyAmount,
+  formatCurrencyTotals,
+  normalizeCurrency,
   parseDecimal,
   mskDateString,
   formatDateRu,
@@ -3414,7 +3418,7 @@ import {
   }
 
   function subscriptionPriceLabel(sub) {
-    const amount = fmtMoney(sub && sub.amount);
+    const amount = formatCurrencyAmount(sub && sub.amount, sub && sub.currency);
     if (sub && sub.period === 'yearly') return amount + '/год';
     if (sub && sub.period === 'days') {
       return amount + '/' + (Number(sub.period_days) || 30) + ' дн.';
@@ -3423,7 +3427,7 @@ import {
   }
 
   function subscriptionTemplatePriceLabel(tpl) {
-    const amount = fmtMoney(tpl && tpl.amount);
+    const amount = formatCurrencyAmount(tpl && tpl.amount, tpl && tpl.currency);
     if (tpl && tpl.period === 'yearly') return amount + '/год';
     if (tpl && tpl.period === 'days') {
       return amount + '/' + (Number(tpl.period_days) || 30) + ' дн.';
@@ -3524,6 +3528,25 @@ import {
     }
     const name = existing ? existing.name : tpl ? tpl.label || tpl.name || '' : '';
     const amount = existing ? existing.amount : tpl ? tpl.amount : '';
+    const currency = existing
+      ? normalizeCurrency(existing.currency)
+      : tpl
+        ? normalizeCurrency(tpl.currency)
+        : 'RUB';
+    const currencyChips = SUBSCRIPTION_CURRENCIES.map(function (item) {
+      const active = item.code === currency;
+      return (
+        '<button type="button" class="currency-chip' +
+        (active ? ' active' : '') +
+        '" data-modal-action="sub-currency-chip" data-currency="' +
+        item.code +
+        '" aria-pressed="' +
+        (active ? 'true' : 'false') +
+        '">' +
+        esc(item.label) +
+        '</button>'
+      );
+    }).join('');
     const isTrial = existing ? Boolean(existing.is_trial) : false;
     const remindDays =
       existing && existing.remind_days != null ? existing.remind_days : 2;
@@ -3574,12 +3597,18 @@ import {
       esc(name) +
       '"></div>' +
       '<div class="field-row">' +
-      '<div class="field"><label>Сумма списания, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" min="0" required placeholder="например 399" value="' +
+      '<div class="field"><label>Сумма списания</label><input name="amount" type="number" step="0.01" inputmode="decimal" min="0" required placeholder="например 399" value="' +
       (amount === '' || amount == null ? '' : esc(amount)) +
       '"></div>' +
       '<div class="field"><label>Период</label><select id="subscription-period" name="period">' +
       periodOptions +
       '</select></div>' +
+      '</div>' +
+      '<input type="hidden" id="subscription-currency" name="currency" value="' +
+      esc(currency) +
+      '">' +
+      '<div class="currency-chips" role="group" aria-label="Валюта подписки">' +
+      currencyChips +
       '</div>' +
       '<div class="field' +
       (period === 'days' ? '' : ' hidden') +
@@ -3657,6 +3686,7 @@ import {
     const payload = {
       name: name,
       amount: round2(amount),
+      currency: String(fd.get('currency') || 'RUB').trim().toUpperCase(),
       period: period,
       period_days: periodDays,
       next_date: nextDate,
@@ -3755,7 +3785,7 @@ import {
         '<span class="subscription-badge subscription-badge-trial">Триал до ' +
         esc(date) +
         ' · далее ' +
-        esc(fmtMoney(s.amount)) +
+        esc(formatCurrencyAmount(s.amount, s.currency)) +
         '</span>';
     } else if (longTerm) {
       badge =
@@ -3849,18 +3879,40 @@ import {
     });
     const longTermCount =
       summary.long_term_count != null ? summary.long_term_count : longTermList.length;
-    const monthlyLoad =
-      summary.monthly_load != null
-        ? summary.monthly_load
-        : list.reduce(function (sum, s) {
-            return sum + (Number(s.monthly_load_contribution) || 0);
-          }, 0);
-    const longTermTotal =
-      summary.long_term_total != null
-        ? summary.long_term_total
-        : longTermList.reduce(function (sum, s) {
-            return sum + (Number(s.amount) || 0);
-          }, 0);
+    function addCurrencyTotal(map, currency, value) {
+      const code = normalizeCurrency(currency);
+      const num = Number(value) || 0;
+      map[code] = round2((Number(map[code]) || 0) + num);
+    }
+    const monthlyLoadByCurrency = {};
+    if (summary.monthly_load_by_currency && typeof summary.monthly_load_by_currency === 'object') {
+      Object.keys(summary.monthly_load_by_currency).forEach(function (code) {
+        addCurrencyTotal(monthlyLoadByCurrency, code, summary.monthly_load_by_currency[code]);
+      });
+    } else if (summary.monthly_load != null) {
+      addCurrencyTotal(monthlyLoadByCurrency, 'RUB', summary.monthly_load);
+    } else {
+      list.forEach(function (s) {
+        if (!s.paused && !s.is_trial && !s.long_term) {
+          addCurrencyTotal(monthlyLoadByCurrency, s.currency, s.monthly_load_contribution);
+        }
+      });
+    }
+    const longTermByCurrency = {};
+    if (
+      summary.long_term_total_by_currency &&
+      typeof summary.long_term_total_by_currency === 'object'
+    ) {
+      Object.keys(summary.long_term_total_by_currency).forEach(function (code) {
+        addCurrencyTotal(longTermByCurrency, code, summary.long_term_total_by_currency[code]);
+      });
+    } else if (summary.long_term_total != null) {
+      addCurrencyTotal(longTermByCurrency, 'RUB', summary.long_term_total);
+    } else {
+      longTermList.forEach(function (s) {
+        addCurrencyTotal(longTermByCurrency, s.currency, s.amount);
+      });
+    }
     return {
       list: list,
       total: summary.total != null ? summary.total : list.length,
@@ -3868,8 +3920,8 @@ import {
       trialCount: trialCount,
       pausedCount: pausedCount,
       longTermCount: longTermCount,
-      monthlyLoad: monthlyLoad,
-      longTermTotal: longTermTotal,
+      monthlyLoadByCurrency: monthlyLoadByCurrency,
+      longTermByCurrency: longTermByCurrency,
     };
   }
 
@@ -3880,7 +3932,6 @@ import {
     const activeCount = stats.activeCount;
     const trialCount = stats.trialCount;
     const longTermCount = stats.longTermCount;
-    const monthlyLoad = stats.monthlyLoad;
     const mainList = list.filter(function (s) {
       return !s.long_term;
     });
@@ -3893,7 +3944,7 @@ import {
       ' · Триалов: ' +
       trialCount +
       ' · Расход в месяц: ' +
-      fmtMoney(monthlyLoad) +
+      formatCurrencyTotals(stats.monthlyLoadByCurrency) +
       (longTermCount ? ' · Оплачено надолго: ' + longTermCount : '');
     let itemsHtml = mainList.map(renderSubscriptionItem).join('');
     if (longList.length) {
@@ -4555,7 +4606,7 @@ import {
     const upcomingSubValue = upcomingSub
       ? formatDateRu(upcomingSub.next_date) +
         ' · ' +
-        fmtMoney(upcomingSub.amount) +
+        formatCurrencyAmount(upcomingSub.amount, upcomingSub.currency) +
         (upcomingSub.is_trial ? ' · триал' : '')
       : 'нет';
     const upcomingSubHint = upcomingSub
@@ -4588,12 +4639,12 @@ import {
       '</div>' +
       '<div class="savings-results">' +
       '<div class="savings-row main"><span>Расход в месяц</span><b>' +
-      fmtMoney(subStats.monthlyLoad) +
+      formatCurrencyTotals(subStats.monthlyLoadByCurrency) +
       '</b></div>' +
       '<div class="savings-row"><span>Оплачено надолго · ' +
       subStats.longTermCount +
       '</span><b>' +
-      fmtMoney(subStats.longTermTotal) +
+      formatCurrencyTotals(subStats.longTermByCurrency) +
       '</b></div>' +
       '<div class="savings-row"><span>Ближайшее списание</span><b>' +
       esc(upcomingSubValue) +
@@ -4630,7 +4681,7 @@ import {
           esc(sub.name || 'Подписка') +
           esc(tags) +
           '</span><b>' +
-          fmtMoney(sub.amount) +
+          formatCurrencyAmount(sub.amount, sub.currency) +
           esc(suffix) +
           '</b></div>'
         );
@@ -4985,7 +5036,9 @@ import {
               parts.push(esc(eventName));
               if (ev.owner_label) parts.push(esc(ev.owner_label));
             }
-            if (ev.amount != null) parts.push(fmtMoney(ev.amount));
+            if (ev.amount != null) {
+              parts.push(formatCurrencyAmount(ev.amount, ev.currency));
+            }
             const sub = parts.join(' · ');
             const logEntry = ev.tag ? logByKey[ev.date + '|' + ev.tag] : null;
             const sentBadge = logEntry
@@ -7080,6 +7133,17 @@ import {
       const limitChips = modalRoot.querySelectorAll('.cash-limit-chip');
       Array.prototype.forEach.call(limitChips, function (chip) {
         const active = Number(chip.dataset.amount) === presetValue;
+        chip.classList.toggle('active', active);
+        chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      haptic('selection');
+    } else if (action === 'sub-currency-chip') {
+      const currency = normalizeCurrency(el.dataset.currency);
+      const currencyInput = modalRoot.querySelector('#subscription-form input[name="currency"]');
+      if (currencyInput) currencyInput.value = currency;
+      const currencyChips = modalRoot.querySelectorAll('.currency-chip');
+      Array.prototype.forEach.call(currencyChips, function (chip) {
+        const active = normalizeCurrency(chip.dataset.currency) === currency;
         chip.classList.toggle('active', active);
         chip.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
