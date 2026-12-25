@@ -626,7 +626,7 @@ async function main() {
     uploadedBackup &&
       uploadedBackup.app === 'cardminder' &&
       Array.isArray(uploadedBackup.cards) &&
-      uploadedBackup.cards.length > 0,
+      Array.isArray(uploadedBackup.transactions),
     'syncBackupToYandex: загружен валидный JSON-бэкап',
   );
   eq(
