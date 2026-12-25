@@ -30,6 +30,7 @@ import {
   round2,
   escapeHtml,
   formatMoney,
+  sanitizeText,
   normalizeCurrency,
   SUPPORTED_CURRENCIES,
   utf8Encode,
@@ -79,6 +80,7 @@ import {
   decorateAccount,
   createTransactionId,
   EXPENSE_CATEGORIES,
+  MAX_TX_AMOUNT,
 } from './money.js';
 import { applyAccountTransaction } from './posting.js';
 
@@ -442,8 +444,9 @@ function asRecord(input) {
 
 function parseAmount(value) {
   if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
   const n = Number(String(value).replace(/\s+/g, '').replace(',', '.'));
-  if (!Number.isFinite(n) || n < 0) return null;
+  if (!Number.isFinite(n) || n < 0 || n > MAX_TX_AMOUNT) return null;
   return round2(n);
 }
 
@@ -1582,7 +1585,7 @@ export async function saveCard(rawInput) {
     if (!CARD_TYPES.includes(type)) throw bad('Неизвестный тип карты', 'INVALID_TYPE');
 
     let name = existing?.name ?? '';
-    if (hasOwn(input, 'name')) name = String(input.name ?? '').trim();
+    if (hasOwn(input, 'name')) name = sanitizeText(String(input.name ?? '').trim(), 0).trim();
     if (!name) throw bad('Укажите название карты', 'INVALID_NAME');
     if (name.length > 120) throw bad('Название слишком длинное', 'INVALID_NAME');
 
@@ -1647,7 +1650,7 @@ export async function saveCard(rawInput) {
       debt,
       credit_limit: creditLimit,
       note: hasOwn(input, 'note')
-        ? String(input.note ?? '').trim().slice(0, 300)
+        ? sanitizeText(String(input.note ?? '').trim(), 300)
         : existing?.note ?? '',
       interest_rate_purchase: hasOwn(input, 'interest_rate_purchase')
         ? normalizeInterestRate(input.interest_rate_purchase)
@@ -2083,7 +2086,7 @@ export async function saveCard(rawInput) {
         }
       }
       const offNote = hasOwn(input, 'off_schedule_note')
-        ? String(input.off_schedule_note ?? '').trim().slice(0, 200)
+        ? sanitizeText(String(input.off_schedule_note ?? '').trim(), 200)
         : existing?.off_schedule_note ?? '';
       const ruleField =
         installmentRule || existing?.installment_rule !== undefined
@@ -2192,7 +2195,9 @@ function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
   const input = asRecord(rawInput);
 
   let name = existing ? String(existing.name || '') : '';
-  if (hasOwn(input, 'name')) name = String(input.name == null ? '' : input.name).trim();
+  if (hasOwn(input, 'name')) {
+    name = sanitizeText(String(input.name == null ? '' : input.name).trim(), 0).trim();
+  }
   if (!name) throw bad('Укажите название подписки', 'INVALID_NAME');
   if (name.length > 120) throw bad('Название подписки слишком длинное', 'INVALID_NAME');
 
@@ -3167,12 +3172,11 @@ export async function addSpending(rawInput) {
   if (!EXPENSE_CATEGORIES.includes(categoryRaw)) {
     throw bad('Неизвестная категория расхода', 'INVALID_CATEGORY');
   }
-  const merchant = String(input.merchant == null ? '' : input.merchant)
-    .trim()
-    .slice(0, 120);
-  const note = String(input.note == null ? '' : input.note)
-    .trim()
-    .slice(0, 500);
+  const merchant = sanitizeText(
+    String(input.merchant == null ? '' : input.merchant).trim(),
+    120,
+  ).trim();
+  const note = sanitizeText(String(input.note == null ? '' : input.note).trim(), 500);
 
   const computed = await mutateCards((cards) => {
     const result = applySpendingToCards(cards, input, today);
@@ -3345,7 +3349,9 @@ export async function reconcileSplit(rawInput) {
       }
       if (amount < 0) amount = 0;
       next.off_schedule_amount = round2(amount);
-      const note = hasOwn(input, 'note') ? String(input.note ?? '').trim().slice(0, 200) : '';
+      const note = hasOwn(input, 'note')
+        ? sanitizeText(String(input.note ?? '').trim(), 200)
+        : '';
       next.off_schedule_note = note || card.off_schedule_note || 'Проценты/комиссия вне графика';
       next.debt = round2(scheduleTotal + next.off_schedule_amount);
     }

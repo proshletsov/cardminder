@@ -66,6 +66,45 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Очищает пользовательский текст: убирает NUL и управляющие символы (кроме \n и \t),
+ * заменяет одиночные суррогаты на U+FFFD и ограничивает длину (UTF-16).
+ * Валидные суррогатные пары (эмодзи) сохраняются; обрезка не рвёт пару.
+ */
+export function sanitizeText(value, maxLength) {
+  const str = String(value == null ? '' : value);
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code === 0) continue;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += str.charAt(i) + str.charAt(i + 1);
+        i++;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else if (
+      (code >= 0x01 && code <= 0x08) ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f
+    ) {
+      out += ' ';
+    } else {
+      out += str.charAt(i);
+    }
+  }
+  const limit = Number.isInteger(maxLength) && maxLength > 0 ? maxLength : 0;
+  let sliced = limit ? out.slice(0, limit) : out;
+  if (sliced.length && /[\uD800-\uDBFF]$/.test(sliced)) sliced = sliced.slice(0, -1);
+  return sliced;
+}
+
 export function utf8Encode(text) {
   const str = String(text ?? '');
   const out = [];

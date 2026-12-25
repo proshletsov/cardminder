@@ -1870,6 +1870,13 @@ export const kv = {
     await persist();
     return true;
   },
+  async add(key, value, _opts) {
+    const map = await ensureLoaded();
+    if (map.has(key)) return false;
+    map.set(key, clone(value));
+    await persist();
+    return true;
+  },
   async delete(key) {
     const map = await ensureLoaded();
     const existed = map.delete(key);

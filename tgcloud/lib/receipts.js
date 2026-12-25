@@ -1,6 +1,8 @@
 // Проверка чеков через API proverkacheka.com: запрос, нормализация ответа
 // и эвристическое определение категории расхода по позициям/магазину.
 
+import { sanitizeText } from './format.js';
+
 export const PROVERKACHEKA_URL = 'https://proverkacheka.com/api/v1/check/get';
 export const MAX_RECEIPT_QR_LENGTH = 4096;
 export const MAX_RECEIPT_API_TOKEN_LENGTH = 512;
@@ -212,6 +214,7 @@ function normText(value) {
 
 function parseNumber(value) {
   if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
   const s = String(value).replace(/\s+/g, '').replace(',', '.');
   const n = Number(s);
   if (!Number.isFinite(n) || Math.abs(n) > 1e12) return null;
@@ -232,14 +235,15 @@ export function normalizeReceiptItems(rawItems) {
     const raw = list[i];
     if (!raw) continue;
     if (typeof raw === 'string') {
-      const name = raw.trim().slice(0, MAX_RECEIPT_ITEM_NAME_LENGTH);
+      const name = sanitizeText(raw.trim(), MAX_RECEIPT_ITEM_NAME_LENGTH).trim();
       if (name) out.push({ name, price: null, quantity: null, sum: null });
       continue;
     }
     if (typeof raw !== 'object') continue;
-    const name = String(raw.name || raw.item || raw.goods || raw.title || '')
-      .trim()
-      .slice(0, MAX_RECEIPT_ITEM_NAME_LENGTH);
+    const name = sanitizeText(
+      String(raw.name || raw.item || raw.goods || raw.title || '').trim(),
+      MAX_RECEIPT_ITEM_NAME_LENGTH,
+    ).trim();
     if (!name) continue;
     const price = parseNumber(raw.price ?? raw.unitPrice ?? raw.priceSum);
     const quantity = normalizeQuantity(raw.quantity ?? raw.qty ?? raw.count);

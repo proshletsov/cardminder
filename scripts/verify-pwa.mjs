@@ -120,32 +120,44 @@ const PUBLIC_FILES = [
   'tgcloud/lib/google-oauth.js',
   'tgcloud/lib/ics.js',
   'tgcloud/lib/initdata.js',
+  'tgcloud/lib/ledger.js',
+  'tgcloud/lib/money.js',
   'tgcloud/lib/notify.js',
   'tgcloud/lib/owners.js',
   'tgcloud/lib/picker.js',
+  'tgcloud/lib/posting.js',
+  'tgcloud/lib/receipt-qr.js',
+  'tgcloud/lib/receipts.js',
   'tgcloud/lib/reminders-store.js',
   'tgcloud/lib/store.js',
   'tgcloud/lib/yandex-backup.js',
   'tgcloud/endpoints/addSpending.js',
-  'tgcloud/endpoints/syncBackupToYandex.js',
+  'tgcloud/endpoints/advanceSubscription.js',
+  'tgcloud/endpoints/deleteAccount.js',
   'tgcloud/endpoints/deleteCard.js',
+  'tgcloud/endpoints/deleteSubscription.js',
+  'tgcloud/endpoints/deleteTransaction.js',
   'tgcloud/endpoints/exportData.js',
   'tgcloud/endpoints/exportIcs.js',
-  'tgcloud/endpoints/googleOAuth.js',
+  'tgcloud/endpoints/fetchReceiptDetails.js',
   'tgcloud/endpoints/getState.js',
+  'tgcloud/endpoints/getTransactionsMonth.js',
+  'tgcloud/endpoints/googleOAuth.js',
   'tgcloud/endpoints/importData.js',
   'tgcloud/endpoints/payCard.js',
   'tgcloud/endpoints/quickEdit.js',
   'tgcloud/endpoints/reconcileSplit.js',
   'tgcloud/endpoints/reminders.js',
+  'tgcloud/endpoints/saveAccount.js',
   'tgcloud/endpoints/saveCard.js',
   'tgcloud/endpoints/saveOwners.js',
   'tgcloud/endpoints/saveSettings.js',
   'tgcloud/endpoints/saveSubscription.js',
-  'tgcloud/endpoints/deleteSubscription.js',
-  'tgcloud/endpoints/advanceSubscription.js',
+  'tgcloud/endpoints/saveTransaction.js',
+  'tgcloud/endpoints/syncBackupToYandex.js',
   'tgcloud/endpoints/testNotify.js',
   'tgcloud/endpoints/undoPayment.js',
+  'tgcloud/endpoints/updateTransactionReceipt.js',
   'android/AndroidManifest.xml',
   'android/java/com/cardminder/app/BootReceiver.java',
   'android/java/com/cardminder/app/LocalNotificationReceiver.java',
@@ -1112,6 +1124,39 @@ check('.gitignore: секреты и legacy исключены', () => {
     assert(gi.includes(pattern), `.gitignore: нет паттерна ${pattern}`);
   }
   return 'секреты, seed/config, legacy-бот/сервер и артефакты исключены';
+});
+
+check('Защитные meta-теги PWA (CSP и Referrer-Policy)', () => {
+  for (const rel of ['webapp/index.html', 'webapp/oauth-google.html']) {
+    const html = read(rel);
+    assert(
+      /<meta\s+name="referrer"\s+content="no-referrer"/i.test(html),
+      `${rel}: нет meta referrer no-referrer`,
+    );
+    assert(
+      /http-equiv="Content-Security-Policy"/i.test(html),
+      `${rel}: нет meta Content-Security-Policy`,
+    );
+  }
+  const mainHtml = read('webapp/index.html');
+  assert(
+    /script-src[^;]*__CSP_SCRIPT_HASHES__/.test(mainHtml),
+    'index.html: script-src должен подставлять sha256-хэши',
+  );
+  assert(
+    !/script-src[^;]*'unsafe-inline'/.test(mainHtml) &&
+      !/script-src[^;]*'unsafe-eval'/.test(mainHtml) &&
+      /object-src 'none'/.test(mainHtml),
+    'index.html: CSP без unsafe-inline/eval и с object-src none',
+  );
+  const oauthHtml = read('webapp/oauth-google.html');
+  assert(
+    /default-src 'none'/.test(oauthHtml) &&
+      !/script-src[^;]*'unsafe-eval'/.test(oauthHtml) &&
+      /postMessage\(payload, window\.location\.origin\)/.test(oauthHtml),
+    'oauth-google.html: CSP default-src none и postMessage на свой origin',
+  );
+  return 'referrer=no-referrer, CSP index hash-only, oauth default-src none';
 });
 
 check('Синтаксис публичных JS-файлов', () => {

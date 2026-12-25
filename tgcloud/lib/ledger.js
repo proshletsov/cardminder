@@ -19,6 +19,7 @@ import {
   removeTransactionRecord,
   updateTransactionRecord,
   getTransactionById,
+  withKvLock,
 } from './store.js';
 import {
   applySpendingToCards,
@@ -298,7 +299,7 @@ function prepareEditInput(input, existing) {
   return cleaned;
 }
 
-export async function saveTransaction(rawInput) {
+async function saveTransactionUnlocked(rawInput) {
   const input = asRecord(rawInput);
   await ensureSeeded();
   const cards = clone(await getCards());
@@ -463,7 +464,20 @@ export async function saveTransaction(rawInput) {
   }
 }
 
-export async function deleteTransaction(rawInput) {
+export async function saveTransaction(rawInput) {
+  const input = asRecord(rawInput);
+  const rawId =
+    input.id !== undefined && input.id !== null ? String(input.id).trim() : '';
+  if (!rawId) return saveTransactionUnlocked(rawInput);
+  if (rawId.length > 80) throw bad('Некорректный id операции', 'INVALID_ID');
+  return withKvLock(
+    `tx:${rawId}`,
+    () => saveTransactionUnlocked(rawInput),
+    { ttl: 60, busyCode: 'OPERATION_IN_PROGRESS' },
+  );
+}
+
+async function deleteTransactionUnlocked(rawInput) {
   const month = requireMonthIfProvided(rawInput);
   const id = requireId(rawInput, 'Не указан id операции');
   const found = await getTransactionById(id, month);
@@ -496,6 +510,16 @@ export async function deleteTransaction(rawInput) {
     cards: cardResult.cards,
     accounts: accountResult.accounts,
   };
+}
+
+export async function deleteTransaction(rawInput) {
+  requireMonthIfProvided(rawInput);
+  const id = requireId(rawInput, 'Не указан id операции');
+  return withKvLock(
+    `tx:${id}`,
+    () => deleteTransactionUnlocked(rawInput),
+    { ttl: 60, busyCode: 'OPERATION_IN_PROGRESS' },
+  );
 }
 
 export async function getTransactionsMonth(rawInput) {

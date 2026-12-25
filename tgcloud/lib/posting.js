@@ -3,7 +3,7 @@
 
 import { EndpointError } from 'sdk';
 import { round2 } from './format.js';
-import { decorateAccount } from './money.js';
+import { decorateAccount, MAX_TX_AMOUNT } from './money.js';
 import { mutateAccounts } from './store.js';
 
 function bad(description, code) {
@@ -12,6 +12,29 @@ function bad(description, code) {
 
 function asRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function normalizeAccountId(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw bad('Некорректный счёт операции', 'INVALID_ACCOUNT');
+  }
+  return id;
+}
+
+function safeNextBalance(current, delta) {
+  const raw = Number(current);
+  const base = Number.isFinite(raw) ? raw : 0;
+  const next = round2(base + delta);
+  if (
+    !Number.isFinite(next) ||
+    Math.abs(next) > MAX_TX_AMOUNT ||
+    Math.abs(Math.round(next * 100)) > Number.MAX_SAFE_INTEGER
+  ) {
+    throw bad('Переполнение баланса счёта', 'BALANCE_OVERFLOW');
+  }
+  return next;
 }
 
 /**
@@ -23,11 +46,24 @@ export async function applyAccountTransaction(tx, sign) {
   const record = asRecord(tx);
   const s = sign === -1 ? -1 : 1;
   const type = record.type;
-  const sourceId = record.account_id != null ? Number(record.account_id) : null;
-  const destId =
-    type === 'transfer' && record.to_account_id != null
-      ? Number(record.to_account_id)
-      : null;
+  if (type !== 'expense' && type !== 'income' && type !== 'transfer') {
+    throw bad('Неизвестный тип операции', 'INVALID_TYPE');
+  }
+  const rawAmount = record.amount;
+  if (
+    typeof rawAmount !== 'number' ||
+    !Number.isFinite(rawAmount) ||
+    rawAmount <= 0 ||
+    rawAmount > MAX_TX_AMOUNT
+  ) {
+    throw bad('Некорректная сумма операции', 'INVALID_AMOUNT');
+  }
+  const amount = round2(rawAmount);
+  if (!(amount > 0) || !Number.isFinite(amount)) {
+    throw bad('Некорректная сумма операции', 'INVALID_AMOUNT');
+  }
+  const sourceId = normalizeAccountId(record.account_id);
+  const destId = type === 'transfer' ? normalizeAccountId(record.to_account_id) : null;
   const touchesSource =
     sourceId != null &&
     (type === 'expense' || type === 'income' || type === 'transfer');
@@ -50,28 +86,31 @@ export async function applyAccountTransaction(tx, sign) {
       throw bad('Счёт зачисления не найден', 'ACCOUNT_NOT_FOUND');
     }
     const nextAccounts = accounts.map((a) => ({ ...a }));
-    const amount = round2(record.amount);
     const now = new Date().toISOString();
     if (type === 'expense') {
-      nextAccounts[sourceIdx].balance = round2(
-        (Number(nextAccounts[sourceIdx].balance) || 0) - s * amount,
+      nextAccounts[sourceIdx].balance = safeNextBalance(
+        nextAccounts[sourceIdx].balance,
+        -s * amount,
       );
       nextAccounts[sourceIdx].updated_at = now;
     } else if (type === 'income') {
-      nextAccounts[sourceIdx].balance = round2(
-        (Number(nextAccounts[sourceIdx].balance) || 0) + s * amount,
+      nextAccounts[sourceIdx].balance = safeNextBalance(
+        nextAccounts[sourceIdx].balance,
+        s * amount,
       );
       nextAccounts[sourceIdx].updated_at = now;
     } else if (type === 'transfer') {
       if (sourceIdx >= 0) {
-        nextAccounts[sourceIdx].balance = round2(
-          (Number(nextAccounts[sourceIdx].balance) || 0) - s * amount,
+        nextAccounts[sourceIdx].balance = safeNextBalance(
+          nextAccounts[sourceIdx].balance,
+          -s * amount,
         );
         nextAccounts[sourceIdx].updated_at = now;
       }
       if (destIdx >= 0) {
-        nextAccounts[destIdx].balance = round2(
-          (Number(nextAccounts[destIdx].balance) || 0) + s * amount,
+        nextAccounts[destIdx].balance = safeNextBalance(
+          nextAccounts[destIdx].balance,
+          s * amount,
         );
         nextAccounts[destIdx].updated_at = now;
       }

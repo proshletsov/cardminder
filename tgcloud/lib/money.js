@@ -3,7 +3,7 @@
 
 import { EndpointError } from 'sdk';
 import { mskDateString, isValidDateOnly } from './dates.js';
-import { round2 } from './format.js';
+import { round2, sanitizeText } from './format.js';
 import { parseReceiptQr } from './receipt-qr.js';
 import {
   normalizeReceiptItems,
@@ -51,12 +51,9 @@ function asRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
-function clone(value) {
-  return value === undefined || value === null ? value : JSON.parse(JSON.stringify(value));
-}
-
 function parseSignedAmount(value) {
   if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
   const n = Number(String(value).replace(/\s+/g, '').replace(',', '.'));
   if (!Number.isFinite(n) || Math.abs(n) > MAX_TX_AMOUNT) return null;
   return round2(n);
@@ -104,9 +101,7 @@ export function normalizeAccountRecord(rawInput, existing, opts = {}) {
   const input = asRecord(rawInput);
   const base = existing && typeof existing === 'object' ? existing : {};
   const nameRaw = hasOwn(input, 'name') ? input.name : base.name;
-  const name = String(nameRaw == null ? '' : nameRaw)
-    .trim()
-    .slice(0, 80);
+  const name = sanitizeText(String(nameRaw == null ? '' : nameRaw).trim(), 80).trim();
   if (!name) throw bad('Укажите название счёта', 'INVALID_NAME');
 
   const typeRaw = String(hasOwn(input, 'type') ? input.type : base.type || '').trim();
@@ -200,9 +195,10 @@ function normalizeReceipt(raw) {
   if (/^\d{2}:\d{2}(:\d{2})?$/.test(rawTime)) time = rawTime;
   else if (parsedValid) time = parsed.time || '';
 
-  const merchant = String(source.merchant == null ? '' : source.merchant)
-    .trim()
-    .slice(0, 120);
+  const merchant = sanitizeText(
+    String(source.merchant == null ? '' : source.merchant).trim(),
+    120,
+  ).trim();
   const items = normalizeReceiptItems(source.items);
   if (
     !qrRaw &&
@@ -247,7 +243,14 @@ function normalizeCardEffect(raw) {
   if (effect.card_type != null) out.card_type = String(effect.card_type).slice(0, 40);
   if (effect.cash_delta != null) out.cash_delta = round2(Number(effect.cash_delta) || 0);
   if (effect.before && typeof effect.before === 'object' && !Array.isArray(effect.before)) {
-    out.before = clone(effect.before);
+    try {
+      const serialized = JSON.stringify(effect.before);
+      if (typeof serialized === 'string' && serialized.length <= 16384) {
+        out.before = JSON.parse(serialized);
+      }
+    } catch (err) {
+      /* повреждённый снимок карты не сохраняем */
+    }
   }
   if (effect.created_tranche && typeof effect.created_tranche === 'object') {
     const t = effect.created_tranche;
@@ -300,13 +303,12 @@ function normalizeTransactionCore(rawInput, base) {
   if (!isValidDateOnly(dateStr)) throw bad('Некорректная дата операции', 'INVALID_DATE');
 
   const merchantRaw = hasOwn(input, 'merchant') ? input.merchant : src.merchant;
-  const merchant = String(merchantRaw == null ? '' : merchantRaw)
-    .trim()
-    .slice(0, 120);
+  const merchant = sanitizeText(
+    String(merchantRaw == null ? '' : merchantRaw).trim(),
+    120,
+  ).trim();
   const noteRaw = hasOwn(input, 'note') ? input.note : src.note;
-  const note = String(noteRaw == null ? '' : noteRaw)
-    .trim()
-    .slice(0, 500);
+  const note = sanitizeText(String(noteRaw == null ? '' : noteRaw).trim(), 500);
 
   const receipt = hasOwn(input, 'receipt_json')
     ? normalizeReceipt(input.receipt_json)

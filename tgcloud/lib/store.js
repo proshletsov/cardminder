@@ -148,6 +148,59 @@ export async function mutateKey(key, mutator, options) {
   throw new Error('Не удалось сохранить изменения: конфликт одновременных запросов');
 }
 
+function lockKeyFor(name) {
+  const str = String(name == null ? '' : name);
+  let h1 = 5381;
+  let h2 = 52711;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    h1 = Math.imul(h1, 33) ^ code;
+    h2 = Math.imul(h2 ^ code, 65599);
+  }
+  return `cardminder:lock:${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+/**
+ * Короткая распределённая блокировка на KV (add + TTL) для операций,
+ * которые меняют несколько ключей и не должны выполняться параллельно
+ * (выгрузка на Яндекс Диск, редактирование/удаление одной операции).
+ * При занятой блокировке бросает EndpointError с переданным busyCode.
+ */
+export async function withKvLock(name, fn, options = {}) {
+  if (typeof fn !== 'function') throw new Error('withKvLock: нужна функция');
+  const ttlRaw = Number(options.ttl);
+  const ttl = Number.isFinite(ttlRaw) && ttlRaw >= 1 ? Math.min(Math.round(ttlRaw), 600) : 60;
+  const busyCode =
+    typeof options.busyCode === 'string' && options.busyCode
+      ? options.busyCode
+      : 'OPERATION_IN_PROGRESS';
+  const key = lockKeyFor(name);
+  const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  let acquired = false;
+  try {
+    acquired = await kv.add(key, { id: owner, at: Date.now() }, { ttl });
+  } catch (err) {
+    acquired = false;
+  }
+  if (!acquired) {
+    throw new EndpointError('Операция уже выполняется, повторите позже', {
+      code: busyCode,
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      const current = await kv.get(key);
+      if (current && typeof current === 'object' && current.id === owner) {
+        await kv.delete(key);
+      }
+    } catch (err) {
+      /* блокировка истечёт по TTL */
+    }
+  }
+}
+
 /** Заполняет пустое KV начальными данными. Вызывается перед любой операцией. */
 export async function ensureSeeded() {
   let cards = await kv.get(KEYS.cards);

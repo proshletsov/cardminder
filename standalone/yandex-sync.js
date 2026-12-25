@@ -40,14 +40,19 @@ function assertYandexHttpsUrl(href) {
   if (url.protocol !== 'https:') {
     throw new SyncError('Яндекс Диск вернул небезопасную ссылку', 'INVALID_URL');
   }
+  if (url.username || url.password || url.port) {
+    throw new SyncError('Яндекс Диск вернул небезопасную ссылку', 'INVALID_URL');
+  }
   const host = url.hostname.toLowerCase();
+  const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+  const subdomainRe = new RegExp(
+    `^(?:${label})(?:\\.(?:${label}))*\\.(?:yandex\\.ru|yandex\\.net|yadi\\.sk)$`,
+  );
   const allowed =
     host === 'yandex.ru' ||
-    host.endsWith('.yandex.ru') ||
     host === 'yandex.net' ||
-    host.endsWith('.yandex.net') ||
     host === 'yadi.sk' ||
-    host.endsWith('.yadi.sk');
+    subdomainRe.test(host);
   if (!allowed) {
     throw new SyncError('Яндекс Диск вернул ссылку на посторонний домен', 'INVALID_URL');
   }

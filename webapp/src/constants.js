@@ -19,16 +19,33 @@ export function buildYandexTokenAuthUrl(clientId) {
   );
 }
 
-/** Разбирает hash OAuth-редиректа Яндекса (#access_token=... / #error=...). */
+export const YANDEX_OAUTH_HASH_MAX_LENGTH = 8192;
+export const YANDEX_OAUTH_TOKEN_MAX_LENGTH = 2048;
+export const YANDEX_OAUTH_ERROR_MAX_LENGTH = 300;
+export const YANDEX_OAUTH_STATE_MAX_LENGTH = 128;
+
+/**
+ * Разбирает hash OAuth-редиректа Яндекса (#access_token=... / #error=...).
+ * Длины ограничены; токен с управляющими символами (перевод строки/NUL)
+ * отбрасывается, чтобы не попасть в DOM/буфер обмена неожиданным образом.
+ */
 export function parseYandexOAuthHash(hash) {
   const raw = String(hash == null ? '' : hash);
-  if (!raw || raw === '#') return { token: '', error: '', state: '' };
+  if (!raw || raw === '#' || raw.length > YANDEX_OAUTH_HASH_MAX_LENGTH) {
+    return { token: '', error: '', state: '' };
+  }
   const params = new URLSearchParams(raw.charAt(0) === '#' ? raw.slice(1) : raw);
-  return {
-    token: String(params.get('access_token') || ''),
-    error: String(params.get('error_description') || params.get('error') || ''),
-    state: String(params.get('state') || ''),
-  };
+  let token = String(params.get('access_token') || '').trim();
+  if (token.length > YANDEX_OAUTH_TOKEN_MAX_LENGTH || /[\r\n\0]/.test(token)) {
+    token = '';
+  }
+  const error = String(params.get('error_description') || params.get('error') || '')
+    .trim()
+    .slice(0, YANDEX_OAUTH_ERROR_MAX_LENGTH);
+  const state = String(params.get('state') || '')
+    .trim()
+    .slice(0, YANDEX_OAUTH_STATE_MAX_LENGTH);
+  return { token, error, state };
 }
 
 export const GOOGLE_OAUTH_REDIRECT_URI =

@@ -78,6 +78,15 @@ export const kv = {
     mem.set(key, copy(value));
     return true;
   },
+  async add(key, value, opts) {
+    maybeFail('add', key);
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('mock KV add: некорректные опции');
+    }
+    if (mem.has(key)) return false;
+    mem.set(key, copy(value));
+    return true;
+  },
   async delete(key) {
     maybeFail('delete', key);
     return mem.delete(key);

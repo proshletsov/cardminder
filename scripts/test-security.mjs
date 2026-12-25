@@ -1369,6 +1369,795 @@ try {
     'restoreBackup: transfer на ту же карту отклонён',
   );
 
+
+  /* 12. Ночной аудит ИБ 26.12.2026: OAuth-клиент, заголовки, allowlist,
+     санитизация ошибок, блокировки гонок, сквозная бухгалтерия и фаззинг */
+
+  /* 12.1. OAuth-хэш на клиенте и защитные meta-теги */
+  const auditIndexHtml = read('webapp/index.html');
+  ok(
+    /<meta\s+name="referrer"\s+content="no-referrer"/i.test(auditIndexHtml),
+    'index.html: meta referrer=no-referrer',
+  );
+  ok(
+    /http-equiv="Content-Security-Policy"/i.test(auditIndexHtml) &&
+      /object-src 'none'/.test(auditIndexHtml) &&
+      !/script-src[^;]*'unsafe-eval'/.test(auditIndexHtml),
+    'index.html: CSP с object-src none и без unsafe-eval',
+  );
+  const auditOauthHtml = read('webapp/oauth-google.html');
+  ok(
+    /<meta\s+name="referrer"\s+content="no-referrer"/i.test(auditOauthHtml),
+    'oauth-google.html: meta referrer=no-referrer',
+  );
+  const auditConstants = await import('../webapp/src/constants.js');
+  eq(
+    auditConstants.parseYandexOAuthHash('#access_token=abc-123&state=st-1').token,
+    'abc-123',
+    'parseYandexOAuthHash: обычный токен',
+  );
+  eq(
+    auditConstants.parseYandexOAuthHash(
+      '#access_token=' + 'a'.repeat(auditConstants.YANDEX_OAUTH_TOKEN_MAX_LENGTH + 1),
+    ).token,
+    '',
+    'parseYandexOAuthHash: слишком длинный токен отброшен',
+  );
+  eq(
+    auditConstants.parseYandexOAuthHash('#access_token=abc%0Adef').token,
+    '',
+    'parseYandexOAuthHash: перевод строки в токене отброшен',
+  );
+  eq(
+    auditConstants.parseYandexOAuthHash('#access_token=abc%00def').token,
+    '',
+    'parseYandexOAuthHash: NUL в токене отброшен',
+  );
+  eq(
+    auditConstants.parseYandexOAuthHash('#' + 'a'.repeat(9000)).token,
+    '',
+    'parseYandexOAuthHash: огромный hash не разбирается',
+  );
+  ok(
+    auditConstants.parseYandexOAuthHash('#error=' + 'e'.repeat(1000)).error.length <=
+      auditConstants.YANDEX_OAUTH_ERROR_MAX_LENGTH,
+    'parseYandexOAuthHash: длина error ограничена',
+  );
+  const auditMainOauth = read('webapp/src/main.js');
+  for (const markerOauth of [
+    'pendingYandexManualToken',
+    'clearYandexOAuthHash',
+    'closeModal',
+    'copy-yandex-manual-token',
+    '📋 Скопировать токен',
+  ]) {
+    ok(auditMainOauth.includes(markerOauth), `main.js: OAuth-маркер ${markerOauth}`);
+  }
+  ok(
+    !/(?:localStorage|sessionStorage)\.setItem\([^)]*(?:pendingYandexManualToken|access_token)/i.test(
+      auditMainOauth,
+    ),
+    'main.js: OAuth-токен не сохраняется в localStorage/sessionStorage',
+  );
+  ok(
+    !/console\.(?:log|info|debug|warn|error)\([^)]*pendingYandexManualToken/i.test(
+      auditMainOauth,
+    ),
+    'main.js: pendingYandexManualToken не логируется в console',
+  );
+
+  /* 12.2. Яндекс Диск: строгий allowlist, санитизация ошибок, lock от гонки */
+  const ybAudit = await import('../tgcloud/lib/yandex-backup.js');
+  for (const badHref of [
+    'https://user:pass@upload.disk.yandex.ru/file',
+    'https://upload.disk.yandex.ru:8443/file',
+    'https://upload.disk.yandex.ru./file',
+    'https://evil-yandex.ru/file',
+    'https://yandex.ru.evil.example/file',
+    'https://upload.disk.yandex.net.evil.example/file',
+    'ftp://upload.disk.yandex.ru/file',
+  ]) {
+    await rejectsCode(
+      () => ybAudit.assertYandexHttpsUrl(badHref),
+      'INVALID_URL',
+      `allowlist: отклонён ${badHref}`,
+    );
+  }
+  ok(
+    Boolean(ybAudit.assertYandexHttpsUrl('https://uploader12.dst.yandex.net/upload/a')),
+    'allowlist: шард uploader12.dst.yandex.net разрешён',
+  );
+
+  kv._reset();
+  await cardsLib.updateSettings({
+    yandex_backup_mode: 'yandex_disk',
+    yandex_backup_token: YB_TOKEN,
+  });
+  const hostileDesc =
+    'invalid token ' +
+    YB_TOKEN +
+    ' enc=' +
+    encodeURIComponent(YB_TOKEN) +
+    '\n<script>alert(1)</script>\u0000' +
+    'x'.repeat(5000);
+  setMockFetch(async () => ({
+    ok: false,
+    status: 500,
+    text: async () => JSON.stringify({ description: hostileDesc }),
+  }));
+  const ybSanErr = await rejectsCode(
+    () => syncBackupEndpoint({}, OWNER_CTX),
+    'YANDEX_API_ERROR',
+    'syncBackupToYandex: ошибка API с враждебным description',
+  );
+  let ybSanStatus = (await store.getSettings()).yandex_backup_last_sync;
+  ok(ybSanStatus && ybSanStatus.ok === false, 'syncBackupToYandex: статус ошибки записан');
+  ok(
+    typeof ybSanStatus.error === 'string' &&
+      ybSanStatus.error.length > 0 &&
+      ybSanStatus.error.length <= ybAudit.MAX_YANDEX_ERROR_LENGTH,
+    'yandex_backup_last_sync.error ограничен по длине',
+  );
+  ok(
+    !ybSanStatus.error.includes(YB_TOKEN) &&
+      !ybSanStatus.error.toLowerCase().includes(encodeURIComponent(YB_TOKEN).toLowerCase()),
+    'yandex_backup_last_sync.error без токена (в т.ч. URL-encoded)',
+  );
+  let ybErrorHasUnsafe = false;
+  for (let i = 0; i < ybSanStatus.error.length; i++) {
+    const code = ybSanStatus.error.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x3c || code === 0x3e) {
+      ybErrorHasUnsafe = true;
+    }
+  }
+  ok(
+    !ybErrorHasUnsafe && !/<script/i.test(ybSanStatus.error),
+    'yandex_backup_last_sync.error без control chars и HTML-скобок',
+  );
+  ok(
+    !JSON.stringify(ybSanErr).includes(YB_TOKEN) &&
+      !JSON.stringify(ybSanErr).includes('<script'),
+    'syncBackupToYandex: ошибка ответа без токена и HTML',
+  );
+  ok(
+    JSON.stringify(await store.getSettings()).length < store.MAX_KV_VALUE_BYTES,
+    'settings после ошибки Яндекса укладываются в лимит KV',
+  );
+
+  // Гонка: ручная выгрузка держит lock, вторая ручная/фоновая не стартует.
+  let ybRelease = null;
+  const ybGate = new Promise((resolve) => {
+    ybRelease = resolve;
+  });
+  let ybUploads = 0;
+  setMockFetch(async (url, opts = {}) => {
+    const u = new URL(String(url));
+    const method = String(opts.method || 'GET').toUpperCase();
+    if (u.origin === 'https://cloud-api.yandex.net' && method === 'GET') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            href: 'https://uploader7.dst.yandex.net/upload/race?s=1',
+            method: 'PUT',
+          }),
+      };
+    }
+    if (u.hostname.endsWith('.dst.yandex.net') && method === 'PUT') {
+      ybUploads++;
+      await ybGate;
+      return { ok: true, status: 201, text: async () => '' };
+    }
+    return { ok: false, status: 404, text: async () => '{}' };
+  });
+  const ybFirst = syncBackupEndpoint({}, OWNER_CTX);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const ybSecondErr = await syncBackupEndpoint({}, OWNER_CTX).then(
+    () => null,
+    (err) => err,
+  );
+  eq(
+    errCode(ybSecondErr),
+    'YANDEX_SYNC_IN_PROGRESS',
+    'syncBackupToYandex: параллельный ручной вызов отклонён lock-ом',
+  );
+  const ybAutoLocked = await ybAudit.maybeSyncBackupToYandex();
+  eq(ybAutoLocked.skipped, true, 'maybeSyncBackupToYandex: при занятом lock пропуск');
+  eq(ybAutoLocked.reason, 'IN_PROGRESS', 'maybeSyncBackupToYandex: причина IN_PROGRESS');
+  ybRelease();
+  const ybFirstRes = await ybFirst;
+  eq(ybFirstRes.ok, true, 'syncBackupToYandex: первая выгрузка завершилась успешно');
+  eq(ybUploads, 1, 'syncBackupToYandex: загружен только один бэкап');
+  ok(
+    Object.keys(kv._dump()).every((key) => !key.startsWith('cardminder:lock:')),
+    'yandex lock освобождён после завершения',
+  );
+  setMockFetch(null);
+
+  /* 12.3. Сквозная бухгалтерия: posting, переполнение балансов, подмена эффектов */
+  kv._reset();
+  const postAcc = (
+    await ledger.saveAccount({ name: 'Дебет', type: 'debit', balance: 1000 })
+  ).account;
+  const snapPosting = JSON.stringify(kv._dump());
+  for (const badAmount of [
+    NaN,
+    Infinity,
+    -Infinity,
+    -1,
+    0,
+    1e12 + 1,
+    1e18,
+    '100; DROP TABLE',
+    null,
+    undefined,
+    true,
+    [],
+    {},
+  ]) {
+    await rejectsCode(
+      () =>
+        ledger.applyAccountTransaction(
+          { type: 'expense', amount: badAmount, account_id: postAcc.id },
+          1,
+        ),
+      'INVALID_AMOUNT',
+      `posting: сумма ${String(badAmount)} отклонена`,
+    );
+  }
+  await rejectsCode(
+    () =>
+      ledger.applyAccountTransaction(
+        { type: 'drop', amount: 10, account_id: postAcc.id },
+        1,
+      ),
+    'INVALID_TYPE',
+    'posting: неизвестный тип отклонён',
+  );
+  await rejectsCode(
+    () =>
+      ledger.applyAccountTransaction(
+        { type: 'expense', amount: 10, account_id: 'bad;account' },
+        1,
+      ),
+    'INVALID_ACCOUNT',
+    'posting: некорректный account_id отклонён',
+  );
+  await rejectsCode(
+    () =>
+      ledger.applyAccountTransaction(
+        { type: 'expense', amount: 10, account_id: 999 },
+        1,
+      ),
+    'ACCOUNT_NOT_FOUND',
+    'posting: несуществующий счёт отклонён',
+  );
+  eq(JSON.stringify(kv._dump()), snapPosting, 'posting: невалидные вызовы не пишут в KV');
+
+  const maxAcc = (
+    await ledger.saveAccount({ name: 'Максимум', type: 'debit', balance: 1e12 })
+  ).account;
+  const minAcc = (
+    await ledger.saveAccount({ name: 'Минимум', type: 'debit', balance: -1e12 })
+  ).account;
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'income',
+        amount: 1,
+        category: 'Прочее',
+        date: '2026-12-25',
+        account_id: maxAcc.id,
+      }),
+    'BALANCE_OVERFLOW',
+    'saveTransaction: переполнение баланса сверху отклонено',
+  );
+  await rejectsCode(
+    () =>
+      ledger.saveTransaction({
+        type: 'expense',
+        amount: 1,
+        category: 'Прочее',
+        date: '2026-12-25',
+        account_id: minAcc.id,
+      }),
+    'BALANCE_OVERFLOW',
+    'saveTransaction: переполнение баланса снизу отклонено',
+  );
+  let accountsAfterOverflow = await store.getAccounts();
+  eq(
+    accountsAfterOverflow.find((a) => a.id === maxAcc.id).balance,
+    1e12,
+    'saveTransaction: баланс max не тронут при переполнении',
+  );
+  eq(
+    accountsAfterOverflow.find((a) => a.id === minAcc.id).balance,
+    -1e12,
+    'saveTransaction: баланс min не тронут при переполнении',
+  );
+  const maxMonth = await store.getTransactionsMonth('2026-12');
+  ok(
+    !maxMonth.some((t) => t.account_id === maxAcc.id || t.account_id === minAcc.id),
+    'saveTransaction: операции при переполнении не добавлены',
+  );
+
+  // Подмена card_effect/from_card_effect клиентом игнорируется.
+  kv._reset();
+  const spoofAcc = (
+    await ledger.saveAccount({ name: 'Счёт', type: 'debit', balance: 5000 })
+  ).account;
+  const spoofCard = (
+    await cardsLib.saveCard({
+      name: 'Карта',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 1000,
+    })
+  ).card;
+  const spoofExpense = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 100,
+    category: 'Прочее',
+    date: '2026-12-25',
+    card_id: spoofCard.id,
+    card_effect: { v: 1, kind: 'repayment', amount: 999999, after_sig: 'spoof' },
+    from_card_effect: { v: 1, amount: 888888 },
+  });
+  eq(
+    spoofExpense.transaction.card_effect.amount,
+    100,
+    'saveTransaction: card_effect считается сервером (100)',
+  );
+  ok(
+    spoofExpense.transaction.card_effect.kind !== 'repayment',
+    'saveTransaction: kind=repayment в card_effect от клиента проигнорирован',
+  );
+  eq(
+    spoofExpense.transaction.from_card_effect,
+    null,
+    'saveTransaction: from_card_effect клиента проигнорирован',
+  );
+  eq(
+    (await cardsLib.buildState()).cards.find((c) => c.id === spoofCard.id).debt,
+    1100,
+    'saveTransaction: долг карты увеличен ровно на 100',
+  );
+  const spoofTransfer = await ledger.saveTransaction({
+    type: 'transfer',
+    amount: 50,
+    date: '2026-12-25',
+    from_card_id: spoofCard.id,
+    to_account_id: spoofAcc.id,
+    card_effect: { v: 1, kind: 'repayment', amount: 777777 },
+    from_card_effect: { v: 1, amount: 666666 },
+  });
+  eq(
+    spoofTransfer.transaction.from_card_effect.amount,
+    50,
+    'saveTransaction transfer: from_card_effect серверный (50)',
+  );
+  eq(
+    spoofTransfer.transaction.card_effect,
+    null,
+    'saveTransaction transfer: card_effect клиента проигнорирован',
+  );
+  eq(
+    (await cardsLib.buildState()).accounts.find((a) => a.id === spoofAcc.id).balance,
+    5050,
+    'saveTransaction transfer: счёт получателя +50',
+  );
+  const hardEffectRec = money.normalizeTransactionRecord(
+    {
+      id: 'hard-effect-1',
+      type: 'expense',
+      amount: 10,
+      category: 'Прочее',
+      date: '2026-12-25',
+      account_id: spoofAcc.id,
+      card_effect: {
+        amount: NaN,
+        before: { blob: 'x'.repeat(20000) },
+        created_schedule: Array.from({ length: 50 }, (_, i) => ({
+          date: '2026-13-01',
+          amount: i,
+        })),
+      },
+    },
+    0,
+  );
+  eq(
+    hardEffectRec.card_effect.before,
+    undefined,
+    'normalizeTransactionRecord: огромный before в card_effect отброшен',
+  );
+  eq(
+    hardEffectRec.card_effect.created_schedule.length,
+    0,
+    'normalizeTransactionRecord: невалидный created_schedule отфильтрован',
+  );
+  eq(hardEffectRec.card_effect.amount, 0, 'normalizeTransactionRecord: NaN amount → 0');
+
+  ok(
+    read('standalone/local-sdk.js').includes('async add('),
+    'local-sdk: kv.add реализован для KV-блокировок офлайн-режима',
+  );
+
+  /* 12.4. Гонки редактирования/удаления одной операции: KV-lock */
+  kv._reset();
+  const raceAcc = (
+    await ledger.saveAccount({ name: 'Гоночный', type: 'debit', balance: 1000 })
+  ).account;
+  const raceTx = (
+    await ledger.saveTransaction({
+      type: 'expense',
+      amount: 100,
+      category: 'Прочее',
+      date: '2026-12-25',
+      account_id: raceAcc.id,
+    })
+  ).transaction;
+  const raceEdit = ledger.saveTransaction({
+    id: raceTx.id,
+    month: '2026-12',
+    amount: 200,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: raceAcc.id,
+  });
+  const raceDelete = ledger.deleteTransaction({ id: raceTx.id, month: '2026-12' });
+  const raceSettled = await Promise.allSettled([raceEdit, raceDelete]);
+  eq(raceSettled[0].status, 'fulfilled', 'гонка edit/delete: первая операция выполнена');
+  eq(raceSettled[1].status, 'rejected', 'гонка edit/delete: вторая операция отклонена');
+  eq(
+    errCode(raceSettled[1].reason),
+    'OPERATION_IN_PROGRESS',
+    'гонка edit/delete: код OPERATION_IN_PROGRESS',
+  );
+  eq(raceSettled[0].value.transaction.amount, 200, 'гонка edit/delete: правка применена');
+  eq(
+    (await store.getAccounts()).find((a) => a.id === raceAcc.id).balance,
+    800,
+    'гонка edit/delete: баланс 800 (без двойного отката)',
+  );
+  ok(
+    Object.keys(kv._dump()).every((key) => !key.startsWith('cardminder:lock:')),
+    'tx lock освобождён после гонки',
+  );
+
+  kv._reset();
+  const raceAcc2 = (
+    await ledger.saveAccount({ name: 'Гоночный 2', type: 'debit', balance: 1000 })
+  ).account;
+  const raceTx2 = (
+    await ledger.saveTransaction({
+      type: 'expense',
+      amount: 100,
+      category: 'Прочее',
+      date: '2026-12-25',
+      account_id: raceAcc2.id,
+    })
+  ).transaction;
+  const raceDelete2 = ledger.deleteTransaction({ id: raceTx2.id, month: '2026-12' });
+  const raceEdit2 = ledger.saveTransaction({
+    id: raceTx2.id,
+    month: '2026-12',
+    amount: 300,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: raceAcc2.id,
+  });
+  const raceSettled2 = await Promise.allSettled([raceDelete2, raceEdit2]);
+  eq(raceSettled2[0].status, 'fulfilled', 'гонка delete/edit: удаление выполнено');
+  eq(raceSettled2[1].status, 'rejected', 'гонка delete/edit: правка отклонена');
+  eq(
+    errCode(raceSettled2[1].reason),
+    'OPERATION_IN_PROGRESS',
+    'гонка delete/edit: код OPERATION_IN_PROGRESS',
+  );
+  eq(
+    await store.getTransactionById(raceTx2.id, '2026-12'),
+    null,
+    'гонка delete/edit: операция удалена',
+  );
+  eq(
+    (await store.getAccounts()).find((a) => a.id === raceAcc2.id).balance,
+    1000,
+    'гонка delete/edit: баланс восстановлен ровно один раз',
+  );
+
+  /* 12.5. Фаззинг всех endpoint'ов: типы, вложенность 50, prototype pollution */
+  const deepNested = (() => {
+    let node = { value: 1 };
+    for (let i = 0; i < 50; i++) node = { next: node };
+    return node;
+  })();
+  const protoPayload = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"prototype":{"polluted":true}}',
+  );
+  const fuzzInputs = [
+    null,
+    undefined,
+    [],
+    ['x', 1],
+    'string',
+    123,
+    true,
+    deepNested,
+    protoPayload,
+    { amount: deepNested, name: protoPayload, token: protoPayload },
+  ];
+  function isEndpointError(err) {
+    return Boolean(
+      err &&
+        typeof err === 'object' &&
+        typeof err.description === 'string' &&
+        err.parameters &&
+        typeof err.parameters.code === 'string',
+    );
+  }
+  let fuzzCalls = 0;
+  for (const file of endpointFiles) {
+    const name = file.replace(/\.js$/, '');
+    const mod = await import(`../tgcloud/endpoints/${file}`);
+    for (const input of fuzzInputs) {
+      kv._reset();
+      let thrown = null;
+      let result;
+      try {
+        result = await mod.default(input, OWNER_CTX);
+        fuzzCalls++;
+      } catch (err) {
+        thrown = err;
+        fuzzCalls++;
+      }
+      if (thrown) {
+        ok(
+          isEndpointError(thrown),
+          `${name}: фаззинг-вход ${Array.isArray(input) ? 'array' : typeof input} → EndpointError (${thrown && thrown.message})`,
+        );
+      } else {
+        let serialized = '';
+        let serializable = true;
+        try {
+          serialized = JSON.stringify(result);
+        } catch (err) {
+          serializable = false;
+        }
+        ok(serializable, `${name}: результат сериализуется в JSON`);
+        ok(serialized === undefined || typeof result !== 'number' || Number.isFinite(result), `${name}: конечный результат`);
+      }
+      ok(
+        Object.prototype.polluted === undefined && ({}).polluted === undefined,
+        `${name}: prototype pollution не произошло`,
+      );
+      const fuzzDump = kv._dump();
+      let kvValid = true;
+      for (const value of Object.values(fuzzDump)) {
+        try {
+          JSON.stringify(value);
+        } catch (err) {
+          kvValid = false;
+        }
+      }
+      ok(kvValid, `${name}: KV остался JSON-сериализуемым`);
+    }
+  }
+  ok(fuzzCalls >= endpointFiles.length * fuzzInputs.length, 'фаззинг: все endpoint-модули вызваны');
+  kv._reset();
+
+  /* 12.6. Граничные суммы, даты, строки (NUL, суррогаты, XSS) */
+  const boundAcc = (
+    await ledger.saveAccount({ name: 'Базовый', type: 'debit', balance: 1000 })
+  ).account;
+  const boundCard = (
+    await cardsLib.saveCard({
+      name: 'Базкарта',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 1000,
+    })
+  ).card;
+  const badAmounts = [
+    NaN,
+    Infinity,
+    -Infinity,
+    1e18,
+    1e12 + 1,
+    -1,
+    '100; DROP TABLE',
+    [],
+    {},
+    true,
+  ];
+  for (const badAmount of badAmounts) {
+    await rejectsCode(
+      () =>
+        ledger.saveTransaction({
+          type: 'expense',
+          amount: badAmount,
+          category: 'Прочее',
+          date: '2026-12-25',
+          account_id: boundAcc.id,
+        }),
+      'INVALID_AMOUNT',
+      `saveTransaction: граничная сумма ${String(badAmount)}`,
+    );
+    if (badAmount !== -1) {
+      await rejectsCode(
+        () =>
+          ledger.saveAccount({
+            name: 'Новый',
+            type: 'debit',
+            balance: badAmount,
+          }),
+        'INVALID_AMOUNT',
+        `saveAccount: граничный баланс ${String(badAmount)}`,
+      );
+    }
+    await rejectsCode(
+      () =>
+        cardsLib.payCard({
+          id: boundCard.id,
+          mode: 'partial',
+          amount: badAmount,
+          account_id: boundAcc.id,
+        }),
+      'INVALID_AMOUNT',
+      `payCard: граничная сумма ${String(badAmount)}`,
+    );
+    await rejectsCode(
+      () =>
+        cardsLib.addSpending({
+          id: boundCard.id,
+          amount: badAmount,
+          category: 'Прочее',
+        }),
+      'INVALID_AMOUNT',
+      `addSpending: граничная сумма ${String(badAmount)}`,
+    );
+    await rejectsCode(
+      () => cardsLib.quickEditCard({ id: boundCard.id, debt: badAmount }),
+      'INVALID_AMOUNT',
+      `quickEditCard: граничный долг ${String(badAmount)}`,
+    );
+    await rejectsCode(
+      () =>
+        cardsLib.updateSettings({
+          savings_override: badAmount,
+        }),
+      'INVALID_AMOUNT',
+      `updateSettings: граничный savings_override ${String(badAmount)}`,
+    );
+  }
+  for (const badLimit of [1e18, -1, '100; DROP TABLE', [], {}]) {
+    await rejectsCode(
+      () =>
+        cardsLib.saveCard({
+          name: 'Лимит',
+          owner: 'me',
+          type: 'floating_grace',
+          grace_days: 100,
+          credit_limit: badLimit,
+        }),
+      'INVALID_LIMIT',
+      `saveCard: граничный лимит ${String(badLimit)}`,
+    );
+  }
+  eq(
+    (await store.getCards()).find((c) => c.id === boundCard.id).debt,
+    1000,
+    'граничные суммы: долг карты не изменился',
+  );
+  eq(
+    (await store.getAccounts()).find((a) => a.id === boundAcc.id).balance,
+    1000,
+    'граничные суммы: баланс счёта не изменился',
+  );
+
+  for (const badDate of [
+    '0000-00-00',
+    '9999-99-99',
+    '2026-02-30',
+    '2026-13-01',
+    '2026-00-10',
+    '2026-12-32',
+    '../2026-12-25',
+    '2026-12-25; DROP TABLE',
+    '2026-12-25\u0000',
+    '2026-12-25\uD800',
+    '25.12.2026',
+  ]) {
+    await rejectsCode(
+      () =>
+        ledger.saveTransaction({
+          type: 'expense',
+          amount: 10,
+          category: 'Прочее',
+          date: badDate,
+          account_id: boundAcc.id,
+        }),
+      'INVALID_DATE',
+      `saveTransaction: дата ${JSON.stringify(badDate)} отклонена`,
+    );
+  }
+  for (const badMonth of ['2026-12\u0000', '0000-00', '9999-99', '2026-12; DROP', '../2026-12']) {
+    await rejectsCode(
+      () => ledger.getTransactionsMonth({ month: badMonth }),
+      'INVALID_MONTH',
+      `getTransactionsMonth: месяц ${JSON.stringify(badMonth)} отклонён`,
+    );
+  }
+
+  kv._reset();
+  const weirdName = 'Счёт\u0000<script>alert(1)</script>\uD800';
+  const weirdAcc = (
+    await ledger.saveAccount({ name: weirdName, type: 'debit', balance: 100 })
+  ).account;
+  ok(!weirdAcc.name.includes('\u0000'), 'saveAccount: NUL в имени удалён');
+  ok(weirdAcc.name.includes('\uFFFD'), 'saveAccount: одиночный суррогат заменён');
+  ok(
+    !format.escapeHtml(weirdAcc.name).includes('<script>'),
+    'saveAccount: XSS в имени экранируется при выводе',
+  );
+  const weirdCard = (
+    await cardsLib.saveCard({
+      name: 'Карта\u0000<b>x</b>\uDFFF',
+      owner: 'me',
+      type: 'floating_grace',
+      grace_days: 100,
+      debt: 0,
+    })
+  ).card;
+  ok(!weirdCard.name.includes('\u0000'), 'saveCard: NUL в имени удалён');
+  ok(weirdCard.name.includes('\uFFFD'), 'saveCard: одиночный суррогат заменён');
+  ok(
+    !format.escapeHtml(weirdCard.name).includes('<b>x</b>'),
+    'saveCard: XSS в имени экранируется при выводе',
+  );
+  const weirdTx = await ledger.saveTransaction({
+    type: 'expense',
+    amount: 10,
+    category: 'Прочее',
+    date: '2026-12-25',
+    account_id: weirdAcc.id,
+    merchant: 'Магазин\u0000<script>alert(1)</script>\uD800',
+    note: 'Заметка\u0000\x01<img src=x onerror=alert(1)>\uDFFF\uD83D\uDE00',
+    receipt_json: {
+      merchant: 'Чек\u0000<script>\uD800',
+      items: [{ name: 'Товар\u0000<img src=x>\uD800', price: 10, quantity: 1, sum: 10 }],
+    },
+  });
+  const wTx = weirdTx.transaction;
+  ok(!wTx.merchant.includes('\u0000'), 'saveTransaction: NUL в merchant удалён');
+  ok(wTx.merchant.includes('\uFFFD'), 'saveTransaction: одиночный суррогат в merchant заменён');
+  ok(!wTx.note.includes('\u0000') && !wTx.note.includes('\x01'), 'saveTransaction: control chars в note удалены');
+  ok(wTx.note.includes('\uD83D\uDE00'), 'saveTransaction: валидная суррогатная пара сохранена');
+  ok(wTx.note.includes('\uFFFD'), 'saveTransaction: одиночный суррогат в note заменён');
+  ok(
+    !format.escapeHtml(wTx.merchant).includes('<script>') &&
+      !format.escapeHtml(wTx.note).includes('<img'),
+    'saveTransaction: XSS в merchant/note экранируется',
+  );
+  ok(
+    !wTx.receipt_json.merchant.includes('\u0000') &&
+      !wTx.receipt_json.items[0].name.includes('\u0000'),
+    'receipt: NUL в merchant/items удалён',
+  );
+  ok(
+    wTx.receipt_json.items[0].name.includes('\uFFFD'),
+    'receipt: одиночный суррогат в item заменён',
+  );
+  let jsonAfterWeird = '';
+  try {
+    jsonAfterWeird = JSON.stringify(await cardsLib.buildBackup());
+  } catch (err) {
+    jsonAfterWeird = '';
+  }
+  ok(jsonAfterWeird.length > 0, 'билдбэкап после необычных строк сериализуется в JSON');
+
   console.log(`ALL SECURITY TESTS PASSED (${checks} assertions)`);
 } finally {
   setMockFetch(null);

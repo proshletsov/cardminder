@@ -2591,8 +2591,12 @@ test('Яндекс OAuth: #access_token в обычном браузере → �
   context,
 }) => {
   const pageErrors = [];
+  const consoleMessages = [];
   page.on('pageerror', function (err) {
     pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  page.on('console', function (msg) {
+    consoleMessages.push(msg.text());
   });
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/#access_token=yandex-e2e-token-123&expires_in=3600', {
@@ -2606,6 +2610,26 @@ test('Яндекс OAuth: #access_token в обычном браузере → �
   await expect(tokenArea).toHaveValue('yandex-e2e-token-123');
   const copyBtn = modal.locator('[data-modal-action="copy-yandex-manual-token"]');
   await expect(copyBtn).toContainText('📋 Скопировать токен');
+  // Защитные meta-теги и отсутствие токена в хранилищах/логах.
+  const metaReferrer = await page.evaluate(function () {
+    const meta = document.querySelector('meta[name="referrer"]');
+    return meta ? meta.getAttribute('content') : '';
+  });
+  expect(metaReferrer).toBe('no-referrer');
+  const storageWhileOpen = await page.evaluate(function () {
+    const ls = [];
+    const ss = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      ls.push(k + '=' + localStorage.getItem(k));
+    }
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      ss.push(k + '=' + sessionStorage.getItem(k));
+    }
+    return ls.join('\n') + '\n' + ss.join('\n');
+  });
+  expect(storageWhileOpen).not.toContain('yandex-e2e-token-123');
   // Хэш не затёрт молча, пока окно копирования открыто.
   const hashWhileOpen = await page.evaluate(function () {
     return window.location.hash;
@@ -2619,13 +2643,28 @@ test('Яндекс OAuth: #access_token в обычном браузере → �
   expect(clipboardText).toBe('yandex-e2e-token-123');
   await expect(copyBtn).toContainText('Токен скопирован');
 
-  // Закрытие окна убирает токен из адресной строки.
+  // Закрытие окна убирает токен из адресной строки и DOM.
   await modal.locator('.modal-close[data-modal-action="close"]').click();
   await expect(page.locator('#modal-root .modal')).toHaveCount(0);
+  await expect(page.locator('#yandex-manual-token')).toHaveCount(0);
   const hashAfterClose = await page.evaluate(function () {
     return window.location.hash;
   });
   expect(hashAfterClose).not.toContain('access_token');
+  const storageAfterClose = await page.evaluate(function () {
+    const all = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      all.push(k + '=' + localStorage.getItem(k));
+    }
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      all.push(k + '=' + sessionStorage.getItem(k));
+    }
+    return all.join('\n');
+  });
+  expect(storageAfterClose).not.toContain('yandex-e2e-token-123');
+  expect(consoleMessages.join('\n')).not.toContain('yandex-e2e-token-123');
   expect(pageErrors).toEqual([]);
 });
 
