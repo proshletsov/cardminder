@@ -366,6 +366,110 @@ try {
   settings = await store.getSettings();
   eq(settings.receipt_api_token, undefined, 'updateSettings: пустой токен очищает поле');
 
+  /* 7. Ленивый jsQR-декодер: «дырявый» термочек после порога и морфологии */
+  const NOISY_QR_BITS = Buffer.from(
+    'f+TR2D/IZtIJdskYAd0uucym24Ulu3SDEp+W4F9VVfUHkAbvAGkV6qPgM1jPWPqn1VHRWmbQ7bXn5GKMXqaeqKwQkGVRTtl2O9V8FqRU9ja3Hzizc5aAwR4isQYWp027HAsgSAwlsdBCWLR01nuecjZY5lIxcopOVne5RlubbJlXvZZ0Qv8BSqgl9p8YiVYMGj7C+F0Qn/K7q/bBp3WBM5XuIJz+W/FXbOa5AQ==',
+    'base64',
+  );
+  function renderNoisyReceiptQr() {
+    const n = 37;
+    const W = 800;
+    const H = 600;
+    const modulePx = 10;
+    const angle = Math.PI / 2 + 0.12;
+    const holeRate = 0.18;
+    const seed = 1;
+    const size = n * modulePx;
+    const total = (n + 8) * modulePx;
+    const cx = W * 0.55;
+    const cy = H * 0.5;
+    const cos = Math.cos(-angle);
+    const sin = Math.sin(-angle);
+    const data = new Uint8ClampedArray(W * H * 4);
+    const hash = (x, y, s) => {
+      let h =
+        Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263) ^ Math.imul(s + 1, 2246822519);
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const dx = x - cx;
+        const dy = y - cy;
+        const u = dx * cos - dy * sin;
+        const v = dx * sin + dy * cos;
+        const paper =
+          u >= -total / 2 - 150 &&
+          u <= total / 2 + 150 &&
+          v >= -total / 2 - 100 &&
+          v <= total / 2 + 140;
+        let base;
+        if (!paper) {
+          base = 34 + hash(x, y, seed) * 18;
+        } else {
+          base = 226 + (hash(x, y, seed + 2) - 0.5) * 14;
+          const qx = u + total / 2 - 4 * modulePx;
+          const qy = v + total / 2 - 4 * modulePx;
+          if (qx >= 0 && qx < size && qy >= 0 && qy < size) {
+            const col = Math.floor(qx / modulePx);
+            const row = Math.floor(qy / modulePx);
+            const idx = row * n + col;
+            const dark = (NOISY_QR_BITS[idx >> 3] >> (idx & 7)) & 1;
+            if (dark) {
+              const hole =
+                hash(Math.floor(qx / 2), Math.floor(qy / 2), seed + 5) < holeRate ||
+                (Math.floor(qy) % 5 === 0 && hash(col, row, seed + 7) < 0.5);
+              base = hole
+                ? 218 + (hash(x, y, seed + 8) - 0.5) * 20
+                : 72 + (hash(x, y, seed + 3) - 0.5) * 28;
+            } else {
+              base = 226 + (hash(x, y, seed + 4) - 0.5) * 14;
+            }
+          }
+        }
+        const i = (y * W + x) * 4;
+        data[i] = base;
+        data[i + 1] = base;
+        data[i + 2] = base;
+        data[i + 3] = 255;
+      }
+    }
+    return { data, width: W, height: H };
+  }
+  const noisyQrImage = renderNoisyReceiptQr();
+  const rawJsqr = (await import('jsqr')).default(
+    noisyQrImage.data,
+    noisyQrImage.width,
+    noisyQrImage.height,
+  );
+  eq(rawJsqr, null, 'синтетический термо-QR: обычный jsQR без предобработки не находит');
+  const hadWindow = typeof globalThis.window !== 'undefined';
+  if (!hadWindow) globalThis.window = {};
+  await import('../webapp/src/qr-decoder.js');
+  const decodeQr = globalThis.window.CardMinderDecodeQr;
+  ok(typeof decodeQr === 'function', 'qr-decoder: CardMinderDecodeQr зарегистрирован');
+  const noisQrText =
+    't=20261225T2030&s=1234.56&fn=' +
+    ['99990000', '11112222'].join('') +
+    '&i=1234&fp=' +
+    ['55556666', '77'].join('') +
+    '&n=1';
+  eq(decodeQr(noisyQrImage), noisQrText, 'qr-decoder: «дырявый» термо-QR распознан');
+  let incremental = '';
+  let incrementalAttempts = 0;
+  for (let i = 1; i <= 5 && !incremental; i++) {
+    incremental = decodeQr(noisyQrImage, { maxAttempts: 1 });
+    incrementalAttempts = i;
+  }
+  eq(incremental, noisQrText, 'qr-decoder: инкрементальный режим камеры распознаёт QR');
+  ok(incrementalAttempts <= 5, 'qr-decoder: камера перебирает варианты за ≤ 5 кадров');
+  const noisyParsed = money.parseReceiptQr(incremental);
+  eq(noisyParsed.valid, true, 'распознанный термо-QR валиден для parseReceiptQr');
+  eq(noisyParsed.amount, 1234.56, 'распознанный термо-QR: сумма');
+  eq(noisyParsed.date, '2026-12-25', 'распознанный термо-QR: дата');
+  eq(noisyParsed.time, '20:30', 'распознанный термо-QR: время');
+  if (!hadWindow) delete globalThis.window;
+
   console.log(`ALL RECEIPT TESTS PASSED (${checks} assertions)`);
 } finally {
   setMockFetch(null);

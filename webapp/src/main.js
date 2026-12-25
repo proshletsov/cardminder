@@ -6304,19 +6304,29 @@ import {
             if (codes && codes.length && codes[0].rawValue) {
               rawText = String(codes[0].rawValue);
             }
-          } else if (typeof window.CardMinderDecodeQr === 'function' && scan.canvas) {
-            const vw = video.videoWidth || 640;
-            const vh = video.videoHeight || 480;
-            const scale = Math.min(1, 720 / Math.max(vw, vh));
-            const w = Math.max(1, Math.round(vw * scale));
-            const h = Math.max(1, Math.round(vh * scale));
-            scan.canvas.width = w;
-            scan.canvas.height = h;
-            const ctx = scan.canvas.getContext('2d', { willReadFrequently: true });
-            if (ctx) {
-              ctx.drawImage(video, 0, 0, w, h);
-              const imageData = ctx.getImageData(0, 0, w, h);
-              rawText = window.CardMinderDecodeQr(imageData) || '';
+          }
+          if (!rawText && scan.canvas) {
+            if (typeof window.CardMinderDecodeQr !== 'function' && scan.detector) {
+              if (!scan.fallbackRequested) {
+                scan.fallbackRequested = true;
+                await loadQrDecoderScript();
+              }
+            }
+            if (state.receiptScan !== scan || scan.cancelled) return;
+            if (typeof window.CardMinderDecodeQr === 'function') {
+              const vw = video.videoWidth || 640;
+              const vh = video.videoHeight || 480;
+              const scale = Math.min(1, 720 / Math.max(vw, vh));
+              const w = Math.max(1, Math.round(vw * scale));
+              const h = Math.max(1, Math.round(vh * scale));
+              scan.canvas.width = w;
+              scan.canvas.height = h;
+              const ctx = scan.canvas.getContext('2d', { willReadFrequently: true });
+              if (ctx) {
+                ctx.drawImage(video, 0, 0, w, h);
+                const imageData = ctx.getImageData(0, 0, w, h);
+                rawText = window.CardMinderDecodeQr(imageData, { maxAttempts: 1 }) || '';
+              }
             }
           }
           if (rawText) {
@@ -6379,6 +6389,10 @@ import {
       if (!rawText) {
         const loaded = await loadQrDecoderScript();
         if (loaded) {
+          toast('⏳ Распознаём QR-код…');
+          await new Promise(function (resolve) {
+            setTimeout(resolve, 20);
+          });
           const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           rawText = window.CardMinderDecodeQr(imageData) || '';
         }
