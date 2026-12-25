@@ -5,7 +5,7 @@ export async function resolve(specifier, context, nextResolve) {
       shortCircuit: true,
     };
   }
-  if (specifier === './config.js') {
+  if (specifier === './config.js' || specifier === '../lib/config.js') {
     return {
       url: new URL('./mock-config.mjs', import.meta.url).href,
       shortCircuit: true,
