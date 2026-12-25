@@ -14,9 +14,18 @@ export function hasTelegramLaunchData() {
   return /(?:^|[?&#&])tgWebApp(?:Data|Version|Platform|StartParam|ThemeParams)=/.test(raw);
 }
 
+/**
+ * iOS-мост Telegram: WebView с window.TelegramWebviewProxy — это Telegram,
+ * даже если tgWebAppData потерялся при редиректе (301 без слэша и т.п.).
+ */
+export function hasIosTelegramBridge() {
+  return Boolean(window.TelegramWebviewProxy);
+}
+
 export function shouldLoadTelegramScript() {
   if (window.CardMinderAndroid) return false;
   if (hasTelegramLaunchData()) return true;
+  if (hasIosTelegramBridge()) return true;
   if (window.CARDMINDER_PWA) return false;
   // Обычная веб-версия Telegram Mini App: скрипт может понадобиться и без явных tg-параметров.
   return true;

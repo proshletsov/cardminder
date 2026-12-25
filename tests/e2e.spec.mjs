@@ -1071,3 +1071,143 @@ test('Smart Card Picker: выбор карты, лимит, «Не подход�
   });
   expect(overflowAfter).toBeLessThanOrEqual(1);
 });
+
+test('Telegram Mini App: валидный initData → облачный режим без локального сейфа', async ({
+  page,
+  context,
+}) => {
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', function (msg) {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', function (err) {
+    pageErrors.push(String(err && err.message ? err.message : err));
+  });
+
+  // Внешний telegram-web-app.js блокируем: Telegram-контекст инжектим сами,
+  // как это делает Telegram на iOS (TelegramWebviewProxy + initData).
+  await context.route('https://telegram.org/**', function (route) {
+    return route.abort();
+  });
+
+  const state = {
+    today: '2026-12-25',
+    owners: [
+      { key: 'me', label: 'Я' },
+      { key: 'wife', label: 'Жена' },
+      { key: 'father', label: 'Отец' },
+    ],
+    cards: [],
+    subscriptions: [],
+    subscription_summary: {
+      total: 0,
+      active_count: 0,
+      trial_count: 0,
+      paused_count: 0,
+      long_term_count: 0,
+      monthly_load: 0,
+      long_term_total: 0,
+    },
+    settings: {
+      rate: 16.5,
+      savings_override: null,
+      notification_hour_msk: 10,
+      report_enabled: true,
+    },
+    history: [],
+    savings_history: [],
+    notification_timeline: [],
+    notification_timelines: { d30: [], d90: [], d180: [] },
+    payment_calendar: [],
+    cash_gap_forecast: [],
+    notification_log: [],
+    totals: {
+      total: 0,
+      by_owner: { me: 0, wife: 0, father: 0 },
+      active_counts: { me: 0, wife: 0, father: 0 },
+    },
+    savings: {
+      rate: 0,
+      savings_override: null,
+      amount: 0,
+      balance: 0,
+      days_in_month: 31,
+      day_of_month: 25,
+      daily: 0,
+      monthly: 0,
+      accumulated: 0,
+    },
+    card_types: {},
+    mini_app_url: 'https://example.com/',
+    owner_id: 1,
+  };
+
+  await page.addInitScript(function (payload) {
+    window.__serverlessCalls = [];
+    window.Telegram = {
+      WebApp: {
+        initData:
+          'user=' +
+          encodeURIComponent(JSON.stringify({ id: 1, first_name: 'Owner' })) +
+          '&auth_date=1&hash=' +
+          'a'.repeat(64),
+        initDataUnsafe: { user: { id: 1, first_name: 'Owner' }, auth_date: 1 },
+        platform: 'ios',
+        colorScheme: 'dark',
+        themeParams: {},
+        safeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        contentSafeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        ready: function () {},
+        expand: function () {},
+        disableVerticalSwipes: function () {},
+        BackButton: {
+          onClick: function () {},
+          show: function () {},
+          hide: function () {},
+        },
+        HapticFeedback: {
+          notificationOccurred: function () {},
+          selectionChanged: function () {},
+          impactOccurred: function () {},
+        },
+        onEvent: function () {},
+        setHeaderColor: function () {},
+        setBackgroundColor: function () {},
+        Serverless: {
+          call: function (name, input, cb) {
+            window.__serverlessCalls.push(name);
+            if (name === 'getState') {
+              cb(null, payload);
+              return;
+            }
+            cb({ message: 'not implemented' });
+          },
+        },
+      },
+    };
+    try {
+      localStorage.setItem('cardminder_onboarding_seen_v1', '1');
+    } catch (e) {}
+  }, state);
+
+  await page.goto('/#tgWebAppData=user%3D%7B%22id%22%3A1%7D', { waitUntil: 'load' });
+
+  // Облачный режим: нет экрана создания локального сейфа, приложение отрисовано.
+  await expect(page.locator('#vault-pass')).toHaveCount(0);
+  await expect(page.locator('.tabbar')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('[data-action="open-payment-picker"]')).toBeVisible();
+
+  // Состояние запрошено из облака через tg.Serverless.call.
+  const calls = await page.evaluate(function () {
+    return window.__serverlessCalls;
+  });
+  expect(calls).toContain('getState');
+
+  // Без необработанных исключений.
+  expect(pageErrors).toEqual([]);
+  const jsErrors = consoleErrors.filter(function (m) {
+    return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);
+  });
+  expect(jsErrors).toEqual([]);
+});

@@ -77,11 +77,10 @@ import {
   let tg = getTg();
   const ANDROID_BRIDGE = window.CardMinderAndroid || null;
   const IS_PWA = Boolean(window.CARDMINDER_PWA);
-  // Приложение полностью бессерверное: PWA и APK работают с локальным сейфом,
-  // Telegram Mini App использует Telegram Serverless для уведомлений и OAuth.
-  const STANDALONE = Boolean(ANDROID_BRIDGE) || IS_PWA;
+  // Режим определяется в init() после загрузки telegram-web-app.js:
+  // внутри Telegram Mini App (валидный initData/WebApp) — облачный профиль tgcloud;
+  // PWA/APK без Telegram-контекста — локальный шифрованный сейф.
   let APP_MODE = 'telegram';
-  if (STANDALONE) APP_MODE = 'local';
 
   function applyStandaloneViewportHeight() {
     try {
@@ -1086,12 +1085,27 @@ import {
     }
   }
 
+  // Открыто в Telegram WebView (есть iOS-мост или платформа Telegram), но без
+  // валидного initData: локальное хранилище WebView может быть изолировано от PWA.
+  function isTelegramWebViewWithoutInitData() {
+    try {
+      if (window.TelegramWebviewProxy) return true;
+      if (tg && String(tg.platform || '') && !isTelegramMiniApp(tg)) return true;
+    } catch (err) {
+      /* ignore */
+    }
+    return false;
+  }
+
   function showVaultSetupScreen(isLegacy, errorText) {
     state.vaultGate = true;
     state.setup = true;
     state.loading = false;
     setAppModeUi();
     const title = isLegacy ? 'Защитите данные' : 'Создайте сейф';
+    const isolatedHint = isTelegramWebViewWithoutInitData()
+      ? '<div class="field-hint">⚠️ CardMinder открыт во встроенном браузере Telegram без привязки к аккаунту — локальный сейф здесь может не сохраняться между запусками. Для надёжного хранения установите CardMinder на экран «Домой» (PWA) или откройте Mini App из меню бота.</div>'
+      : '';
     const subtitle = isLegacy
       ? 'Найдены локальные данные в старом формате. Задайте парольную фразу — они будут зашифрованы на этом устройстве.'
       : 'Данные на устройстве будут зашифрованы (AES-256-GCM, ключ из парольной фразы).';
@@ -1102,6 +1116,7 @@ import {
       '</div><div class="setup-subtitle">' +
       subtitle +
       '</div></div>' +
+      isolatedHint +
       '<div class="section-card setup-option">' +
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
@@ -4768,7 +4783,7 @@ import {
       '</button>' +
       '</div>' +
       '<div class="field-hint">' +
-      (STANDALONE
+      (APP_MODE === 'local'
         ? 'Файл сохранится на устройство и откроется в календаре.'
         : 'Файл придёт документом в чат с ботом.') +
       '</div>' +
@@ -5110,7 +5125,7 @@ import {
       '<div class="section-card">' +
       '<div class="section-title">📦 Резервная копия и перенос</div>' +
       '<div class="field-hint">Полный бэкап: карты, подписки, настройки и история. ' +
-      (STANDALONE
+      (APP_MODE === 'local'
         ? 'Файл JSON или зашифрованный .enc сохранится в «Загрузки».'
         : 'Файл придёт документом в чат с ботом (как команда /export).') +
       ' Автобэкап — каждый понедельник в 11:00 МСК. Импорт полностью заменит текущие данные.</div>' +
@@ -5119,7 +5134,7 @@ import {
       (s.last_backup_error ? ' · ошибка: ' + esc(s.last_backup_error) : '') +
       '</div>' +
       '<button type="button" class="btn btn-primary" data-action="download-backup">' +
-      (STANDALONE ? '💾 Скачать бэкап' : '📤 Отправить бэкап в чат') +
+      (APP_MODE === 'local' ? '💾 Скачать бэкап' : '📤 Отправить бэкап в чат') +
       '</button>' +
       '<button type="button" class="btn btn-ghost" data-action="pick-import">📥 Восстановить из JSON / .enc</button>' +
       '</div>' +
@@ -5155,10 +5170,10 @@ import {
         : '') +
       '<div class="section-card">' +
       '<div class="section-title">' +
-      (STANDALONE ? 'ℹ️ О приложении' : 'ℹ️ О боте') +
+      (APP_MODE === 'local' ? 'ℹ️ О приложении' : 'ℹ️ О боте') +
       '</div>' +
       '<div class="field-hint">' +
-      (STANDALONE
+      (APP_MODE === 'local'
         ? '📱 Локальный сейф — данные только на этом устройстве.'
         : 'Бот: @cardminderbot<br>Владелец: ' + esc(d.owner_id)) +
       '<br>Часовой пояс: Europe/Moscow (UTC+3)<br>Последний запуск cron: ' +
@@ -6685,11 +6700,11 @@ import {
 
   async function downloadBackup(btn) {
     if (state.busy) return;
-    if (STANDALONE && vaultSupport()) {
+    if (APP_MODE === 'local' && vaultSupport()) {
       openBackupExportModal();
       return;
     }
-    if (STANDALONE) {
+    if (APP_MODE === 'local') {
       await exportJsonBackupStandalone(btn);
       return;
     }
@@ -6725,7 +6740,7 @@ import {
           : 'все уведомления';
     const payload = { horizon: state.timelineHorizon, scope: scope };
     try {
-      if (STANDALONE) {
+      if (APP_MODE === 'local') {
         const res = await callEndpoint('exportIcsFile', payload);
         const defaultFilename =
           'cardminder-' +
@@ -7328,6 +7343,15 @@ import {
   async function init() {
     const loadedTg = await waitForTelegramScript(2500);
     tg = loadedTg || getTg();
+    // Внутри Telegram Mini App (есть валидный initData/WebApp) работаем с облачным
+    // профилем tgcloud; иначе (PWA/APK) — локальный шифрованный сейф.
+    if (isTelegramMiniApp(tg)) {
+      APP_MODE = 'telegram';
+    } else if (ANDROID_BRIDGE || IS_PWA) {
+      APP_MODE = 'local';
+    } else {
+      APP_MODE = 'telegram';
+    }
     initTelegram();
     setupAutoLock();
     window.CardMinderHandleBack = function () {
@@ -7556,12 +7580,12 @@ import {
       '<div class="rule-item">💰 Платежи: за <b>3/2/1 день и в день платежа</b>; Сплит — 2/1/0; Кубышка — 1/0; просрочка — ежедневно.</div>' +
       '<div class="rule-item">💳 Лимиты Т-Банка — в день выписки и в ваши доп. дни; минимальный платёж Сбера — в выбранный день; отчёт по доходности — за 2 дня до конца месяца (можно отключить).</div>' +
       '<div class="rule-item">' +
-      (STANDALONE
+      (APP_MODE === 'local'
         ? 'В приложении: кнопки <b>✅ Погасил полностью</b> / <b>✏️ Частично</b> на карточке и в форме оплаты.'
         : 'Кнопки в уведомлении: <b>✅ Погасил полностью</b>, <b>✏️ Частично</b> (откроет нужную карту), <b>⏰ Отложить на завтра</b>.') +
       '</div>' +
       '<div class="rule-item">Во вкладке <b>«Уведомления»</b> — таймлайн на 30/90/180 дней и экспорт <b>.ics</b>' +
-      (STANDALONE ? ' в «Загрузки» (откроется в календаре).' : ' для календаря iPhone.') +
+      (APP_MODE === 'local' ? ' в «Загрузки» (откроется в календаре).' : ' для календаря iPhone.') +
       '</div>' +
       '</div>' +
       '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="close-onboarding">Понятно, начать</button></div>';

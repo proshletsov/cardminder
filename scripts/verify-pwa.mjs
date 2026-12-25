@@ -86,6 +86,7 @@ const PUBLIC_FILES = [
   'scripts/test-templates.mjs',
   'scripts/test-subscriptions.mjs',
   'scripts/test-picker.mjs',
+  'scripts/test-telegram-env.mjs',
   'scripts/mock-loader.mjs',
   'scripts/mock-sdk.mjs',
   'scripts/mock-config.mjs',
@@ -240,6 +241,10 @@ check('SW-шаблон и PWA-регистрация', () => {
     html.includes('CARDMINDER_PWA') && html.includes('CardMinderAndroid'),
     'index.html: нет PWA/Android-исключения для офлайн-режима',
   );
+  assert(
+    html.includes('TelegramWebviewProxy'),
+    'index.html: нет загрузки скрипта при iOS-мосте TelegramWebviewProxy',
+  );
   return 'шаблон SW, регистрация, viewport-fit=cover и безопасный Telegram-загрузчик на месте';
 });
 
@@ -371,6 +376,11 @@ check('Telegram Mini App окружение и уведомления', () => {
       telegram.includes('initData'),
     'telegram.js: нет is-tg-miniapp/safe-area/BackButton/initData',
   );
+  assert(
+    telegram.includes('hasIosTelegramBridge') &&
+      telegram.includes('TelegramWebviewProxy'),
+    'telegram.js: нет iOS-моста TelegramWebviewProxy',
+  );
   const main = readAppSrc();
   assert(
     main.includes('waitForTelegramScript') &&
@@ -392,6 +402,13 @@ check('Telegram Mini App окружение и уведомления', () => {
       main.includes('Уведомления в Telegram') &&
       main.includes('Проверить уведомление'),
     'main.js: нет переключателя/кнопки проверки уведомлений',
+  );
+  assert(
+    main.includes('isTelegramMiniApp(tg)') &&
+      main.includes("APP_MODE = 'telegram'") &&
+      main.includes("APP_MODE = 'local'") &&
+      main.includes('isTelegramWebViewWithoutInitData'),
+    'main.js: нет выбора облачного/локального режима по Telegram-контексту',
   );
   const reminders = read('webapp/src/reminders.js');
   assert(

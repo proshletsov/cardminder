@@ -39,9 +39,10 @@
         var hasLaunchData = /tgWebApp(?:Data|Version|Platform|StartParam|ThemeParams)=/.test(
           String(location.hash || '') + '&' + String(location.search || ''),
         );
+        var hasIosBridge = Boolean(window.TelegramWebviewProxy);
         var isPwa = Boolean(window.CARDMINDER_PWA);
         var isAndroid = Boolean(window.CardMinderAndroid);
-        var needLoad = hasLaunchData || (!isPwa && !isAndroid);
+        var needLoad = hasLaunchData || hasIosBridge || (!isPwa && !isAndroid);
         if (!needLoad) return;
         window.CARDMINDER_TG_SCRIPT = new Promise(function (resolve) {
           var s = document.createElement('script');
