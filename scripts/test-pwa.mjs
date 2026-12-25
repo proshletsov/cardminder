@@ -523,17 +523,28 @@ try {
   ok(appJs.includes('logout-cardminder') && appJs.includes('openLogoutCardMinderModal') && appJs.includes('performLogoutCardMinder'), 'app.js: нет выхода из CardMinder для смены пользователя');
   ok(appJs.includes('changePassphraseWithCurrentKey') && appJs.includes('vault-set-new-submit'), 'app.js: нет смены фразы без старой');
   ok(
-    appJs.includes('subscriptionStatsOf') &&
+    appJs.includes('renderPaymentsViewSwitch') &&
       appJs.includes('debt-subscriptions-stats') &&
-      appJs.includes('renderIcsExportCard') &&
+      appJs.includes('debt-subscriptions-upcoming') &&
+      appJs.includes('view-switch-bar') &&
+      appJs.includes('ics-export-card') &&
+      appJs.includes('Сохранить в календарь (.ics)') &&
+      appJs.includes('filterIcsEvents'),
+    'app.js: нет общего фильтра/статистики подписок/раздельного .ics',
+  );
+  ok(
+    appJs.includes('subscriptionStatsOf') &&
       appJs.includes('data-scope="cards"') &&
       appJs.includes('data-scope="subscriptions"') &&
       appJs.includes('icsScopeCounts'),
     'app.js: нет статистики подписок/раздельного .ics',
   );
   ok(
-    html.includes('<span>Настройки</span>') && !html.includes('<span>Бэкап</span>'),
-    'index.html: вкладка «Бэкап» не переименована в «Настройки»',
+    html.includes('<span>Настройки</span>') &&
+      !html.includes('<span>Бэкап</span>') &&
+      html.includes('<span>Сводка</span>') &&
+      !html.includes('<span>Долг</span>'),
+    'index.html: вкладки «Настройки»/«Сводка» не переименованы',
   );
   ok(
     !appJs.includes('screen-diagnostics') &&

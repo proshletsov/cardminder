@@ -1750,6 +1750,10 @@ button {
   background: var(--bg);
 }
 
+.view-switch-bar .payments-view-switch {
+  flex: 1 1 100%;
+}
+
 .payments-view-switch {
   display: flex;
   align-items: center;

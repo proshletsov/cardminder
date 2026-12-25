@@ -896,3 +896,102 @@ test('Долг/Уведомления/Настройки: статистика �
   });
   expect(settingsOverflow).toBeLessThanOrEqual(1);
 });
+
+test('Сводка и общий фильтр Все/Карты/Подписки в Платежах, Сводке и Уведомлениях', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 402, height: 874 });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+  await page.waitForSelector('.payments-topbar');
+
+  await page.click('.payments-topbar [data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await page.fill('#card-form input[name="name"]', 'Карта для сводки');
+  await page.fill('#card-form input[name="debt"]', '10000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('#card-form')).toHaveCount(0);
+
+  await page.click('.payments-topbar [data-action="add-subscription"]');
+  await page.fill('#subscription-search', 'яндекс');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="yandex_plus"]');
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+
+  // Вкладка переименована в «Сводку».
+  const debtTab = page.locator('[data-tab="debt"]');
+  await expect(debtTab).toContainText('Сводка');
+  await expect(debtTab).not.toContainText('Долг');
+  await expect(page.locator('.payments-view-btn.active')).toHaveText('Все');
+
+  // Переключаем «Подписки» в «Платежах» → в «Сводке» тот же фильтр.
+  await page.click('[data-action="set-payments-view"][data-view="subs"]');
+  await expect(page.locator('#subscriptions-section')).toBeVisible();
+  await expect(page.locator('.cards-grid')).toHaveCount(0);
+  await page.click('[data-tab="debt"]');
+  await expect(page.locator('.payments-view-btn[data-view="subs"]')).toHaveClass(/active/);
+  await expect(page.locator('#debt-subscriptions-stats')).toBeVisible();
+  await expect(page.locator('#debt-subscriptions-upcoming')).toBeVisible();
+  await expect(page.locator('#debt-subscriptions-upcoming')).toContainText('Яндекс Плюс');
+  await expect(page.locator('.hero-card')).toHaveCount(0);
+  await expect(page.locator('.breakdown-grid')).toHaveCount(0);
+
+  // Переключаем «Карты» в «Сводке» → в «Платежах» тот же фильтр.
+  await page.click('[data-action="set-payments-view"][data-view="cards"]');
+  await expect(page.locator('.hero-card')).toBeVisible();
+  await expect(page.locator('#debt-subscriptions-stats')).toHaveCount(0);
+  await expect(page.locator('#debt-subscriptions-upcoming')).toHaveCount(0);
+  await page.click('[data-tab="payments"]');
+  await expect(page.locator('.payments-view-btn[data-view="cards"]')).toHaveClass(/active/);
+  await expect(page.locator('.cards-grid')).toBeVisible();
+  await expect(page.locator('#subscriptions-section')).toHaveCount(0);
+
+  // В «Уведомлениях» тот же фильтр: «Карты» — только события карт.
+  await page.click('[data-tab="timeline"]');
+  await expect(page.locator('.payments-view-btn[data-view="cards"]')).toHaveClass(/active/);
+  await expect(page.locator('.timeline-item.kind-payment').first()).toBeVisible();
+  await expect(page.locator('.timeline-item.kind-subscription')).toHaveCount(0);
+  await expect(page.locator('.timeline-summary')).toContainText('карты:');
+  await expect(page.locator('.timeline-summary')).not.toContainText('подписки:');
+  await expect(page.locator('#ics-export-card [data-scope="cards"]')).toHaveClass(/btn-primary/);
+  // Кнопки раздельного/совместного .ics остаются все три.
+  await expect(page.locator('#ics-export-card [data-action="export-ics"]')).toHaveCount(3);
+
+  // «Подписки» в «Уведомлениях» — только события подписок.
+  await page.click('[data-action="set-payments-view"][data-view="subs"]');
+  await expect(page.locator('.timeline-item.kind-subscription').first()).toBeVisible();
+  await expect(page.locator('.timeline-item.kind-payment')).toHaveCount(0);
+  await expect(page.locator('.timeline-summary')).toContainText('подписки:');
+  await expect(
+    page.locator('#ics-export-card [data-scope="subscriptions"]'),
+  ).toHaveClass(/btn-primary/);
+
+  // «Все» в «Уведомлениях» — оба типа событий.
+  await page.click('[data-action="set-payments-view"][data-view="all"]');
+  await expect(page.locator('.timeline-item.kind-payment').first()).toBeVisible();
+  await expect(page.locator('.timeline-item.kind-subscription').first()).toBeVisible();
+  await expect(page.locator('#ics-export-card [data-scope="all"]')).toHaveClass(/btn-primary/);
+
+  // Возврат в «Сводку» с фильтром «Все»: оба блока, статистика подписок внизу.
+  await page.click('[data-tab="debt"]');
+  await expect(page.locator('.payments-view-btn[data-view="all"]')).toHaveClass(/active/);
+  await expect(page.locator('.hero-card')).toBeVisible();
+  await expect(page.locator('#debt-subscriptions-stats')).toBeVisible();
+  await expect(page.locator('#debt-subscriptions-upcoming')).toHaveCount(0);
+  const lastIsStats = await page.evaluate(function () {
+    const cards = Array.from(document.querySelectorAll('#view .section-card'));
+    return cards[cards.length - 1] === document.querySelector('#debt-subscriptions-stats');
+  });
+  expect(lastIsStats).toBe(true);
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+});

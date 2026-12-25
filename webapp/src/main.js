@@ -30,7 +30,11 @@ import {
 } from '../../tgcloud/lib/google-oauth.js';
 
 import { luminance } from './color.js';
-import { icsScopeCounts, normalizeIcsScope } from '../../tgcloud/lib/ics.js';
+import {
+  filterIcsEvents,
+  icsScopeCounts,
+  normalizeIcsScope,
+} from '../../tgcloud/lib/ics.js';
 
 import {
   esc,
@@ -3879,35 +3883,40 @@ import {
     );
   }
 
-  function renderPaymentsTopbar(view) {
-    const showCards = view !== 'subs';
-    const showSubs = view !== 'cards';
+  function renderPaymentsViewSwitch(view) {
     const views = [
       ['all', 'Все'],
       ['cards', 'Карты'],
       ['subs', 'Подписки'],
     ];
-    const switchHtml = views
-      .map(function (item) {
-        const active = view === item[0];
-        return (
-          '<button type="button" class="payments-view-btn' +
-          (active ? ' active' : '') +
-          '" data-action="set-payments-view" data-view="' +
-          item[0] +
-          '" aria-pressed="' +
-          (active ? 'true' : 'false') +
-          '">' +
-          item[1] +
-          '</button>'
-        );
-      })
-      .join('');
+    return (
+      '<div class="payments-view-switch" role="group" aria-label="Что показывать">' +
+      views
+        .map(function (item) {
+          const active = view === item[0];
+          return (
+            '<button type="button" class="payments-view-btn' +
+            (active ? ' active' : '') +
+            '" data-action="set-payments-view" data-view="' +
+            item[0] +
+            '" aria-pressed="' +
+            (active ? 'true' : 'false') +
+            '">' +
+            item[1] +
+            '</button>'
+          );
+        })
+        .join('') +
+      '</div>'
+    );
+  }
+
+  function renderPaymentsTopbar(view) {
+    const showCards = view !== 'subs';
+    const showSubs = view !== 'cards';
     return (
       '<div class="payments-topbar">' +
-      '<div class="payments-view-switch" role="group" aria-label="Что показывать">' +
-      switchHtml +
-      '</div>' +
+      renderPaymentsViewSwitch(view) +
       '<div class="payments-quick-add">' +
       (showCards
         ? '<button type="button" class="payments-quick-btn" data-action="add-card" aria-label="Добавить карту">+ Карта</button>'
@@ -4533,7 +4542,56 @@ import {
       '</div>' +
       '</div>';
 
-    return (
+    const upcomingSubs = subStats.list
+      .filter(function (sub) {
+        return sub && !sub.paused && sub.next_date;
+      })
+      .slice()
+      .sort(function (a, b) {
+        return String(a.next_date).localeCompare(String(b.next_date));
+      });
+    const upcomingSubsRows = upcomingSubs
+      .slice(0, 8)
+      .map(function (sub) {
+        const suffix =
+          sub.period === 'yearly'
+            ? '/год'
+            : sub.period === 'days'
+              ? '/' + (Number(sub.period_days) || 30) + ' дн.'
+              : '/мес';
+        const tags =
+          (sub.is_trial ? ' · триал' : '') + (sub.long_term ? ' · надолго' : '');
+        return (
+          '<div class="calendar-item"><span>' +
+          formatDateRu(sub.next_date) +
+          ' · ' +
+          esc(sub.name || 'Подписка') +
+          esc(tags) +
+          '</span><b>' +
+          fmtMoney(sub.amount) +
+          esc(suffix) +
+          '</b></div>'
+        );
+      })
+      .join('');
+    const debtSubsUpcomingHtml =
+      '<div class="section-card" id="debt-subscriptions-upcoming">' +
+      '<div class="section-title">📅 Ближайшие списания подписок</div>' +
+      '<div class="section-subtitle">Активные подписки и триалы по дате следующего платежа.</div>' +
+      (upcomingSubs.length
+        ? '<div class="calendar-month">' +
+          upcomingSubsRows +
+          (upcomingSubs.length > 8
+            ? '<div class="field-hint">и ещё ' + (upcomingSubs.length - 8) + '…</div>'
+            : '') +
+          '</div>'
+        : '<div class="field-hint">Нет активных подписок с датой следующего списания.</div>') +
+      '</div>';
+
+    const view = normalizePaymentsView(state.paymentsView);
+    const showCards = view !== 'subs';
+    const showSubs = view !== 'cards';
+    const cardsPart =
       '<div class="hero-card">' +
       '<div class="hero-label">Общий долг по кредиткам</div>' +
       '<div class="hero-value">' +
@@ -4605,8 +4663,15 @@ import {
       '<div class="section-card">' +
       '<div class="section-title">История платежей</div>' +
       historyHtml +
+      '</div>';
+    const subsPart =
+      view === 'subs' ? debtSubsStatsHtml + debtSubsUpcomingHtml : debtSubsStatsHtml;
+    return (
+      '<div class="payments-topbar view-switch-bar">' +
+      renderPaymentsViewSwitch(view) +
       '</div>' +
-      debtSubsStatsHtml
+      (showCards ? cardsPart : '') +
+      (showSubs ? subsPart : '')
     );
   }
 
@@ -4648,10 +4713,15 @@ import {
     return 'Просрочено';
   }
 
-  function renderIcsExportCard(events, horizon) {
+  function renderIcsExportCard(events, horizon, view) {
     const counts = icsScopeCounts(events);
     const disabled = function (count) {
       return count > 0 ? '' : ' disabled';
+    };
+    const activeScope =
+      view === 'cards' ? 'cards' : view === 'subs' ? 'subscriptions' : 'all';
+    const variant = function (scope) {
+      return scope === activeScope ? 'btn-primary' : 'btn-ghost';
     };
     return (
       '<div class="section-card ics-export-card" id="ics-export-card">' +
@@ -4660,17 +4730,23 @@ import {
       horizon +
       ' дн.: только карты, только подписки или всё вместе.</div>' +
       '<div class="ics-export-actions">' +
-      '<button type="button" class="btn btn-ghost" data-action="export-ics" data-scope="cards"' +
+      '<button type="button" class="btn ' +
+      variant('cards') +
+      '" data-action="export-ics" data-scope="cards"' +
       disabled(counts.cards) +
       '>💳 Только карты · ' +
       counts.cards +
       '</button>' +
-      '<button type="button" class="btn btn-ghost" data-action="export-ics" data-scope="subscriptions"' +
+      '<button type="button" class="btn ' +
+      variant('subscriptions') +
+      '" data-action="export-ics" data-scope="subscriptions"' +
       disabled(counts.subscriptions) +
       '>🔁 Только подписки · ' +
       counts.subscriptions +
       '</button>' +
-      '<button type="button" class="btn btn-primary" data-action="export-ics" data-scope="all"' +
+      '<button type="button" class="btn ' +
+      variant('all') +
+      '" data-action="export-ics" data-scope="all"' +
       disabled(counts.all) +
       '>📅 Все вместе · ' +
       counts.all +
@@ -4692,11 +4768,19 @@ import {
       : 90;
     const timelines = d.notification_timelines || {};
     const timelineKey = 'd' + horizon;
-    const events = Array.isArray(timelines[timelineKey])
+    const allEvents = Array.isArray(timelines[timelineKey])
       ? timelines[timelineKey]
       : horizon === 90 && Array.isArray(d.notification_timeline)
         ? d.notification_timeline
         : [];
+    const view = normalizePaymentsView(state.paymentsView);
+    const exportScope =
+      view === 'cards' ? 'cards' : view === 'subs' ? 'subscriptions' : 'all';
+    const events = filterIcsEvents(allEvents, exportScope);
+    const notificationsViewBar =
+      '<div class="payments-topbar view-switch-bar">' +
+      renderPaymentsViewSwitch(view) +
+      '</div>';
     const hourRaw = Number(d.settings && d.settings.notification_hour_msk);
     const notifyHour =
       Number.isInteger(hourRaw) && hourRaw >= 0 && hourRaw <= 23
@@ -4718,7 +4802,14 @@ import {
       })
       .join('');
     const horizonSwitch = '<div class="horizon-switch">' + horizonButtons + '</div>';
-    const log = Array.isArray(d.notification_log) ? d.notification_log : [];
+    const allLog = Array.isArray(d.notification_log) ? d.notification_log : [];
+    const log = allLog.filter(function (entry) {
+      if (!entry) return false;
+      const isSubscription = entry.kind === 'subscription';
+      if (view === 'cards') return !isSubscription;
+      if (view === 'subs') return isSubscription;
+      return true;
+    });
     const kindLabels = {
       payment: 'Платёж',
       subscription: 'Подписка',
@@ -4772,15 +4863,33 @@ import {
           .join('') +
         '</div></div>'
       : '';
-    if (!events.length) {
+    if (!allEvents.length) {
       return (
+        notificationsViewBar +
         horizonSwitch +
-        renderIcsExportCard(events, horizon) +
+        renderIcsExportCard([], horizon, view) +
         '<div class="section-card">' +
         '<div class="section-title">Уведомления</div>' +
         '<div class="field-hint">На ближайшие ' +
         horizon +
         ' дней уведомлений нет.</div>' +
+        '</div>' +
+        logHtml
+      );
+    }
+    if (!events.length) {
+      const filterName = view === 'cards' ? 'Карты' : 'Подписки';
+      return (
+        notificationsViewBar +
+        horizonSwitch +
+        renderIcsExportCard(allEvents, horizon, view) +
+        '<div class="section-card">' +
+        '<div class="section-title">Уведомления</div>' +
+        '<div class="field-hint">В фильтре «' +
+        filterName +
+        '» на ближайшие ' +
+        horizon +
+        ' дней событий нет. Переключите фильтр на «Все» или другой раздел.</div>' +
         '</div>' +
         logHtml
       );
@@ -4794,9 +4903,13 @@ import {
       }
       current.items.push(ev);
     });
-    const paymentsCount = events.filter(function (e) {
-      return e.kind === 'payment';
-    }).length;
+    const scopeCounts = icsScopeCounts(events);
+    const summaryRight =
+      view === 'cards'
+        ? 'карты: ' + scopeCounts.cards
+        : view === 'subs'
+          ? 'подписки: ' + scopeCounts.subscriptions
+          : 'карты: ' + scopeCounts.cards + ' · подписки: ' + scopeCounts.subscriptions;
     const groupsHtml = groups
       .map(function (g) {
         const rel = timelineRelativeLabel(g.date);
@@ -4851,15 +4964,16 @@ import {
       })
       .join('');
     return (
+      notificationsViewBar +
       horizonSwitch +
       '<div class="timeline-summary"><span><b>' +
       events.length +
       '</b> уведомлений на ' +
       horizon +
-      ' дн.</span><span>платежи: ' +
-      paymentsCount +
+      ' дн.</span><span>' +
+      summaryRight +
       '</span></div>' +
-      renderIcsExportCard(events, horizon) +
+      renderIcsExportCard(allEvents, horizon, view) +
       '<div class="field-hint">Время отправки — ' +
       notifyHour +
       ':00 МСК (настраивается в «Настройки»). Платежи: за 3/2/1 день и в день платежа; Яндекс Сплит — за 2/1 день и в день платежа; Кубышка — за 1 день и в день возврата. Лимиты Т-Банка, минимальный платёж, отчёт за 2 дня до конца месяца.</div>' +
