@@ -171,6 +171,26 @@ test('Шаблон ВТБ и списание лимита вывода в гр�
   expect(cardFormOverflow.modalRight).toBeLessThanOrEqual(cardFormOverflow.innerWidth + 0.5);
   expect(cardFormOverflow.outside).toEqual([]);
 
+  // iOS Safari принудительно зумит экран при фокусе на поле с font-size < 16px.
+  const smallFields = await page.evaluate(function () {
+    return Array.from(document.querySelectorAll('input, select, textarea'))
+      .filter(function (el) {
+        const style = getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      })
+      .map(function (el) {
+        const style = getComputedStyle(el);
+        return {
+          name: el.getAttribute('name') || el.id || el.getAttribute('type') || el.tagName,
+          fontSize: parseFloat(style.fontSize),
+        };
+      })
+      .filter(function (item) {
+        return !(item.fontSize >= 16);
+      });
+  });
+  expect(smallFields).toEqual([]);
+
   await page.fill('#card-form input[name="debt"]', '10000');
   await page.click('#card-form button[type="submit"]');
   await expect(page.locator('body')).toContainText('ВТБ', { timeout: 15000 });

@@ -3927,7 +3927,7 @@ import {
       '<div class="section-subtitle">Ставка сохраняется в базе. Сумма по умолчанию = общий долг.</div>' +
       '<div class="field-row">' +
       '<div class="field"><label for="savings-rate">Ставка, % годовых</label>' +
-      '<input id="savings-rate" type="number" step="0.01" inputmode="decimal" value="' +
+      '<input id="savings-rate" type="number" step="0.01" inputmode="numeric" value="' +
       esc(s.rate) +
       '"></div>' +
       '<div class="field"><label for="savings-override">Сумма на счёте, ₽</label>' +
@@ -4416,7 +4416,7 @@ import {
   function limitRowHtml(day, amount) {
     return (
       '<div class="dated-row">' +
-      '<input type="number" min="1" max="31" name="limit_day" placeholder="День" value="' +
+      '<input type="number" min="1" max="31" inputmode="numeric" name="limit_day" placeholder="День" value="' +
       (day == null || day === '' ? '' : esc(day)) +
       '">' +
       '<input type="number" step="0.01" inputmode="decimal" name="limit_amount" placeholder="Сумма лимита" value="' +
@@ -4646,27 +4646,27 @@ import {
         : limitRowHtml('', '');
       return (
         '<div class="field-row">' +
-        '<div class="field"><label>День выписки</label><input name="statement_day" type="number" min="1" max="31" value="' +
+        '<div class="field"><label>День выписки</label><input name="statement_day" type="number" inputmode="numeric" min="1" max="31" value="' +
         stDay +
         '"></div>' +
-        '<div class="field"><label>День платежа</label><input name="due_day" type="number" min="1" max="31" value="' +
+        '<div class="field"><label>День платежа</label><input name="due_day" type="number" inputmode="numeric" min="1" max="31" value="' +
         (Number(c.due_day) || 3) +
         '"></div></div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Циклов в грейсе</label><input name="grace_cycles" type="number" min="1" max="240" value="' +
+        '<div class="field"><label>Циклов в грейсе</label><input name="grace_cycles" type="number" inputmode="numeric" min="1" max="240" value="' +
         (Number(c.grace_cycles) || 1) +
         '"></div>' +
-        '<div class="field"><label>Доп. дней к дедлайну</label><input name="extra_days" type="number" min="0" max="3650" value="' +
+        '<div class="field"><label>Доп. дней к дедлайну</label><input name="extra_days" type="number" inputmode="numeric" min="0" max="3650" value="' +
         (Number(c.extra_days) || 0) +
         '"></div></div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Доп. календарных месяцев</label><input name="grace_calendar_months" type="number" min="0" max="240" value="' +
+        '<div class="field"><label>Доп. календарных месяцев</label><input name="grace_calendar_months" type="number" inputmode="numeric" min="0" max="240" value="' +
         (Number(c.grace_calendar_months) || 0) +
         '"></div>' +
-        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="например 5" value="' +
+        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="numeric" placeholder="например 5" value="' +
         esc(c.min_payment_percent != null ? c.min_payment_percent : '') +
         '"></div></div>' +
-        '<div class="field"><label>День напоминания о мин. платеже (опц.)</label><input name="min_payment_reminder_day" type="number" min="1" max="31" placeholder="день месяца" value="' +
+        '<div class="field"><label>День напоминания о мин. платеже (опц.)</label><input name="min_payment_reminder_day" type="number" inputmode="numeric" min="1" max="31" placeholder="день месяца" value="' +
         (Number(c.min_payment_reminder_day) || '') +
         '"></div>' +
         '<div class="field"><label>Ближайший дедлайн</label><input name="next_due_date" type="date" value="' +
@@ -4691,7 +4691,7 @@ import {
     if (isEndOfMonthCardType(type)) {
       return (
         '<div class="field-row">' +
-        '<div class="field"><label>Запас дней до конца месяца</label><input name="offset_days" type="number" min="0" max="30" value="' +
+        '<div class="field"><label>Запас дней до конца месяца</label><input name="offset_days" type="number" inputmode="numeric" min="0" max="30" value="' +
         (c.offset_days == null ? 1 : Number(c.offset_days)) +
         '"></div>' +
         '<div class="field"><label>Текущий дедлайн</label><input name="due_date" type="date" value="' +
@@ -4703,21 +4703,21 @@ import {
     if (type === 'floating_grace') {
       return (
         '<div class="field-row">' +
-        '<div class="field"><label>Грейс, дней</label><input name="grace_days" type="number" min="1" max="3650" value="' +
+        '<div class="field"><label>Грейс, дней</label><input name="grace_days" type="number" inputmode="numeric" min="1" max="3650" value="' +
         (Number(c.grace_days) || 100) +
         '"></div>' +
         '<div class="field"><label>Дедлайн</label><input name="due_date" type="date" value="' +
         esc(c.due_date || '') +
         '"></div></div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Старт грейса, день месяца (опц.)</label><input name="grace_start_day" type="number" min="1" max="31" placeholder="от даты покупки" value="' +
+        '<div class="field"><label>Старт грейса, день месяца (опц.)</label><input name="grace_start_day" type="number" inputmode="numeric" min="1" max="31" placeholder="от даты покупки" value="' +
         (Number(c.grace_start_day) || '') +
         '"></div>' +
-        '<div class="field"><label>День мин. платежа (опц.)</label><input name="min_payment_day" type="number" min="1" max="31" placeholder="день месяца" value="' +
+        '<div class="field"><label>День мин. платежа (опц.)</label><input name="min_payment_day" type="number" inputmode="numeric" min="1" max="31" placeholder="день месяца" value="' +
         (Number(c.min_payment_day) || '') +
         '"></div></div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" placeholder="например 5" value="' +
+        '<div class="field"><label>Мин. платёж, % (опц.)</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="numeric" placeholder="например 5" value="' +
         esc(c.min_payment_percent != null ? c.min_payment_percent : '') +
         '"></div>' +
         '<div class="field"><label>Мин. сумма платежа, ₽ (опц.)</label><input name="min_payment_min" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
@@ -4742,17 +4742,17 @@ import {
       const monthlyRule = isMonthly
         ? '<div class="section-heading">Правило помесячного транша</div>' +
           '<div class="field-row">' +
-          '<div class="field"><label>Месяцев трат</label><input name="spend_window_months" type="number" min="0" max="24" value="' +
+          '<div class="field"><label>Месяцев трат</label><input name="spend_window_months" type="number" inputmode="numeric" min="0" max="24" value="' +
           (c.spend_window_months != null ? Number(c.spend_window_months) : 1) +
           '"></div>' +
-          '<div class="field"><label>Месяцев на погашение</label><input name="repay_months" type="number" min="0" max="120" value="' +
+          '<div class="field"><label>Месяцев на погашение</label><input name="repay_months" type="number" inputmode="numeric" min="0" max="120" value="' +
           (c.repay_months != null ? Number(c.repay_months) : 3) +
           '"></div></div>' +
           '<div class="field-row">' +
-          '<div class="field"><label>Дней трат (для 30+90)</label><input name="spend_window_days" type="number" min="0" max="365" value="' +
+          '<div class="field"><label>Дней трат (для 30+90)</label><input name="spend_window_days" type="number" inputmode="numeric" min="0" max="365" value="' +
           (Number(c.spend_window_days) || 0) +
           '"></div>' +
-          '<div class="field"><label>Дней на погашение</label><input name="repay_days" type="number" min="0" max="3650" value="' +
+          '<div class="field"><label>Дней на погашение</label><input name="repay_days" type="number" inputmode="numeric" min="0" max="3650" value="' +
           (Number(c.repay_days) || 0) +
           '"></div></div>' +
           '<div class="checkbox-row"><input type="checkbox" name="calendar_months" id="tranche-calendar-months"' +
@@ -4762,10 +4762,10 @@ import {
       return (
         monthlyRule +
         '<div class="field-row">' +
-        '<div class="field"><label>День напоминания о мин. платеже</label><input name="min_payment_reminder_day" type="number" min="1" max="31" value="' +
+        '<div class="field"><label>День напоминания о мин. платеже</label><input name="min_payment_reminder_day" type="number" inputmode="numeric" min="1" max="31" value="' +
         (Number(c.min_payment_reminder_day) || 27) +
         '"></div>' +
-        '<div class="field"><label>Мин. платёж, % от долга</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" value="' +
+        '<div class="field"><label>Мин. платёж, % от долга</label><input name="min_payment_percent" type="number" min="0" max="100" step="0.01" inputmode="numeric" value="' +
         esc(c.min_payment_percent != null ? c.min_payment_percent : 5) +
         '"></div></div>' +
         '<div class="field"><label>Минимальная сумма платежа, ₽ (опц.)</label><input name="min_payment_min" type="number" step="0.01" inputmode="decimal" placeholder="0" value="' +
@@ -4793,7 +4793,7 @@ import {
         '<button type="button" class="btn btn-ghost" data-modal-action="focus-due">📅 Выбрать дату</button>' +
         '</div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Срок по умолчанию, дней</label><input name="default_days" type="number" min="1" max="365" value="' +
+        '<div class="field"><label>Срок по умолчанию, дней</label><input name="default_days" type="number" inputmode="numeric" min="1" max="365" value="' +
         defaultDays +
         '"></div>' +
         '<div class="field"><label>Дата возврата</label><input name="due_date" type="date" value="' +
@@ -4824,17 +4824,17 @@ import {
         (rule.interval === 'days14' ? ' selected' : '') +
         '>Каждые 14 дней</option>' +
         '</select></div>' +
-        '<div class="field"><label>Платежей</label><input name="installment_count" type="number" min="1" max="60" value="' +
+        '<div class="field"><label>Платежей</label><input name="installment_count" type="number" inputmode="numeric" min="1" max="60" value="' +
         (Number(rule.count) || 6) +
         '"></div></div>' +
         '<div class="field-row">' +
-        '<div class="field"><label>Первый взнос, %</label><input name="installment_first_percent" type="number" min="0" max="100" step="0.01" inputmode="decimal" value="' +
+        '<div class="field"><label>Первый взнос, %</label><input name="installment_first_percent" type="number" min="0" max="100" step="0.01" inputmode="numeric" value="' +
         (Number(rule.first_payment_percent) || 0) +
         '"></div>' +
         '<div class="field"><label>Дата первой покупки (опц.)</label><input name="installment_start_date" type="date" value="' +
         esc(rule.start_date || '') +
         '"></div></div>' +
-        '<div class="field"><label>Сдвиг каждого платежа, дней (опц.)</label><input name="installment_due_offset_days" type="number" min="0" max="365" value="' +
+        '<div class="field"><label>Сдвиг каждого платежа, дней (опц.)</label><input name="installment_due_offset_days" type="number" inputmode="numeric" min="0" max="365" value="' +
         (Number(rule.due_offset_days) || 0) +
         '"><div class="field-hint">Например 15 для Халвы. Если график пуст, он сгенерируется из суммы долга по правилу; новые траты добавляют платежи по этому же правилу.</div></div>';
       return (
