@@ -196,6 +196,32 @@ async function main() {
   state = await app1.backend.invoke('getState', {});
   eq(state.cards.find((c) => c.id === 1).debt, 40000, 'undoPayment вернул долг');
 
+  /* 4b. Подписки: создание, сдвиг периода, пауза/возобновление */
+  const subRes = await app1.backend.invoke('saveSubscription', {
+    name: 'Тест подписка',
+    amount: 500,
+    period: 'monthly',
+    next_date: '2027-01-15',
+    owner: 'me',
+  });
+  eq(subRes.subscription.name, 'Тест подписка', 'saveSubscription: имя');
+  eq(subRes.subscription.amount, 500, 'saveSubscription: сумма');
+  state = await app1.backend.invoke('getState', {});
+  eq(state.subscriptions.length, 1, 'getState: 1 подписка');
+  eq(state.subscription_summary.monthly_load, 500, 'getState: расход в месяц по подписке');
+  const advSub = await app1.backend.invoke('advanceSubscription', { id: subRes.subscription.id });
+  eq(advSub.subscription.next_date, '2027-02-15', 'advanceSubscription: +1 мес');
+  const pausedSub = await app1.backend.invoke('saveSubscription', {
+    id: subRes.subscription.id,
+    paused: true,
+  });
+  eq(pausedSub.subscription.paused, true, 'saveSubscription: пауза');
+  const resumedSub = await app1.backend.invoke('saveSubscription', {
+    id: subRes.subscription.id,
+    paused: false,
+  });
+  eq(resumedSub.subscription.paused, false, 'saveSubscription: возобновление');
+
   const settingsRes = await app1.backend.invoke('saveSettings', {
     rate: 17,
     notification_hour_msk: 9,
@@ -209,6 +235,7 @@ async function main() {
   ok(backup.filename.startsWith('cardminder-backup-'), 'exportBackupFile: имя');
   const backupData = JSON.parse(backup.content);
   eq(backupData.cards.length, 4, 'exportBackupFile: 4 карты');
+  eq(backupData.subscriptions.length, 1, 'exportBackupFile: 1 подписка');
 
   const ics = await app1.backend.invoke('exportIcsFile', { horizon: 90 });
   eq(ics.mime, 'text/calendar', 'exportIcsFile: mime');
@@ -224,11 +251,13 @@ async function main() {
 
   backupData.cards[0].debt = 12345;
   backupData.history = [];
+  backupData.subscriptions[0].amount = 777;
   const imported = await app1.backend.invoke('importData', { backup: backupData });
   eq(imported.restored, true, 'importData: restored');
   state = await app1.backend.invoke('getState', {});
   eq(state.cards.find((c) => c.id === 1).debt, 12345, 'importData применил долг');
   eq(state.history.length, 0, 'importData заменил историю');
+  eq(state.subscriptions[0].amount, 777, 'importData применил подписки');
 
   /* 6. Уведомления: testNotify -> notifyNow, расписание на 90 дней */
   const testRes = await app1.backend.invoke('testNotify', {});

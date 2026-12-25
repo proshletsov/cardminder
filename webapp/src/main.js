@@ -18,6 +18,9 @@ import {
   CARD_TEMPLATES,
   TEMPLATE_GROUPS,
   filterCardTemplates,
+  SUBSCRIPTION_TEMPLATES,
+  filterSubscriptionTemplates,
+  addMonthsClamped,
 } from './constants.js';
 
 import {
@@ -248,6 +251,7 @@ import {
     searchQuery: '',
     templateQuery: '',
     templateGroup: 'all',
+    subscriptionQuery: '',
     urgentOnly: false,
     offline: false,
     cachedAt: null,
@@ -3396,6 +3400,500 @@ import {
     }, 0);
   }
 
+  /* ---------------- Подписки и регулярные платежи ---------------- */
+
+  function addMonthsClampedClient(dateStr, months) {
+    return addMonthsClamped(dateStr, months);
+  }
+
+  function findSubscription(id) {
+    const list =
+      state.data && Array.isArray(state.data.subscriptions) ? state.data.subscriptions : [];
+    return (
+      list.find(function (s) {
+        return Number(s.id) === Number(id);
+      }) || null
+    );
+  }
+
+  function subscriptionPriceLabel(sub) {
+    const amount = fmtMoney(sub && sub.amount);
+    if (sub && sub.period === 'yearly') return amount + '/год';
+    if (sub && sub.period === 'days') {
+      return amount + '/' + (Number(sub.period_days) || 30) + ' дн.';
+    }
+    return amount + '/мес';
+  }
+
+  function subscriptionTemplatePriceLabel(tpl) {
+    const amount = fmtMoney(tpl && tpl.amount);
+    if (tpl && tpl.period === 'yearly') return amount + '/год';
+    if (tpl && tpl.period === 'days') {
+      return amount + '/' + (Number(tpl.period_days) || 30) + ' дн.';
+    }
+    return amount + '/мес';
+  }
+
+  function subscriptionTemplateItemsHtml(list) {
+    return list
+      .map(function (tpl) {
+        return (
+          '<button type="button" class="subscription-template-item" data-modal-action="pick-subscription-template" data-key="' +
+          esc(tpl.key) +
+          '"><span class="subscription-template-main"><b>' +
+          esc(tpl.label || tpl.name || '') +
+          '</b><span class="subscription-template-category">' +
+          esc(tpl.category || '') +
+          '</span></span><span class="subscription-template-price">' +
+          esc(subscriptionTemplatePriceLabel(tpl)) +
+          '</span></button>'
+        );
+      })
+      .join('');
+  }
+
+  function renderSubscriptionTemplateList() {
+    const listEl = modalRoot.querySelector('#subscription-template-list');
+    if (!listEl) return;
+    const list = filterSubscriptionTemplates(state.subscriptionQuery);
+    if (list.length) {
+      listEl.innerHTML = subscriptionTemplateItemsHtml(list);
+    } else {
+      listEl.innerHTML =
+        '<div class="template-empty">' +
+        '<div class="template-empty-title">Ничего не найдено</div>' +
+        '<div class="template-empty-hint">Попробуйте изменить запрос или создайте «Свою подписку».</div>' +
+        '<button type="button" class="btn btn-ghost" data-modal-action="reset-subscription-search">Сбросить поиск</button>' +
+        '</div>';
+    }
+    const clearBtn = modalRoot.querySelector('[data-modal-action="clear-subscription-search"]');
+    if (clearBtn) {
+      const hasQuery = Boolean(String(state.subscriptionQuery || '').trim());
+      clearBtn.hidden = !hasQuery;
+      clearBtn.classList.toggle('hidden', !hasQuery);
+    }
+  }
+
+  function openSubscriptionPickerModal() {
+    state.subscriptionQuery = '';
+    const html =
+      '<div class="modal-header"><div class="modal-title">🔁 Добавить подписку</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="field-hint">Выберите сервис из каталога или создайте «Свою подписку». Поиск работает по названию сервиса и категории.</div>' +
+      '<div class="template-search-wrap">' +
+      '<input id="subscription-search" class="template-search-input subscription-search-input" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Поиск по названию или категории..." aria-label="Поиск подписки" value="">' +
+      '<button type="button" class="template-search-clear" data-modal-action="clear-subscription-search" aria-label="Очистить поиск" hidden>×</button>' +
+      '</div>' +
+      '<div class="subscription-template-list" id="subscription-template-list">' +
+      subscriptionTemplateItemsHtml(SUBSCRIPTION_TEMPLATES) +
+      '</div>' +
+      '<div class="modal-actions single"><button type="button" class="btn btn-primary" data-modal-action="pick-subscription-template" data-key="custom">✏️ Своя подписка</button></div>';
+    openModal(html);
+  }
+
+  function updateSubscriptionPeriodFields() {
+    const periodEl = modalRoot.querySelector('#subscription-period');
+    const wrap = modalRoot.querySelector('#subscription-period-days-wrap');
+    if (!periodEl || !wrap) return;
+    const isDays = periodEl.value === 'days';
+    wrap.classList.toggle('hidden', !isDays);
+  }
+
+  function openSubscriptionEditModal(id, opts) {
+    const existing = id ? findSubscription(id) : null;
+    if (id && !existing) return;
+    const tpl = opts && opts.template ? opts.template : null;
+    const today = todayStr();
+    let period = existing
+      ? existing.period
+      : tpl && tpl.period
+        ? tpl.period
+        : 'monthly';
+    if (!['monthly', 'yearly', 'days'].includes(period)) period = 'monthly';
+    let periodDays = existing
+      ? existing.period_days
+      : tpl && tpl.period_days
+        ? tpl.period_days
+        : 30;
+    if (!Number.isInteger(Number(periodDays)) || Number(periodDays) < 1) periodDays = 30;
+    let nextDate = existing && existing.next_date ? existing.next_date : '';
+    if (!nextDate) {
+      nextDate =
+        period === 'yearly'
+          ? addMonthsClampedClient(today, 12)
+          : period === 'days'
+            ? addDaysClient(today, Number(periodDays) || 30)
+            : addMonthsClampedClient(today, 1);
+    }
+    const name = existing ? existing.name : tpl ? tpl.label || tpl.name || '' : '';
+    const amount = existing ? existing.amount : tpl ? tpl.amount : '';
+    const isTrial = existing ? Boolean(existing.is_trial) : false;
+    const remindDays =
+      existing && existing.remind_days != null ? existing.remind_days : 2;
+    const paused = existing ? Boolean(existing.paused) : false;
+    const owner = existing ? existing.owner || '' : '';
+    const periodOptions = [
+      ['monthly', 'Ежемесячно'],
+      ['yearly', 'Ежегодно'],
+      ['days', 'Каждые N дней'],
+    ]
+      .map(function (o) {
+        return (
+          '<option value="' +
+          o[0] +
+          '"' +
+          (period === o[0] ? ' selected' : '') +
+          '>' +
+          o[1] +
+          '</option>'
+        );
+      })
+      .join('');
+    const ownerOptions =
+      '<option value="">Без владельца</option>' +
+      ownersList()
+        .map(function (o) {
+          return (
+            '<option value="' +
+            esc(o.key) +
+            '"' +
+            (owner === o.key ? ' selected' : '') +
+            '>' +
+            esc(o.label || o.key) +
+            '</option>'
+          );
+        })
+        .join('');
+    const title = existing ? 'Редактировать подписку' : 'Новая подписка';
+    const submitLabel = existing ? '💾 Сохранить' : '➕ Добавить';
+    const html =
+      '<div class="modal-header"><div class="modal-title">' +
+      title +
+      '</div><button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<form id="subscription-form" class="modal-form" data-id="' +
+      (existing ? existing.id : '') +
+      '">' +
+      '<div class="field"><label>Название сервиса</label><input name="name" type="text" maxlength="120" required placeholder="например Яндекс Плюс" value="' +
+      esc(name) +
+      '"></div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Сумма списания, ₽</label><input name="amount" type="number" step="0.01" inputmode="decimal" min="0" required placeholder="например 399" value="' +
+      (amount === '' || amount == null ? '' : esc(amount)) +
+      '"></div>' +
+      '<div class="field"><label>Период</label><select id="subscription-period" name="period">' +
+      periodOptions +
+      '</select></div>' +
+      '</div>' +
+      '<div class="field' +
+      (period === 'days' ? '' : ' hidden') +
+      '" id="subscription-period-days-wrap"><label>Интервал, дней</label><input name="period_days" type="number" inputmode="numeric" min="1" max="36500" value="' +
+      esc(periodDays) +
+      '"><div class="field-hint">Используется для периода «Каждые N дней».</div></div>' +
+      '<div class="field-row">' +
+      '<div class="field"><label>Следующее списание / конец триала</label><input name="next_date" type="date" required value="' +
+      esc(nextDate) +
+      '"><div class="field-hint">Любой год, включая 2030+ (например, до 2031 года).</div></div>' +
+      '<div class="field"><label>Напомнить за, дней</label><input name="remind_days" type="number" inputmode="numeric" min="0" max="365" value="' +
+      esc(remindDays) +
+      '"></div>' +
+      '</div>' +
+      '<div class="field"><label>Владелец (опционально)</label><select name="owner">' +
+      ownerOptions +
+      '</select></div>' +
+      '<div class="subscription-trial-box">' +
+      '<label class="checkbox-row" for="subscription-is-trial"><input type="checkbox" id="subscription-is-trial" name="is_trial"' +
+      (isTrial ? ' checked' : '') +
+      '><span>Бесплатный пробный период (триал)</span></label>' +
+      '<div class="quick-buttons subscription-trial-quick">' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="sub-trial-1m">+1 мес</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="sub-trial-3m">+3 мес</button>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="sub-trial-custom">Свой срок / дата</button>' +
+      '</div>' +
+      '<div class="field-hint">Кнопки +1/+3 мес включают триал и ставят дату окончания от сегодня. Для долгосрочной предоплаты укажите дату в поле выше.</div>' +
+      '</div>' +
+      '<div class="checkbox-row"><input type="checkbox" id="subscription-paused" name="paused"' +
+      (paused ? ' checked' : '') +
+      '><label for="subscription-paused">На паузе</label></div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="submit" class="btn btn-primary">' +
+      submitLabel +
+      '</button></div>' +
+      '</form>';
+    openModal(html);
+  }
+
+  async function submitSubscriptionForm(form) {
+    if (state.busy) return;
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    if (!name) {
+      toast('Укажите название подписки', 'error');
+      return;
+    }
+    const amountRaw = String(fd.get('amount') == null ? '' : fd.get('amount')).trim();
+    const amount = amountRaw === '' ? 0 : parseDecimal(amountRaw);
+    if (!Number.isFinite(amount) || amount < 0) {
+      toast('Некорректная сумма подписки', 'error');
+      return;
+    }
+    const period = String(fd.get('period') || 'monthly').trim();
+    let periodDays = null;
+    if (period === 'days') {
+      const parsed = Number(String(fd.get('period_days') || '').trim());
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 36500) {
+        toast('Укажите интервал в днях (1–36500)', 'error');
+        return;
+      }
+      periodDays = parsed;
+    }
+    const nextDate = String(fd.get('next_date') || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+      toast('Укажите дату следующего списания или окончания триала', 'error');
+      return;
+    }
+    const remindRaw = String(fd.get('remind_days') || '').trim();
+    const remindDays = remindRaw === '' ? 2 : Number(remindRaw);
+    if (!Number.isInteger(remindDays) || remindDays < 0 || remindDays > 365) {
+      toast('Напомнить за: целое число дней 0–365', 'error');
+      return;
+    }
+    const payload = {
+      name: name,
+      amount: round2(amount),
+      period: period,
+      period_days: periodDays,
+      next_date: nextDate,
+      is_trial: Boolean(fd.get('is_trial')),
+      remind_days: remindDays,
+      paused: Boolean(fd.get('paused')),
+      owner: String(fd.get('owner') || '').trim(),
+    };
+    if (form.dataset.id) payload.id = Number(form.dataset.id);
+    state.busy = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSubscription', payload);
+      closeModal();
+      haptic('success');
+      toast(form.dataset.id ? '💾 Подписка обновлена' : '✅ Подписка добавлена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function advanceSubscriptionAction(id, btn) {
+    if (state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callEndpoint('advanceSubscription', { id: Number(id) });
+      const sub = res && res.subscription ? res.subscription : null;
+      haptic('success');
+      toast(
+        '🔁 Следующее списание: ' +
+          (sub && sub.next_date ? formatDateRu(sub.next_date) : '—'),
+      );
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function toggleSubscriptionPaused(id, btn) {
+    const sub = findSubscription(id);
+    if (!sub || state.busy) return;
+    state.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      await callEndpoint('saveSubscription', { id: Number(id), paused: !sub.paused });
+      haptic('success');
+      toast(sub.paused ? '▶️ Подписка возобновлена' : '⏸ Подписка на паузе');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+      if (btn) btn.disabled = false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function deleteSubscriptionAction(id) {
+    const sub = findSubscription(id);
+    if (!sub || state.busy) return;
+    if (!window.confirm('Удалить подписку «' + sub.name + '»?')) return;
+    state.busy = true;
+    try {
+      await callEndpoint('deleteSubscription', { id: Number(id) });
+      haptic('success');
+      toast('🗑 Подписка удалена');
+      await refresh();
+    } catch (err) {
+      haptic('error');
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function renderSubscriptionItem(s) {
+    const trial = Boolean(s.is_trial);
+    const paused = Boolean(s.paused);
+    const longTerm = Boolean(s.long_term);
+    const date = s.next_date ? formatDateRu(s.next_date) : '—';
+    const year = s.next_date ? String(s.next_date).slice(0, 4) : '';
+    let badge;
+    if (trial) {
+      badge =
+        '<span class="subscription-badge subscription-badge-trial">Триал до ' +
+        esc(date) +
+        ' · далее ' +
+        esc(fmtMoney(s.amount)) +
+        '</span>';
+    } else if (longTerm) {
+      badge =
+        '<span class="subscription-badge subscription-badge-long">Оплачено до ' +
+        esc(year) +
+        ' г. · далее ' +
+        esc(subscriptionPriceLabel(s)) +
+        '</span>';
+    } else {
+      badge =
+        '<span class="subscription-badge subscription-badge-regular">Следующее списание: ' +
+        esc(date) +
+        ' · ' +
+        esc(subscriptionPriceLabel(s)) +
+        '</span>';
+    }
+    const pausedBadge = paused
+      ? '<span class="subscription-badge subscription-badge-paused">⏸ На паузе</span>'
+      : '';
+    const advanceLabel = trial
+      ? '🎁 Триал завершён / Перевести в платную'
+      : '✅ Оплачено / Следующий период';
+    return (
+      '<article class="subscription-item' +
+      (paused ? ' paused' : '') +
+      (trial ? ' trial' : '') +
+      '" data-subscription-id="' +
+      esc(s.id) +
+      '">' +
+      '<div class="subscription-name">' +
+      esc(s.name) +
+      (s.owner_label
+        ? '<span class="card-owner">' + esc(s.owner_label) + '</span>'
+        : '') +
+      '</div>' +
+      '<div class="subscription-badges">' +
+      badge +
+      pausedBadge +
+      '</div>' +
+      '<div class="subscription-meta">Напомнить за ' +
+      esc(s.remind_days) +
+      ' дн. · ' +
+      esc(s.period_label || subscriptionPriceLabel(s)) +
+      '</div>' +
+      '<div class="subscription-actions">' +
+      '<button type="button" class="btn btn-ghost subscription-advance-btn" data-action="advance-subscription" data-id="' +
+      esc(s.id) +
+      '">' +
+      esc(advanceLabel) +
+      '</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="toggle-subscription-paused" data-id="' +
+      esc(s.id) +
+      '">' +
+      (paused ? '▶️ Возобновить' : '⏸ На паузу') +
+      '</button>' +
+      '<button type="button" class="btn btn-ghost" data-action="edit-subscription" data-id="' +
+      esc(s.id) +
+      '">✏️ Изменить</button>' +
+      '<button type="button" class="btn btn-ghost danger" data-action="delete-subscription" data-id="' +
+      esc(s.id) +
+      '">🗑 Удалить</button>' +
+      '</div>' +
+      '</article>'
+    );
+  }
+
+  function renderSubscriptionsSection() {
+    const d = state.data || {};
+    const list = Array.isArray(d.subscriptions) ? d.subscriptions.slice() : [];
+    const summary = d.subscription_summary || {};
+    const activeCount =
+      summary.active_count != null
+        ? summary.active_count
+        : list.filter(function (s) {
+            return !s.paused && !s.is_trial;
+          }).length;
+    const trialCount =
+      summary.trial_count != null
+        ? summary.trial_count
+        : list.filter(function (s) {
+            return !s.paused && s.is_trial;
+          }).length;
+    const longTermCount =
+      summary.long_term_count != null
+        ? summary.long_term_count
+        : list.filter(function (s) {
+            return !s.paused && !s.is_trial && s.long_term;
+          }).length;
+    const monthlyLoad =
+      summary.monthly_load != null
+        ? summary.monthly_load
+        : list.reduce(function (sum, s) {
+            return sum + (Number(s.monthly_load_contribution) || 0);
+          }, 0);
+    const mainList = list.filter(function (s) {
+      return !s.long_term;
+    });
+    const longList = list.filter(function (s) {
+      return Boolean(s.long_term);
+    });
+    const summaryText =
+      'Активных: ' +
+      activeCount +
+      ' · Триалов: ' +
+      trialCount +
+      ' · Расход в месяц: ' +
+      fmtMoney(monthlyLoad) +
+      (longTermCount ? ' · Оплачено надолго: ' + longTermCount : '');
+    let itemsHtml = mainList.map(renderSubscriptionItem).join('');
+    if (longList.length) {
+      itemsHtml +=
+        '<div class="subscription-long-term"><div class="subscription-long-term-title">Оплачено надолго · ' +
+        longList.length +
+        '</div>' +
+        longList.map(renderSubscriptionItem).join('') +
+        '</div>';
+    }
+    if (!list.length) {
+      itemsHtml =
+        '<div class="subscription-empty">Подписок пока нет — выберите сервис из каталога или создайте свою.</div>';
+    }
+    return (
+      '<section class="subscriptions-section" id="subscriptions-section" aria-label="Подписки и регулярные платежи">' +
+      '<div class="subscriptions-head">' +
+      '<div><div class="section-title">🔁 Подписки</div>' +
+      '<div class="field-hint" id="subscriptions-summary">' +
+      esc(summaryText) +
+      '</div></div>' +
+      '<button type="button" class="btn btn-primary subscriptions-add-btn" data-action="add-subscription">+ Подписка</button>' +
+      '</div>' +
+      itemsHtml +
+      '</section>'
+    );
+  }
+
   function renderPaymentsHtml() {
     const d = state.data;
     const cards = d.cards || [];
@@ -3499,7 +3997,8 @@ import {
       '<div class="cards-grid">' +
       cardsHtml +
       '<button type="button" class="btn btn-add" data-action="add-card">+ Добавить карту</button>' +
-      '</div>'
+      '</div>' +
+      renderSubscriptionsSection()
     );
   }
 
@@ -4091,6 +4590,7 @@ import {
     const log = Array.isArray(d.notification_log) ? d.notification_log : [];
     const kindLabels = {
       payment: 'Платёж',
+      subscription: 'Подписка',
       limit: 'Лимит',
       min_payment: 'Мин. платёж',
       report: 'Отчёт',
@@ -4104,6 +4604,7 @@ import {
     });
     const icons = {
       payment: '💰',
+      subscription: '🔁',
       limit: '💳',
       min_payment: '🧮',
       report: '📊',
@@ -4125,7 +4626,9 @@ import {
             return (
               '<div class="history-item"><div><div class="h-name">' +
               esc(kindLabels[entry.kind] || entry.kind || 'Уведомление') +
-              (entry.card_name ? ' · ' + esc(entry.card_name) : '') +
+              (entry.card_name || entry.subscription_name
+                ? ' · ' + esc(entry.card_name || entry.subscription_name)
+                : '') +
               '</div><div class="h-meta">' +
               esc(metaParts.join(' · ')) +
               '</div></div><span class="log-status ' +
@@ -4169,9 +4672,10 @@ import {
         const itemsHtml = g.items
           .map(function (ev) {
             const icon = icons[ev.kind] || '🔔';
+            const eventName = ev.card_name || ev.subscription_name || '';
             const parts = [];
-            if (ev.card_name) {
-              parts.push(esc(ev.card_name));
+            if (eventName) {
+              parts.push(esc(eventName));
               if (ev.owner_label) parts.push(esc(ev.owner_label));
             }
             if (ev.amount != null) parts.push(fmtMoney(ev.amount));
@@ -5893,6 +6397,16 @@ import {
       openEditModal(Number(btn.dataset.id), { focusField: 'grace_days' });
     } else if (action === 'add-card') {
       openTemplatePickerModal();
+    } else if (action === 'add-subscription') {
+      openSubscriptionPickerModal();
+    } else if (action === 'edit-subscription') {
+      openSubscriptionEditModal(Number(btn.dataset.id));
+    } else if (action === 'advance-subscription') {
+      advanceSubscriptionAction(Number(btn.dataset.id), btn);
+    } else if (action === 'toggle-subscription-paused') {
+      toggleSubscriptionPaused(Number(btn.dataset.id), btn);
+    } else if (action === 'delete-subscription') {
+      deleteSubscriptionAction(Number(btn.dataset.id));
     } else if (action === 'kubyshka-quick') {
       quickKubyshka(Number(btn.dataset.id));
     } else if (action === 'save-savings') {
@@ -5972,6 +6486,54 @@ import {
     } else if (action === 'close-onboarding') {
       markOnboardingSeen();
       closeModal();
+    } else if (action === 'pick-subscription-template') {
+      const key = el.dataset.key;
+      if (key === 'custom') {
+        openSubscriptionEditModal(null, {});
+      } else {
+        const tpl = SUBSCRIPTION_TEMPLATES.find(function (t) {
+          return t.key === key;
+        }) || null;
+        openSubscriptionEditModal(null, tpl ? { template: tpl } : {});
+      }
+    } else if (action === 'clear-subscription-search') {
+      state.subscriptionQuery = '';
+      const input = modalRoot.querySelector('#subscription-search');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      renderSubscriptionTemplateList();
+      haptic('selection');
+    } else if (action === 'reset-subscription-search') {
+      state.subscriptionQuery = '';
+      const input = modalRoot.querySelector('#subscription-search');
+      if (input) input.value = '';
+      renderSubscriptionTemplateList();
+      haptic('selection');
+    } else if (action === 'sub-trial-1m' || action === 'sub-trial-3m') {
+      const form = modalRoot.querySelector('#subscription-form');
+      if (!form) return;
+      const check = modalRoot.querySelector('#subscription-is-trial');
+      if (check) check.checked = true;
+      const dateInput = modalRoot.querySelector('input[name="next_date"]');
+      if (dateInput) {
+        dateInput.value = addMonthsClampedClient(todayStr(), action === 'sub-trial-3m' ? 3 : 1);
+      }
+      haptic('selection');
+    } else if (action === 'sub-trial-custom') {
+      const check = modalRoot.querySelector('#subscription-is-trial');
+      if (check) check.checked = true;
+      const dateInput = modalRoot.querySelector('input[name="next_date"]');
+      if (dateInput) {
+        dateInput.focus();
+        try {
+          dateInput.showPicker && dateInput.showPicker();
+        } catch (err) {
+          debugLog('handleModalClick', err);
+        }
+      }
+      haptic('selection');
     } else if (action === 'remove-row') {
       const row = el.closest('.dated-row');
       if (row) row.remove();
@@ -6196,6 +6758,9 @@ import {
     if (target && target.id === 'template-search') {
       state.templateQuery = target.value || '';
       renderTemplateList();
+    } else if (target && target.id === 'subscription-search') {
+      state.subscriptionQuery = target.value || '';
+      renderSubscriptionTemplateList();
     }
   }
 
@@ -6207,6 +6772,9 @@ import {
     }
     if (target && target.id === 'card-type') {
       updateTypeFields();
+    }
+    if (target && target.id === 'subscription-period') {
+      updateSubscriptionPeriodFields();
     }
   }
 
@@ -6222,6 +6790,9 @@ import {
     } else if (form.id === 'quick-form') {
       e.preventDefault();
       submitQuickEditForm(form);
+    } else if (form.id === 'subscription-form') {
+      e.preventDefault();
+      submitSubscriptionForm(form);
     } else if (form.id === 'card-form') {
       e.preventDefault();
       submitCardForm(form);

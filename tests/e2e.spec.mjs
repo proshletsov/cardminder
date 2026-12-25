@@ -4,6 +4,7 @@
 // Запуск: npm run test:e2e (собирает dist-pwa и поднимает локальный сервер).
 
 import { test, expect } from '@playwright/test';
+import { addMonthsClamped } from '../webapp/src/constants.js';
 
 const PASSPHRASE = 'test-passphrase-123';
 
@@ -356,4 +357,115 @@ test('Google Диск: блок в «Бэкап» и статическая ст
   await page.click('#manual-parse');
   await expect(page.locator('#result-value')).toHaveValue('4/E2E-CODE');
   await expect(page.locator('#result-label')).toContainText('Код авторизации');
+});
+
+test('Подписки: каталог, поиск, триал +1/+3 мес, долгосрочная 2031 и сводка', async ({
+  page,
+}) => {
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  const onboardOk = page.getByRole('button', { name: 'Понятно, начать' });
+  await expect(onboardOk).toBeVisible({ timeout: 25000 });
+  await onboardOk.click();
+
+  const section = page.locator('#subscriptions-section');
+  await expect(section).toBeVisible({ timeout: 15000 });
+  await expect(section).toContainText('Подписки');
+  await expect(section).toContainText('Расход в месяц');
+  await expect(section.locator('[data-action="add-subscription"]')).toBeVisible();
+
+  // Пикер: живой поиск по названию/категории, 16px на iOS, «Своя подписка».
+  await page.click('[data-action="add-subscription"]');
+  const search = page.locator('#subscription-search');
+  await expect(search).toBeVisible();
+  const searchFontSize = await search.evaluate(function (el) {
+    return parseFloat(getComputedStyle(el).fontSize);
+  });
+  expect(searchFontSize).toBeGreaterThanOrEqual(16);
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' })).toBeVisible();
+  await expect(
+    page.locator('[data-modal-action="pick-subscription-template"][data-key="custom"]'),
+  ).toContainText('Своя подписка');
+
+  await search.fill('кино');
+  await expect(page.locator('.subscription-template-item', { hasText: 'Кинопоиск' })).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toHaveCount(0);
+  await search.fill('ии');
+  await expect(page.locator('.subscription-template-item', { hasText: 'ChatGPT Plus' })).toBeVisible();
+  await expect(page.locator('.subscription-template-item', { hasText: 'Кинопоиск' })).toHaveCount(0);
+  await page.fill('#subscription-search', 'несуществующийсервис');
+  await expect(page.locator('.subscription-template-list .template-empty')).toContainText('Ничего не найдено');
+  await page.click('[data-modal-action="reset-subscription-search"]');
+  await expect(search).toHaveValue('');
+  await expect(page.locator('.subscription-template-item', { hasText: 'Яндекс Плюс' })).toBeVisible();
+
+  // Создание из шаблона с триалом +1 мес.
+  await search.fill('chatgpt');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="chatgpt_plus"]');
+  await expect(page.locator('#subscription-form')).toBeVisible();
+  await expect(page.locator('#subscription-form input[name="name"]')).toHaveValue('ChatGPT Plus');
+  await expect(page.locator('#subscription-form input[name="amount"]')).toHaveValue('2000');
+  const overflow = await page.evaluate(function () {
+    return document.documentElement.scrollWidth - window.innerWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+  const today = await page.evaluate(function () {
+    return new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  });
+  await page.click('[data-modal-action="sub-trial-1m"]');
+  await expect(page.locator('#subscription-is-trial')).toBeChecked();
+  await expect(page.locator('#subscription-form input[name="next_date"]')).toHaveValue(
+    addMonthsClamped(today, 1),
+  );
+  await page.click('[data-modal-action="sub-trial-3m"]');
+  await expect(page.locator('#subscription-form input[name="next_date"]')).toHaveValue(
+    addMonthsClamped(today, 3),
+  );
+  await page.click('[data-modal-action="sub-trial-1m"]');
+  // Для проверки перехода в платную ставим близкую дату окончания триала,
+  // чтобы следующее списание гарантированно осталось в пределах 60 дней.
+  const inDays = function (dateStr, days) {
+    const d = new Date(dateStr + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+  await page.fill('#subscription-form input[name="next_date"]', inDays(today, 3));
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+  await expect(section).toContainText('ChatGPT Plus');
+  await expect(section.locator('.subscription-item').first()).toContainText('Триал до');
+  await expect(section.locator('.subscription-item').first()).toContainText('далее 2 000 ₽');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Триалов: 1');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 0 ₽');
+
+  // Перевод триала в платную.
+  await page.click('[data-action="advance-subscription"]');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Триалов: 0', {
+    timeout: 15000,
+  });
+  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 2 000 ₽');
+  await expect(section.locator('.subscription-badge-trial')).toHaveCount(0);
+
+  // Своя долгосрочная подписка до 2031 года.
+  await page.click('[data-action="add-subscription"]');
+  await page.click('[data-modal-action="pick-subscription-template"][data-key="custom"]');
+  await expect(page.locator('#subscription-form')).toBeVisible();
+  await page.fill('#subscription-form input[name="name"]', 'Долгая подписка');
+  await page.fill('#subscription-form input[name="amount"]', '5999');
+  await page.selectOption('#subscription-period', 'yearly');
+  await page.fill('#subscription-form input[name="next_date"]', '2031-05-01');
+  await page.click('#subscription-form button[type="submit"]');
+  await expect(page.locator('#subscription-form')).toHaveCount(0);
+  await expect(section).toContainText('Долгая подписка');
+  await expect(section.locator('.subscription-badge-long')).toContainText(
+    'Оплачено до 2031 г. · далее 5 999 ₽/год',
+  );
+  await expect(section.locator('.subscription-long-term')).toContainText('Оплачено надолго');
+  await expect(section.locator('#subscriptions-summary')).toContainText('Оплачено надолго: 1');
+  // Долгосрочная предоплата не завышает расход в месяц.
+  await expect(section.locator('#subscriptions-summary')).toContainText('Расход в месяц: 2 000 ₽');
 });

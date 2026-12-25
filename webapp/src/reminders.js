@@ -86,11 +86,25 @@ export function buildNeutralReminders(data, nowMs = Date.now()) {
     // Фолбэк, если таймлайн ещё не пришёл: только даты дедлайнов, 10:00 МСК.
     const cards = Array.isArray(data && data.cards) ? data.cards : [];
     cards.forEach(function (card) {
-      if (card && card.active && card.due_date_effective) {
+      if (card && card.paused !== true && card.active && card.due_date_effective) {
         add(card.due_date_effective, '10:00');
       }
     });
   }
+  // Даты подписок: только дата/время, без названий сервисов и сумм.
+  const subscriptions = Array.isArray(data && data.subscriptions) ? data.subscriptions : [];
+  subscriptions.forEach(function (sub) {
+    if (!sub || sub.paused) return;
+    const nextDate = String(sub.next_date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) return;
+    const remindRaw = Number(sub.remind_days);
+    const remindDays =
+      Number.isInteger(remindRaw) && remindRaw >= 0 && remindRaw <= 365 ? remindRaw : 2;
+    const p = /^(\d{4})-(\d{2})-(\d{2})$/.exec(nextDate);
+    const base = Date.UTC(Number(p[1]), Number(p[2]) - 1, Number(p[3])) - remindDays * 86400000;
+    const notifyDate = new Date(base).toISOString().slice(0, 10);
+    add(notifyDate, '10:00');
+  });
   return Array.from(byId.values()).sort(function (a, b) {
     return a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   });

@@ -9,6 +9,9 @@ import { exportBackupFile, exportIcsFile } from './exports.js';
 
 import getState from '../tgcloud/endpoints/getState.js';
 import saveCard from '../tgcloud/endpoints/saveCard.js';
+import saveSubscription from '../tgcloud/endpoints/saveSubscription.js';
+import deleteSubscription from '../tgcloud/endpoints/deleteSubscription.js';
+import advanceSubscription from '../tgcloud/endpoints/advanceSubscription.js';
 import payCard from '../tgcloud/endpoints/payCard.js';
 import addSpending from '../tgcloud/endpoints/addSpending.js';
 import quickEdit from '../tgcloud/endpoints/quickEdit.js';
@@ -25,6 +28,9 @@ import exportIcs from '../tgcloud/endpoints/exportIcs.js';
 const handlers = {
   getState,
   saveCard,
+  saveSubscription,
+  deleteSubscription,
+  advanceSubscription,
   payCard,
   addSpending,
   quickEdit,

@@ -5,6 +5,7 @@ import { formatMoney } from './format.js';
 
 const KIND_LABELS = {
   payment: 'Платёж',
+  subscription: 'Подписка',
   limit: 'Лимит',
   min_payment: 'Мин. платёж',
   report: 'Отчёт по доходности',
@@ -12,6 +13,7 @@ const KIND_LABELS = {
 
 const KIND_ICONS = {
   payment: '💰',
+  subscription: '🔁',
   limit: '💳',
   min_payment: '🧮',
   report: '📊',
@@ -90,16 +92,24 @@ export function buildIcs(events, today, calendarName = 'CardMinder — увед�
     const nextDt = compactDate(addDays(ev.date, 1));
     const kindLabel = KIND_LABELS[ev.kind] || ev.kind || 'Уведомление';
     const icon = KIND_ICONS[ev.kind] || '🔔';
+    const eventName = ev.card_name || ev.subscription_name || '';
+    const isSubscription = ev.kind === 'subscription' || ev.subscription_id != null;
     const summaryParts = [kindLabel];
-    if (ev.card_name) summaryParts.push(ev.card_name);
+    if (eventName) summaryParts.push(eventName);
     if (ev.amount != null) summaryParts.push(formatMoney(ev.amount));
     const summary = `${icon} ${summaryParts.join(' · ')}`;
     const descParts = [ev.title || kindLabel];
-    if (ev.card_name) descParts.push(`Карта: ${ev.card_name}${ev.owner_label ? ' (' + ev.owner_label + ')' : ''}`);
+    if (eventName) {
+      descParts.push(
+        `${isSubscription ? 'Подписка' : 'Карта'}: ${eventName}${ev.owner_label ? ' (' + ev.owner_label + ')' : ''}`,
+      );
+    }
     if (ev.amount != null) descParts.push(`Сумма: ${formatMoney(ev.amount)}`);
-    if (ev.due_date) descParts.push(`Дедлайн: ${formatDateRu(ev.due_date)}`);
+    const dateLabel = ev.due_date || ev.next_date || '';
+    if (dateLabel) descParts.push(`${isSubscription ? 'Дата' : 'Дедлайн'}: ${formatDateRu(dateLabel)}`);
     descParts.push(`Время уведомления: ${ev.time_msk || '10:00'} МСК`);
-    const uid = `cardminder-${dt}-${ev.kind || 'event'}-${ev.card_id != null ? ev.card_id : 'all'}-${idx}@cardminder`;
+    const entityId = ev.card_id != null ? ev.card_id : ev.subscription_id != null ? 'sub-' + ev.subscription_id : 'all';
+    const uid = `cardminder-${dt}-${ev.kind || 'event'}-${entityId}-${idx}@cardminder`;
     lines.push('BEGIN:VEVENT');
     lines.push(`UID:${uid}`);
     lines.push(`DTSTAMP:${compactDate(today)}T000000Z`);

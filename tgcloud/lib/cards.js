@@ -31,6 +31,8 @@ import {
   ensureSeeded,
   saveCards,
   mutateCards,
+  saveSubscriptions,
+  mutateSubscriptions,
   getSettings,
   mutateSettings,
   saveSettings,
@@ -63,6 +65,8 @@ export const OWNER_KEYS = DEFAULT_OWNERS.map((o) => o.key);
 const CASH_ALLOWANCE_CHANNELS = ['atm', 'transfer', 'both'];
 const CASH_ALLOWANCE_RESET = ['calendar', 'billing'];
 const CASH_OPERATION_TYPES = ['purchase', 'atm', 'transfer'];
+export const SUBSCRIPTION_PERIODS = ['monthly', 'yearly', 'days'];
+export const SUBSCRIPTION_REMIND_DEFAULT = 2;
 
 function isEndOfMonthType(type) {
   return type === 'end_of_month_offset' || type === 'end_of_month';
@@ -964,7 +968,7 @@ export function buildCashGapForecast(cards, today, savings, days = 7) {
 
 /* ---------------- Временная шкала уведомлений ---------------- */
 
-const TIMELINE_KIND_ORDER = { payment: 0, limit: 1, min_payment: 2, report: 3 };
+const TIMELINE_KIND_ORDER = { payment: 0, subscription: 1, limit: 2, min_payment: 3, report: 4 };
 
 function monthlyDates(today, day, horizonEnd, maxMonths = 6) {
   const p = parseDateOnly(today);
@@ -984,7 +988,7 @@ function monthlyDates(today, day, horizonEnd, maxMonths = 6) {
  * Все уведомления, которые пришлёт cron на ближайшие horizonDays дней
  * (включая сегодня), в виде отсортированной временной шкалы.
  */
-export function buildNotificationTimeline(cards, today, horizonDays = 90, settings = {}) {
+export function buildNotificationTimeline(cards, today, horizonDays = 90, settings = {}, subscriptions = []) {
   const horizonEnd = addDays(today, horizonDays);
   const pToday = parseDateOnly(today);
   if (!pToday || !horizonEnd) return [];
@@ -1128,6 +1132,51 @@ export function buildNotificationTimeline(cards, today, horizonDays = 90, settin
     }
   }
 
+  // 3b. Подписки: напоминание за remind_days до следующего списания/окончания триала.
+  //     Долгосрочные (2031 и т.п.) не попадают в текущий горизонт, но сработают позже.
+  for (const sub of Array.isArray(subscriptions) ? subscriptions : []) {
+    if (!sub || sub.paused || !isValidDateOnly(sub.next_date)) continue;
+    const remindRaw = Number(sub.remind_days);
+    const remindDays =
+      Number.isInteger(remindRaw) && remindRaw >= 0 && remindRaw <= 365
+        ? remindRaw
+        : SUBSCRIPTION_REMIND_DEFAULT;
+    const period = SUBSCRIPTION_PERIODS.includes(sub.period) ? sub.period : 'monthly';
+    const periodDays = period === 'days' ? parseIntInRange(sub.period_days, 1, 36500) : null;
+    const occurrences = [];
+    if (sub.is_trial) {
+      if (sub.next_date >= today && sub.next_date <= horizonEnd) occurrences.push(sub.next_date);
+    } else {
+      let cursor = sub.next_date;
+      let guard = 0;
+      while (cursor && cursor <= horizonEnd && guard < 400) {
+        if (cursor >= today) occurrences.push(cursor);
+        const next = nextSubscriptionDate(cursor, period, periodDays);
+        if (!next || next <= cursor) break;
+        cursor = next;
+        guard++;
+      }
+    }
+    for (const occDate of occurrences) {
+      let notifyDate = addDays(occDate, -remindDays);
+      if (!notifyDate) continue;
+      if (notifyDate < today && occDate >= today) notifyDate = today;
+      if (notifyDate < today || notifyDate > horizonEnd) continue;
+      addEvent(notifyDate, 'subscription', {
+        subscription_id: sub.id,
+        subscription_name: sub.name,
+        owner: sub.owner || '',
+        owner_label: sub.owner_label || '',
+        tag: `sub:${sub.id}:${occDate}:${sub.is_trial ? 'trial' : 'paid'}`,
+        title: sub.is_trial
+          ? 'Окончание пробного периода подписки'
+          : 'Списание за подписку',
+        amount: round2(sub.amount),
+        next_date: occDate,
+      });
+    }
+  }
+
   // 4. Ежемесячный отчёт по доходности за 2 дня до конца месяца.
   if (settings.report_enabled !== false) {
     for (let i = 0; i < 24; i++) {
@@ -1152,7 +1201,9 @@ export function buildNotificationTimeline(cards, today, horizonDays = 90, settin
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
     const ko = (TIMELINE_KIND_ORDER[a.kind] ?? 9) - (TIMELINE_KIND_ORDER[b.kind] ?? 9);
     if (ko !== 0) return ko;
-    return (Number(a.card_id) || 0) - (Number(b.card_id) || 0);
+    const aid = Number(a.card_id || a.subscription_id) || 0;
+    const bid = Number(b.card_id || b.subscription_id) || 0;
+    return aid - bid;
   });
   return events.slice(0, 500);
 }
@@ -1163,16 +1214,29 @@ export async function buildState() {
   const owners = await loadOwners();
   const today = mskDateString();
   const synced = await syncFixedCycleStatements(today);
-  const { settings, savings_history: savingsHistory } = await ensureSeeded();
+  const { settings, savings_history: savingsHistory, subscriptions: rawSubscriptions } =
+    await ensureSeeded();
   const cards = synced && Array.isArray(synced.cards) ? synced.cards : await ensureSeeded().then((s) => s.cards);
   const history = await getRecentHistory(60);
   const enriched = sortCardsForUi(cards.map((c) => enrichCard(c, today)));
+  const subscriptions = (Array.isArray(rawSubscriptions) ? rawSubscriptions : [])
+    .filter((s) => s && typeof s === 'object')
+    .map((s) => enrichSubscription(s, today))
+    .sort((a, b) => {
+      if (a.next_date && b.next_date && a.next_date !== b.next_date) {
+        return a.next_date < b.next_date ? -1 : 1;
+      }
+      if (a.next_date && !b.next_date) return -1;
+      if (!a.next_date && b.next_date) return 1;
+      return Number(a.id) - Number(b.id);
+    });
+  const subscriptionSummary = computeSubscriptionSummary(subscriptions);
   const totals = computeTotals(cards);
   const savings = computeSavings(totals.total, settings, today);
   const notificationTimelines = {
-    d30: buildNotificationTimeline(enriched, today, 30, settings),
-    d90: buildNotificationTimeline(enriched, today, 90, settings),
-    d180: buildNotificationTimeline(enriched, today, 180, settings),
+    d30: buildNotificationTimeline(enriched, today, 30, settings, subscriptions),
+    d90: buildNotificationTimeline(enriched, today, 90, settings, subscriptions),
+    d180: buildNotificationTimeline(enriched, today, 180, settings, subscriptions),
   };
   const notificationTimeline = notificationTimelines.d90;
   const paymentCalendar = buildPaymentCalendar(enriched, today, 4);
@@ -1185,6 +1249,8 @@ export async function buildState() {
   return {
     today,
     cards: enriched,
+    subscriptions,
+    subscription_summary: subscriptionSummary,
     settings,
     history: history.slice(0, 60),
     savings_history: sortedSavingsHistory,
@@ -1773,6 +1839,324 @@ export async function saveCard(rawInput) {
   });
 }
 
+function parseBoolFlag(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (text === 'true' || text === '1' || text === 'on' || text === 'yes') return true;
+    if (text === 'false' || text === '0' || text === 'off' || text === 'no') return false;
+  }
+  return Boolean(value);
+}
+
+export function nextSubscriptionDate(dateStr, period, periodDays) {
+  const p = parseDateOnly(dateStr);
+  if (!p) return null;
+  if (period === 'monthly') return addMonthsClampedDate(dateStr, 1);
+  if (period === 'yearly') return addMonthsClampedDate(dateStr, 12);
+  if (period === 'days') {
+    const days = parseIntInRange(periodDays, 1, 36500);
+    if (!days) return null;
+    return addDays(dateStr, days);
+  }
+  return null;
+}
+
+function normalizeSubscriptionOwner(value, ownerMap) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) return '';
+  const map = ownerMap || currentOwnerLabels;
+  if (!Object.prototype.hasOwnProperty.call(map, raw)) {
+    throw bad('Неизвестный владелец подписки', 'INVALID_OWNER');
+  }
+  return raw;
+}
+
+function normalizeSubscriptionRecord(rawInput, existing, today, ownerMap) {
+  const input = asRecord(rawInput);
+
+  let name = existing ? String(existing.name || '') : '';
+  if (hasOwn(input, 'name')) name = String(input.name == null ? '' : input.name).trim();
+  if (!name) throw bad('Укажите название подписки', 'INVALID_NAME');
+  if (name.length > 120) throw bad('Название подписки слишком длинное', 'INVALID_NAME');
+
+  let amount = existing ? round2(existing.amount) : 0;
+  if (!Number.isFinite(amount) || amount < 0) amount = 0;
+  if (hasOwn(input, 'amount')) {
+    const parsed = parseAmount(input.amount);
+    if (parsed === null) throw bad('Некорректная сумма подписки', 'INVALID_AMOUNT');
+    amount = parsed;
+  }
+
+  let period =
+    existing && SUBSCRIPTION_PERIODS.includes(existing.period) ? existing.period : 'monthly';
+  if (hasOwn(input, 'period')) {
+    const raw = String(input.period == null ? '' : input.period).trim();
+    if (!SUBSCRIPTION_PERIODS.includes(raw)) {
+      throw bad('Период подписки: monthly, yearly или days', 'INVALID_PERIOD');
+    }
+    period = raw;
+  }
+
+  let periodDays =
+    period === 'days' ? parseIntInRange(existing && existing.period_days, 1, 36500) : null;
+  if (period === 'days') {
+    if (hasOwn(input, 'period_days') || !existing) {
+      const parsed = hasOwn(input, 'period_days')
+        ? parseIntInRange(input.period_days, 1, 36500)
+        : null;
+      if (!parsed) throw bad('Укажите интервал в днях (1–36500)', 'INVALID_PERIOD_DAYS');
+      periodDays = parsed;
+    }
+    if (!periodDays) throw bad('Укажите интервал в днях (1–36500)', 'INVALID_PERIOD_DAYS');
+  } else {
+    periodDays = null;
+  }
+
+  let nextDate = existing ? String(existing.next_date || '') : '';
+  if (hasOwn(input, 'next_date')) {
+    nextDate = String(input.next_date == null ? '' : input.next_date).trim();
+  }
+  if (!isValidDateOnly(nextDate)) {
+    throw bad('Укажите корректную дату следующего списания/окончания триала', 'INVALID_DATE');
+  }
+
+  let isTrial = existing ? Boolean(existing.is_trial) : false;
+  if (hasOwn(input, 'is_trial')) isTrial = parseBoolFlag(input.is_trial, false);
+
+  let remindDays =
+    existing &&
+    Number.isInteger(Number(existing.remind_days)) &&
+    Number(existing.remind_days) >= 0 &&
+    Number(existing.remind_days) <= 365
+      ? Number(existing.remind_days)
+      : SUBSCRIPTION_REMIND_DEFAULT;
+  if (hasOwn(input, 'remind_days')) {
+    const raw = input.remind_days;
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const parsed = parseIntInRange(raw, 0, 365);
+      if (parsed === null) throw bad('Напомнить за: целое число дней 0–365', 'INVALID_REMIND_DAYS');
+      remindDays = parsed;
+    } else if (!existing) {
+      remindDays = SUBSCRIPTION_REMIND_DEFAULT;
+    }
+  }
+
+  let paused = existing ? Boolean(existing.paused) : false;
+  if (hasOwn(input, 'paused')) paused = parseBoolFlag(input.paused, false);
+
+  let owner = existing ? String(existing.owner || '') : '';
+  if (hasOwn(input, 'owner')) owner = normalizeSubscriptionOwner(input.owner, ownerMap);
+
+  let id = existing && Number.isInteger(Number(existing.id)) ? Number(existing.id) : null;
+  if (hasOwn(input, 'id') && input.id !== null && input.id !== undefined && input.id !== '') {
+    const parsedId = Number(input.id);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      throw bad('Некорректный id подписки', 'INVALID_ID');
+    }
+    id = parsedId;
+  }
+
+  return {
+    id,
+    name,
+    amount: round2(amount),
+    period,
+    period_days: periodDays,
+    next_date: nextDate,
+    is_trial: isTrial,
+    remind_days: remindDays,
+    paused,
+    owner,
+  };
+}
+
+export function enrichSubscription(subscription, today) {
+  const s = asRecord(subscription);
+  const amount = round2(s.amount);
+  const period = SUBSCRIPTION_PERIODS.includes(s.period) ? s.period : 'monthly';
+  const periodDays =
+    period === 'days' ? parseIntInRange(s.period_days, 1, 36500) || 30 : null;
+  const nextDate = isValidDateOnly(s.next_date) ? s.next_date : null;
+  const daysLeft = nextDate ? daysBetween(today, nextDate) : null;
+  const isTrial = Boolean(s.is_trial);
+  const paused = Boolean(s.paused);
+  const longTerm = !isTrial && daysLeft !== null && daysLeft > 60;
+
+  let monthlyEquivalent = 0;
+  if (!isTrial) {
+    if (period === 'monthly') monthlyEquivalent = amount;
+    else if (period === 'yearly') monthlyEquivalent = round2(amount / 12);
+    else if (period === 'days' && periodDays > 0) {
+      monthlyEquivalent = round2((amount * 30) / periodDays);
+    }
+  }
+  const countsInMonthlyLoad = !paused && !isTrial && !longTerm;
+  const periodLabel =
+    period === 'monthly'
+      ? 'в месяц'
+      : period === 'yearly'
+        ? 'в год'
+        : `каждые ${periodDays} дн.`;
+
+  return {
+    ...s,
+    id: Number(s.id),
+    name: String(s.name || ''),
+    amount,
+    period,
+    period_days: periodDays,
+    next_date: nextDate,
+    is_trial: isTrial,
+    remind_days: Number.isInteger(Number(s.remind_days))
+      ? Number(s.remind_days)
+      : SUBSCRIPTION_REMIND_DEFAULT,
+    paused,
+    owner: String(s.owner || ''),
+    owner_label: s.owner ? currentOwnerLabels[s.owner] || String(s.owner) : '',
+    days_left: daysLeft,
+    long_term: longTerm,
+    monthly_equivalent: monthlyEquivalent,
+    monthly_load_contribution: countsInMonthlyLoad ? monthlyEquivalent : 0,
+    counts_in_monthly_load: countsInMonthlyLoad,
+    period_label: periodLabel,
+    next_date_label: nextDate ? formatDateRu(nextDate) : '—',
+  };
+}
+
+export function computeSubscriptionSummary(subscriptions) {
+  const list = Array.isArray(subscriptions) ? subscriptions : [];
+  let active = 0;
+  let trials = 0;
+  let paused = 0;
+  let longTerm = 0;
+  let monthlyLoad = 0;
+  let longTermTotal = 0;
+  for (const raw of list) {
+    const s = raw && typeof raw === 'object' ? raw : null;
+    if (!s) continue;
+    if (s.paused) {
+      paused++;
+      continue;
+    }
+    if (s.is_trial) {
+      trials++;
+      continue;
+    }
+    active++;
+    if (s.long_term || (s.days_left !== null && s.days_left !== undefined && s.days_left > 60)) {
+      longTerm++;
+      longTermTotal += Number(s.amount) || 0;
+    } else {
+      monthlyLoad += Number(s.monthly_equivalent) || 0;
+    }
+  }
+  return {
+    total: list.length,
+    active_count: active,
+    trial_count: trials,
+    paused_count: paused,
+    long_term_count: longTerm,
+    monthly_load: round2(monthlyLoad),
+    long_term_total: round2(longTermTotal),
+  };
+}
+
+export async function saveSubscription(rawInput) {
+  await loadOwners();
+  const input = asRecord(rawInput);
+  const today = mskDateString();
+  const inputId =
+    input.id !== undefined && input.id !== null && input.id !== '' ? Number(input.id) : null;
+  if (inputId !== null && (!Number.isInteger(inputId) || inputId <= 0)) {
+    throw bad('Некорректный id подписки', 'INVALID_ID');
+  }
+  return mutateSubscriptions((subscriptions) => {
+    const existing = inputId != null
+      ? subscriptions.find((s) => s && Number(s.id) === inputId)
+      : null;
+    if (inputId != null && !existing) throw bad('Подписка не найдена', 'NOT_FOUND');
+    const base = normalizeSubscriptionRecord(input, existing, today, currentOwnerLabels);
+    let maxId = 0;
+    for (const s of subscriptions) {
+      const idNum = Number(s && s.id);
+      if (Number.isInteger(idNum) && idNum > maxId) maxId = idNum;
+    }
+    if (existing) {
+      base.id = existing.id;
+      const idx = subscriptions.findIndex((s) => s && Number(s.id) === inputId);
+      subscriptions[idx] = base;
+    } else {
+      base.id = maxId + 1;
+      subscriptions.push(base);
+    }
+    return {
+      nextSubscriptions: subscriptions,
+      result: {
+        ok: true,
+        id: base.id,
+        subscription: enrichSubscription(base, today),
+      },
+    };
+  });
+}
+
+export async function deleteSubscription(rawInput) {
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isInteger(id) || id <= 0) throw bad('Не указан id подписки', 'INVALID_ID');
+  return mutateSubscriptions((subscriptions) => {
+    const idx = subscriptions.findIndex((s) => s && Number(s.id) === id);
+    if (idx < 0) throw bad('Подписка не найдена', 'NOT_FOUND');
+    const nextSubscriptions = subscriptions.filter((_, i) => i !== idx);
+    return { nextSubscriptions, result: { ok: true, deleted: true, id } };
+  });
+}
+
+export async function advanceSubscription(rawInput) {
+  await loadOwners();
+  const input = asRecord(rawInput);
+  const id = Number(input.id);
+  if (!Number.isInteger(id) || id <= 0) throw bad('Не указан id подписки', 'INVALID_ID');
+  const today = mskDateString();
+  return mutateSubscriptions((subscriptions) => {
+    const idx = subscriptions.findIndex((s) => s && Number(s.id) === id);
+    if (idx < 0) throw bad('Подписка не найдена', 'NOT_FOUND');
+    const existing = subscriptions[idx];
+    const normalized = normalizeSubscriptionRecord({}, existing, today, currentOwnerLabels);
+    let nextDate;
+    if (normalized.is_trial) {
+      const base = isValidDateOnly(normalized.next_date) ? normalized.next_date : today;
+      if (base >= today) {
+        nextDate = nextSubscriptionDate(base, normalized.period, normalized.period_days);
+      } else {
+        // Триал уже закончился — оставляем платной с текущей даты.
+        nextDate = today;
+      }
+      if (!nextDate) {
+        nextDate = nextSubscriptionDate(today, normalized.period, normalized.period_days) || today;
+      }
+      normalized.is_trial = false;
+      normalized.next_date = nextDate;
+    } else {
+      const base = isValidDateOnly(normalized.next_date) ? normalized.next_date : today;
+      nextDate = nextSubscriptionDate(base, normalized.period, normalized.period_days);
+      if (!nextDate) throw bad('Не удалось рассчитать следующую дату подписки', 'INVALID_PERIOD');
+      normalized.next_date = nextDate;
+    }
+    normalized.id = existing.id;
+    subscriptions[idx] = normalized;
+    return {
+      nextSubscriptions: subscriptions,
+      result: {
+        ok: true,
+        id: existing.id,
+        subscription: enrichSubscription(normalized, today),
+      },
+    };
+  });
+}
+
 export async function deleteCard(rawInput) {
   await loadOwners();
   const input = asRecord(rawInput);
@@ -2337,13 +2721,15 @@ export async function updateOwners(rawInput) {
 
 export async function buildBackup() {
   const owners = await loadOwners();
-  const { cards, settings, savings_history: savingsHistory } = await ensureSeeded();
+  const { cards, settings, savings_history: savingsHistory, subscriptions } =
+    await ensureSeeded();
   const history = await getAllHistory();
   return {
     app: 'cardminder',
     version: 1,
     exported_at: new Date().toISOString(),
     cards,
+    subscriptions: Array.isArray(subscriptions) ? subscriptions : [],
     settings,
     owners,
     history,
@@ -2387,6 +2773,7 @@ export async function sendBackupToChat(chatId = OWNER_ID) {
     filename,
     last_backup_at: savedAt,
     cards: backup.cards.length,
+    subscriptions: backup.subscriptions.length,
     history: backup.history.length,
     savings_history: backup.savings_history.length,
     message_id: msg && msg.message_id != null ? msg.message_id : null,
@@ -2499,6 +2886,30 @@ export async function restoreBackup(rawInput) {
     return out;
   });
 
+  const seenSubscriptions = new Set();
+  const subscriptionOwnerMap = ownersToMap(incomingOwners);
+  const subscriptions = (Array.isArray(data.subscriptions) ? data.subscriptions : []).map(
+    (raw, idx) => {
+      const s = asRecord(raw);
+      const id = Number(s.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw bad(`subscriptions[${idx}].id некорректен`, 'INVALID_BACKUP');
+      }
+      if (seenSubscriptions.has(id)) {
+        throw bad(`Повторяющийся id подписки ${id}`, 'INVALID_BACKUP');
+      }
+      seenSubscriptions.add(id);
+      try {
+        return normalizeSubscriptionRecord({ ...s, id }, null, mskDateString(), subscriptionOwnerMap);
+      } catch (err) {
+        const code = err && err.parameters && err.parameters.code
+          ? err.parameters.code
+          : 'INVALID_SUBSCRIPTION';
+        throw bad(`subscriptions[${idx}] некорректен (${code})`, 'INVALID_BACKUP');
+      }
+    },
+  );
+
   const settingsIn = asRecord(data.settings);
   const rateNum = Number(settingsIn.rate);
   const overrideRaw = settingsIn.savings_override;
@@ -2526,6 +2937,7 @@ export async function restoreBackup(rawInput) {
 
   const snapshot = {
     cards: (await ensureSeeded()).cards,
+    subscriptions: (await ensureSeeded()).subscriptions,
     settings: await getSettings(),
     savingsHistory: await getSavingsHistory(),
     history: await getAllHistory(),
@@ -2535,6 +2947,7 @@ export async function restoreBackup(rawInput) {
   try {
     await saveOwners(incomingOwners);
     await saveCards(cards);
+    await saveSubscriptions(subscriptions);
     await saveSettings(settings);
     await replaceHistory(history);
     await saveSavingsHistory(savingsHistory);
@@ -2543,6 +2956,7 @@ export async function restoreBackup(rawInput) {
     try {
       await saveOwners(snapshot.owners);
       await saveCards(snapshot.cards);
+      await saveSubscriptions(snapshot.subscriptions);
       await saveSettings(snapshot.settings);
       await replaceHistory(snapshot.history);
       await saveSavingsHistory(snapshot.savingsHistory);
@@ -2557,6 +2971,7 @@ export async function restoreBackup(rawInput) {
   return {
     restored: true,
     cards: cards.length,
+    subscriptions: subscriptions.length,
     history: history.length,
     savings_history: savingsHistory.length,
     settings,

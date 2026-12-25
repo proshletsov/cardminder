@@ -84,6 +84,7 @@ const PUBLIC_FILES = [
   'scripts/test-initdata.mjs',
   'scripts/test-reminders.mjs',
   'scripts/test-templates.mjs',
+  'scripts/test-subscriptions.mjs',
   'scripts/test-google-oauth.mjs',
   'scripts/test-google-drive.mjs',
   'scripts/test-ics.mjs',
@@ -129,6 +130,9 @@ const PUBLIC_FILES = [
   'tgcloud/endpoints/saveCard.js',
   'tgcloud/endpoints/saveOwners.js',
   'tgcloud/endpoints/saveSettings.js',
+  'tgcloud/endpoints/saveSubscription.js',
+  'tgcloud/endpoints/deleteSubscription.js',
+  'tgcloud/endpoints/advanceSubscription.js',
   'tgcloud/endpoints/testNotify.js',
   'tgcloud/endpoints/undoPayment.js',
   'android/AndroidManifest.xml',
@@ -554,6 +558,90 @@ check('Google Диск: OAuth-прокси, Drive API v3 и бессерверн
   return 'OAuth-прокси, Drive API v3, шифрованный токен, oauth-google.html и UI Google Диска на месте';
 });
 
+check('Подписки и регулярные платежи: каталог, backend, UI и Zero-Knowledge', () => {
+  const constants = read('webapp/src/constants.js');
+  for (const marker of [
+    'SUBSCRIPTION_TEMPLATES',
+    'filterSubscriptionTemplates',
+    'addMonthsClamped',
+    'Яндекс Плюс',
+    'СберПрайм',
+    'Кинопоиск',
+    'ChatGPT Plus',
+    'Claude Pro',
+    'Netflix',
+    'VPN / Прокси',
+  ]) {
+    assert(constants.includes(marker), `constants.js: нет каталога подписок ${marker}`);
+  }
+  const cards = read('tgcloud/lib/cards.js');
+  for (const marker of [
+    'SUBSCRIPTION_PERIODS',
+    'nextSubscriptionDate',
+    'saveSubscription',
+    'deleteSubscription',
+    'advanceSubscription',
+    'enrichSubscription',
+    'computeSubscriptionSummary',
+    'subscription_summary',
+    'Окончание пробного периода подписки',
+    'Списание за подписку',
+  ]) {
+    assert(cards.includes(marker), `cards.js: нет логики подписок ${marker}`);
+  }
+  const store = read('tgcloud/lib/store.js');
+  assert(
+    store.includes('cardminder:subscriptions') && store.includes('mutateSubscriptions'),
+    'store.js: нет KV-ключа/мутатора подписок',
+  );
+  const ics = read('tgcloud/lib/ics.js');
+  assert(ics.includes('subscription:') && ics.includes('Подписка'), 'ics.js: нет событий подписок');
+  for (const name of ['saveSubscription', 'deleteSubscription', 'advanceSubscription']) {
+    const endpoint = read(`tgcloud/endpoints/${name}.js`);
+    assert(
+      endpoint.includes('assertOwner') && endpoint.includes(name),
+      `endpoint ${name}: нет проверки владельца/вызова`,
+    );
+  }
+  const entry = read('standalone/local-backend-entry.js');
+  for (const marker of ['saveSubscription', 'deleteSubscription', 'advanceSubscription']) {
+    assert(entry.includes(marker), `local-backend-entry: нет обработчика ${marker}`);
+  }
+  const main = readAppSrc();
+  for (const marker of [
+    'renderSubscriptionsSection',
+    'openSubscriptionPickerModal',
+    'openSubscriptionEditModal',
+    'subscription-search',
+    'subscription-form',
+    'Триал до',
+    'Оплачено до',
+    'Оплачено надолго',
+    'Расход в месяц',
+    'saveSubscription',
+    'deleteSubscription',
+    'advanceSubscription',
+    'Своя подписка',
+    'sub-trial-1m',
+    'sub-trial-3m',
+    'sub-trial-custom',
+  ]) {
+    assert(main.includes(marker), `main.js: нет UI подписок ${marker}`);
+  }
+  const css = read('webapp/style.css');
+  for (const marker of [
+    '.subscriptions-section',
+    '.subscription-badge-trial',
+    '.subscription-badge-long',
+    '.subscription-search-input',
+    '.subscription-trial-box',
+    '.subscription-long-term',
+  ]) {
+    assert(css.includes(marker), `style.css: нет стилей подписок ${marker}`);
+  }
+  return 'каталог/поиск, модель и endpoints подписок, UI, .ics и стили на месте';
+});
+
 check('Модульность UI и дедупликация хелперов', () => {
   const buildApp = read('scripts/build-app.mjs');
   assert(buildApp.includes("'webapp', 'src', 'main.js'"), 'build-app не собирает src/main.js');
@@ -579,7 +667,7 @@ check('Модульность UI и дедупликация хелперов', 
 
 check('Скрипты сборки и публичные тесты', () => {
   const pkg = JSON.parse(read('package.json'));
-  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:templates', 'test:google-oauth', 'test:google-drive', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
+  for (const name of ['build:pwa', 'build:app', 'check:app', 'test:pwa', 'test:format', 'test:templates', 'test:subscriptions', 'test:google-oauth', 'test:google-drive', 'test:vault', 'test:device', 'test:owners', 'test:sync', 'test:ics', 'verify:pwa', 'check:pwa', 'test:offline', 'test:e2e', 'lint', 'format', 'format:check']) {
     assert(pkg.scripts && pkg.scripts[name], `package.json: нет скрипта ${name}`);
   }
   const build = read('scripts/build-pwa.mjs');

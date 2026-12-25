@@ -14,6 +14,7 @@ const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
 
 export const KEYS = {
   cards: 'cardminder:cards',
+  subscriptions: 'cardminder:subscriptions',
   settings: 'cardminder:settings',
   history_legacy: 'cardminder:history',
   history_index: 'cardminder:history_index',
@@ -91,6 +92,13 @@ export async function ensureSeeded() {
   }
   if (!normalizedCards) normalizedCards = clone(cards);
 
+  let subscriptions = await kv.get(KEYS.subscriptions);
+  if (!Array.isArray(subscriptions)) {
+    const res = await kv.compareAndSwap(KEYS.subscriptions, null, []);
+    if (res.ok) subscriptions = [];
+    else subscriptions = Array.isArray(res.value) ? res.value : [];
+  }
+
   let settings = await kv.get(KEYS.settings);
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     const res = await kv.compareAndSwap(KEYS.settings, null, DEFAULT_SETTINGS);
@@ -118,10 +126,33 @@ export async function ensureSeeded() {
 
   return {
     cards: normalizedCards,
+    subscriptions: clone(subscriptions),
     settings: { ...DEFAULT_SETTINGS, ...settings },
     savings_history: clone(savingsHistory),
     owners: clone(owners),
   };
+}
+
+export async function getSubscriptions() {
+  const { subscriptions } = await ensureSeeded();
+  return subscriptions;
+}
+
+export async function saveSubscriptions(subscriptions) {
+  const list = Array.isArray(subscriptions) ? subscriptions : [];
+  return mutateKey(KEYS.subscriptions, () => ({ next: clone(list), result: list }));
+}
+
+/** Атомарное чтение-изменение-запись массива подписок через compareAndSwap. */
+export async function mutateSubscriptions(mutator) {
+  await ensureSeeded();
+  return mutateKey(KEYS.subscriptions, async (current) => {
+    if (!Array.isArray(current)) current = await kv.get(KEYS.subscriptions);
+    if (!Array.isArray(current)) current = [];
+    const { nextSubscriptions, result } = await mutator(clone(current));
+    if (nextSubscriptions === undefined) return { result };
+    return { next: nextSubscriptions, result };
+  });
 }
 
 export async function getCards() {
