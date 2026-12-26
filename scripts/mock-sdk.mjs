@@ -134,6 +134,15 @@ export const api = {
   async setMyCommands() {
     return true;
   },
+  async setMyName() {
+    return true;
+  },
+  async setMyShortDescription() {
+    return true;
+  },
+  async setMyDescription() {
+    return true;
+  },
 };
 
 export const fetch = function (input, init) {
