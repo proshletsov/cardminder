@@ -93,9 +93,89 @@ import {
   const ANDROID_BRIDGE = window.CardMinderAndroid || null;
   const IS_PWA = Boolean(window.CARDMINDER_PWA);
   // Режим определяется в init() после загрузки telegram-web-app.js:
-  // внутри Telegram Mini App (валидный initData/WebApp) — облачный профиль tgcloud;
-  // PWA/APK без Telegram-контекста — локальный шифрованный сейф.
+  // внутри Telegram Mini App (валидный initData/WebApp) — облачный профиль tgcloud
+  // для владельца; остальные участники сообщества работают в приватном локальном
+  // режиме (флаг cardminder_tg_local_mode_<userId>). PWA/APK — локальный сейф.
   let APP_MODE = 'telegram';
+  const TG_LOCAL_MODE_PREFIX = 'cardminder_tg_local_mode_';
+
+  function currentTelegramUserId() {
+    try {
+      const unsafe = tg && tg.initDataUnsafe;
+      if (unsafe && unsafe.user && unsafe.user.id != null) return String(unsafe.user.id);
+    } catch (err) {
+      debugLog('currentTelegramUserId.unsafe', err);
+    }
+    try {
+      const raw = getInitData(tg);
+      if (raw) {
+        const params = new URLSearchParams(raw);
+        const userRaw = params.get('user');
+        if (userRaw) {
+          const parsed = JSON.parse(userRaw);
+          if (parsed && parsed.id != null) return String(parsed.id);
+        }
+      }
+    } catch (err) {
+      debugLog('currentTelegramUserId.initData', err);
+    }
+    return '';
+  }
+
+  function telegramLocalModeKey() {
+    const userId = currentTelegramUserId();
+    return userId ? TG_LOCAL_MODE_PREFIX + userId : '';
+  }
+
+  function isTelegramLocalModePreferred() {
+    const key = telegramLocalModeKey();
+    if (!key) return false;
+    try {
+      return localStorage.getItem(key) === '1';
+    } catch (err) {
+      debugLog('isTelegramLocalModePreferred', err);
+      return false;
+    }
+  }
+
+  function setTelegramLocalModeFlag(enabled) {
+    const key = telegramLocalModeKey();
+    if (!key) return;
+    try {
+      if (enabled) localStorage.setItem(key, '1');
+      else localStorage.removeItem(key);
+    } catch (err) {
+      debugLog('setTelegramLocalModeFlag', err);
+    }
+  }
+
+  function isOwnerAccessDeniedError(err) {
+    if (!err) return false;
+    const rawCode =
+      err.parameters && err.parameters.code
+        ? err.parameters.code
+        : err.code
+          ? err.code
+          : '';
+    const code = String(rawCode).toUpperCase();
+    if (code === 'FORBIDDEN') return true;
+    const message = String(err.message || err.description || err).toLowerCase();
+    return message.includes('доступ разрешён только владельцу') ||
+      message.includes('доступ разрешен только владельцу');
+  }
+
+  function isTelegramPrivateLocalMode() {
+    return APP_MODE === 'local' && isTelegramMiniApp(tg);
+  }
+
+  function privateModeBannerHtml() {
+    if (!isTelegramPrivateLocalMode()) return '';
+    return (
+      '<div class="private-mode-banner" role="note">🔒 <b>Приватный режим:</b> ' +
+      'ваши данные шифруются и хранятся локально на вашем устройстве. ' +
+      'Для переноса между устройствами подключите ваш Яндекс или Google Диск в настройках.</div>'
+    );
+  }
 
   function applyStandaloneViewportHeight() {
     try {
@@ -1040,6 +1120,41 @@ import {
     }
   }
 
+  async function enterTelegramLocalMode(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    if (opts.remember !== false) setTelegramLocalModeFlag(true);
+    closeModal();
+    APP_MODE = 'local';
+    state.data = null;
+    state.error = null;
+    state.offline = false;
+    state.cachedAt = null;
+    state.loading = false;
+    state.vaultGate = false;
+    state.setup = false;
+    state.sync = null;
+    state.googleDrive = null;
+    state.deviceUnlock = null;
+    state.deepLinkHandled = false;
+    state.pendingImport = null;
+    state.pendingSyncInput = null;
+    setAppModeUi();
+    try {
+      await ensureLocalBackend();
+    } catch (err) {
+      state.error =
+        err && err.message ? err.message : 'Не удалось загрузить локальный модуль';
+      render();
+      return false;
+    }
+    if (vaultSupport()) {
+      await openVaultGate();
+      return true;
+    }
+    await refresh();
+    return true;
+  }
+
   async function refresh() {
     if (state.vaultGate) return;
     state.loading = true;
@@ -1072,6 +1187,18 @@ import {
       }
       await refreshGoogleDriveState();
     } catch (err) {
+      if (
+        APP_MODE === 'telegram' &&
+        isTelegramMiniApp(tg) &&
+        isOwnerAccessDeniedError(err)
+      ) {
+        state.error = null;
+        state.offline = false;
+        state.cachedAt = null;
+        state.loading = false;
+        await enterTelegramLocalMode({ remember: true });
+        return;
+      }
       state.error = err && err.message ? err.message : String(err);
       const cached = loadStateCache();
       if (cached) {
@@ -1086,7 +1213,7 @@ import {
       state.loading = false;
       render();
       maybeOpenDeepLink();
-      maybeShowOnboarding();
+      if (!state.setup) maybeShowOnboarding();
     }
   }
 
@@ -1098,8 +1225,9 @@ import {
     if (tabbar) tabbar.style.display = showSetup ? 'none' : '';
     const refreshBtn = document.getElementById('refresh-btn');
     if (refreshBtn) refreshBtn.style.display = showSetup ? 'none' : '';
+    // Меню ☰ доступно всегда: при загрузке, сетевой ошибке и до разблокировки сейфа.
     const menuBtn = document.getElementById('menu-btn');
-    if (menuBtn) menuBtn.style.display = showSetup ? 'none' : '';
+    if (menuBtn) menuBtn.style.display = '';
   }
 
   function passphraseStrength(value) {
@@ -1236,6 +1364,7 @@ import {
       subtitle +
       '</div></div>' +
       isolatedHint +
+      privateModeBannerHtml() +
       '<div class="section-card setup-option">' +
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" minlength="8" placeholder="не короче 8 символов"></div>' +
       '<div class="field"><label for="vault-pass2">Повторите парольную фразу</label><input id="vault-pass2" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="ещё раз"></div>' +
@@ -1419,6 +1548,7 @@ import {
         ? 'Разблокируйте быстрым входом или введите парольную фразу.'
         : 'Введите парольную фразу, чтобы расшифровать данные на этом устройстве.') +
       '</div></div>' +
+      privateModeBannerHtml() +
       '<div class="section-card setup-option">' +
       deviceBlock +
       '<div class="field"><label for="vault-pass">Парольная фраза</label><input id="vault-pass" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" placeholder="парольная фраза"></div>' +
@@ -1443,6 +1573,7 @@ import {
     const html =
       '<div class="setup-screen">' +
       '<div class="setup-hero"><div class="setup-logo">⚠️</div><div class="setup-title">Сейф повреждён</div><div class="setup-subtitle">Не удалось прочитать зашифрованное хранилище на этом устройстве.</div></div>' +
+      privateModeBannerHtml() +
       '<div class="section-card setup-option">' +
       '<div class="setup-error">' +
       esc(errorText || 'Файл сейфа повреждён или имеет неизвестный формат. Восстановите данные из JSON-бэкапа после сброса.') +
@@ -2114,6 +2245,7 @@ import {
   /* ---------------- Синхронизация с Яндекс Диском ---------------- */
 
   function hasSyncSupport() {
+    if (APP_MODE !== 'local') return false;
     return Boolean(
       window.CardMinderBackend &&
         window.CardMinderBackend.sync &&
@@ -2197,6 +2329,7 @@ import {
 
   async function refreshGoogleDriveState() {
     if (
+      APP_MODE !== 'local' ||
       !window.CardMinderBackend ||
       !window.CardMinderBackend.googleDrive ||
       typeof window.CardMinderBackend.googleDrive.status !== 'function'
@@ -2750,6 +2883,7 @@ import {
   /* ---------------- Google Диск: OAuth и бэкап ---------------- */
 
   function hasGoogleDriveSupport() {
+    if (APP_MODE !== 'local') return false;
     return Boolean(
       window.CardMinderBackend &&
         window.CardMinderBackend.googleDrive &&
@@ -5489,6 +5623,7 @@ import {
             : '');
     }
     return (
+      privateModeBannerHtml() +
       '<div class="section-card">' +
       '<div class="section-title">📊 Данные и подписки</div>' +
       '<div class="field-hint">Краткая сводка по сейфу: карты, подписки и история платежей.</div>' +
@@ -5581,6 +5716,17 @@ import {
           '<button type="button" class="btn btn-ghost danger" data-action="logout-cardminder">🚪 Выйти из CardMinder (сменить пользователя)</button>' +
           '</div>'
         : '') +
+      '<div class="section-card" id="owner-cloud-access-card">' +
+      '<div class="section-title">☁️ Облако владельца</div>' +
+      '<div class="field-hint">' +
+      (APP_MODE === 'local'
+        ? 'Сейчас включён приватный локальный режим. Если вы владелец бота и хотите вернуться в облако tgcloud, проверьте доступ — локальный флаг для вашего Telegram-аккаунта будет сброшен. Для остальных пользователей облако недоступно, и приложение останется в приватном локальном режиме.'
+        : 'Сейчас используется облачный профиль tgcloud владельца. Проверка переподключит облако и сбросит локальный флаг для вашего Telegram-аккаунта.') +
+      '</div>' +
+      '<button type="button" class="btn btn-ghost" data-action="check-owner-cloud-access"' +
+      (state.busy ? ' disabled' : '') +
+      '>☁️ Проверить облачный доступ владельца</button>' +
+      '</div>' +
       '<div class="section-card">' +
       '<div class="section-title">' +
       (APP_MODE === 'local' ? 'ℹ️ О приложении' : 'ℹ️ О боте') +
@@ -6112,17 +6258,225 @@ import {
     );
   }
 
+  function isAppLockedOrEmpty() {
+    return Boolean(state.setup || state.vaultGate || !state.data);
+  }
+
   function openSecondaryMenuModal() {
+    const locked = isAppLockedOrEmpty();
+    const unlockedItems = locked
+      ? ''
+      : '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="debt"><b>📊 Сводка</b><span>Накопления, профит карусели, платежи и календарь</span></button>' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="timeline"><b>🔔 Уведомления</b><span>Лента напоминаний и экспорт .ics</span></button>';
+    const settingsHint = locked
+      ? 'Доступ к облаку владельца, справка, сброс локальных данных'
+      : 'Резервная копия и перенос, сейф, синхронизация, владельцы';
     openModal(
       '<div class="modal-header"><div class="modal-title">Разделы CardMinder</div>' +
         '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+        (locked
+          ? '<div class="field-hint">Сейф пока не разблокирован. Настройки, справка и сброс локальных данных доступны сразу.</div>'
+          : '') +
         '<div class="secondary-menu">' +
-        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="debt"><b>📊 Сводка</b><span>Накопления, профит карусели, платежи и календарь</span></button>' +
-        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="timeline"><b>🔔 Уведомления</b><span>Лента напоминаний и экспорт .ics</span></button>' +
-        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="backup"><b>⚙️ Настройки</b><span>Резервная копия и перенос, сейф, синхронизация, владельцы</span></button>' +
+        unlockedItems +
+        '<button type="button" class="secondary-menu-item" data-modal-action="open-secondary" data-tab="backup"><b>⚙️ Настройки</b><span>' +
+        settingsHint +
+        '</span></button>' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="menu-help"><b>❓ Справка</b><span>Приватный режим, шифрование, перенос между устройствами</span></button>' +
+        '<button type="button" class="secondary-menu-item" data-modal-action="local-reset-open"><b>🗑 Сброс локальных данных</b><span>Удалить локальный сейф и настройки на этом устройстве</span></button>' +
         '</div>' +
         '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Закрыть</button></div>',
     );
+  }
+
+  function openSafeSettingsModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">⚙️ Настройки</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      privateModeBannerHtml() +
+      '<div class="field-hint">Сейф пока не разблокирован — полные настройки синхронизации и резервных копий откроются после входа. В локальном режиме для переноса между устройствами подключите свой Яндекс или Google Диск в настройках после разблокировки.</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">☁️ Облако владельца</div>' +
+      '<div class="field-hint">Облачный профиль tgcloud доступен только владельцу бота. Кнопка ниже сбрасывает локальный режим для вашего Telegram-аккаунта и проверяет доступ к облаку.</div>' +
+      '<button type="button" class="btn btn-ghost" data-modal-action="check-owner-cloud-access"' +
+      (state.busy ? ' disabled' : '') +
+      '>☁️ Проверить облачный доступ владельца</button>' +
+      '</div>' +
+      '<div class="section-card">' +
+      '<div class="section-title">🗑 Локальные данные</div>' +
+      '<div class="field-hint">Удаляет только зашифрованный локальный сейф, быстрый вход и локальные токены на этом устройстве. Облачные данные владельца не затрагиваются.</div>' +
+      '<button type="button" class="btn btn-ghost danger" data-modal-action="local-reset-open"' +
+      (state.busy ? ' disabled' : '') +
+      '>🗑 Сброс локальных данных</button>' +
+      '</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="close">Закрыть</button></div>';
+    openModal(html);
+  }
+
+  function openHelpModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">❓ Справка CardMinder</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      (APP_MODE === 'local' ? privateModeBannerHtml() : '') +
+      '<div class="field-hint"><b>Приватный локальный режим.</b> Данные шифруются на устройстве (AES-256-GCM, ключ из вашей парольной фразы) и не отправляются на сервер. Он включается автоматически для участников сообщества, у которых нет доступа к облаку владельца.</div>' +
+      '<div class="field-hint"><b>Перенос между устройствами.</b> В локальном режиме подключите свой Яндекс Диск или Google Диск: «☰» → «Настройки» → «Яндекс Диск» / «Google Диск» (после разблокировки сейфа). Файл сейфа шифруется до загрузки.</div>' +
+      '<div class="field-hint"><b>Облако Telegram.</b> Облачный профиль tgcloud доступен только владельцу бота. Если вы владелец и случайно включили локальный режим, нажмите «Проверить облачный доступ владельца» в настройках — локальный флаг сбросится, приложение попробует загрузить облако.</div>' +
+      '<div class="field-hint"><b>Сброс локальных данных.</b> Удаляет локальный сейф и сохранённые локальные токены на этом устройстве. Облачные файлы на Яндекс/Google Диске и данные владельца в tgcloud не удаляются.</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-action="close">Понятно</button></div>';
+    openModal(html);
+  }
+
+  function openLocalResetConfirmModal() {
+    const html =
+      '<div class="modal-header"><div class="modal-title">🗑 Сброс локальных данных</div>' +
+      '<button type="button" class="modal-close" data-modal-action="close" aria-label="Закрыть">✕</button></div>' +
+      '<div class="error-box">Это действие необратимо. На этом устройстве будут удалены зашифрованный локальный сейф, сохранённый быстрый вход, локальные токены Яндекс/Google Диска и кэш. Облачные данные владельца в tgcloud и файлы на вашем Яндекс/Google Диске не затрагиваются.</div>' +
+      '<div class="field-hint">После сброса откроется экран создания новой парольной фразы. Старый JSON-бэкап при необходимости импортируется в «Настройки» → «Восстановить из JSON / .enc».</div>' +
+      '<div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal-action="close">Отмена</button>' +
+      '<button type="button" class="btn btn-danger" data-modal-action="local-reset-do">🗑 Да, удалить локальные данные</button></div>';
+    openModal(html);
+  }
+
+  async function performLocalReset(btn) {
+    if (state.busy) return;
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Сброс…';
+    }
+    try {
+      await ensureLocalBackend();
+      if (
+        window.CardMinderBackend &&
+        window.CardMinderBackend.vault &&
+        typeof window.CardMinderBackend.vault.reset === 'function'
+      ) {
+        await window.CardMinderBackend.vault.reset();
+      }
+      closeModal();
+      state.data = null;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.googleDrive = null;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      state.onboardingChecked = false;
+      try {
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+        localStorage.removeItem('cardminder_owner_filter');
+        localStorage.removeItem(PAYMENTS_VIEW_STORAGE_KEY);
+      } catch (err) {
+        debugLog('performLocalReset', err);
+      }
+      haptic('success');
+      if (APP_MODE === 'local' && vaultSupport()) {
+        await openVaultGate();
+        toast('🗑 Локальные данные сброшены — создайте новую парольную фразу');
+      } else {
+        toast('🗑 Локальные данные на устройстве сброшены');
+        if (!state.vaultGate) render();
+      }
+    } catch (err) {
+      haptic('error');
+      toast(
+        '⚠️ ' + (err && err.message ? err.message : String(err)),
+        'error',
+      );
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = oldLabel || '🗑 Да, удалить локальные данные';
+      }
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function checkOwnerCloudAccess(btn) {
+    if (state.busy) return;
+    if (!tg || !tg.Serverless || typeof tg.Serverless.call !== 'function') {
+      toast('☁️ Проверка облачного доступа доступна в Telegram Mini App', 'error');
+      return;
+    }
+    state.busy = true;
+    const oldLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Проверка…';
+    }
+    const prevMode = APP_MODE;
+    const prevVaultGate = state.vaultGate;
+    const prevSetup = state.setup;
+    const prevData = state.data;
+    const prevError = state.error;
+    const prevOffline = state.offline;
+    const prevCachedAt = state.cachedAt;
+    setTelegramLocalModeFlag(false);
+    APP_MODE = 'telegram';
+    try {
+      let data;
+      try {
+        data = await callEndpoint('getState', {});
+      } catch (err) {
+        if (isTelegramMiniApp(tg) && isOwnerAccessDeniedError(err)) {
+          await enterTelegramLocalMode({ remember: true });
+          haptic('selection');
+          toast('🔒 Облако доступно только владельцу — включён приватный локальный режим');
+          return;
+        }
+        APP_MODE = prevMode;
+        state.vaultGate = prevVaultGate;
+        state.setup = prevSetup;
+        state.data = prevData;
+        state.error = prevError;
+        state.offline = prevOffline;
+        state.cachedAt = prevCachedAt;
+        if (prevMode === 'local') setTelegramLocalModeFlag(true);
+        setAppModeUi();
+        toast(
+          '⚠️ Не удалось проверить облачный доступ: ' +
+            (err && err.message ? err.message : String(err)),
+          'error',
+        );
+        return;
+      }
+      state.data = data;
+      state.error = null;
+      state.offline = false;
+      state.cachedAt = null;
+      state.loading = false;
+      state.vaultGate = false;
+      state.setup = false;
+      state.deviceUnlock = null;
+      state.sync = null;
+      state.googleDrive = null;
+      state.deepLinkHandled = false;
+      state.pendingImport = null;
+      state.pendingSyncInput = null;
+      try {
+        localStorage.removeItem('cardminder_state_cache_local_v2');
+      } catch (err) {
+        debugLog('checkOwnerCloudAccess', err);
+      }
+      saveStateCache(data);
+      queueTelegramNotifications();
+      closeModal();
+      setAppModeUi();
+      render();
+      haptic('success');
+      toast('☁️ Облако владельца доступно — включён облачный режим Telegram');
+    } catch (err) {
+      toast('⚠️ ' + (err && err.message ? err.message : String(err)), 'error');
+    } finally {
+      state.busy = false;
+      if (btn && document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.textContent = oldLabel || '☁️ Проверить облачный доступ владельца';
+      }
+    }
   }
 
   function txCardsOptionsHtml(selected, label, excludeCardId) {
@@ -9639,6 +9993,8 @@ import {
       render();
     } else if (action === 'show-onboarding') {
       openOnboardingModal();
+    } else if (action === 'check-owner-cloud-access') {
+      checkOwnerCloudAccess(btn);
     } else if (action === 'split-distribute') {
       reconcileSplitAction(Number(btn.dataset.id), 'distribute', btn);
     } else if (action === 'split-separate') {
@@ -9739,8 +10095,21 @@ import {
       closeModal();
     } else if (action === 'open-secondary') {
       const tab = el.dataset.tab || '';
+      if (tab === 'backup' && isAppLockedOrEmpty()) {
+        openSafeSettingsModal();
+        return;
+      }
       closeModal();
       if (tab) switchTab(tab);
+    } else if (action === 'menu-help') {
+      closeModal();
+      openHelpModal();
+    } else if (action === 'local-reset-open') {
+      openLocalResetConfirmModal();
+    } else if (action === 'local-reset-do') {
+      performLocalReset(el);
+    } else if (action === 'check-owner-cloud-access') {
+      checkOwnerCloudAccess(el);
     } else if (action === 'receipt-scan-camera') {
       openReceiptScanner();
     } else if (action === 'receipt-pick-file') {
@@ -10168,12 +10537,21 @@ import {
   }
 
   async function init() {
+    // Меню ☰ и его модальные действия доступны ещё до загрузки Telegram-скрипта.
+    const menuBtn = document.getElementById('menu-btn');
+    if (menuBtn) {
+      menuBtn.addEventListener('click', function () {
+        openSecondaryMenuModal();
+      });
+    }
+    modalRoot.addEventListener('click', handleModalClick);
     const loadedTg = await waitForTelegramScript(2500);
     tg = loadedTg || getTg();
-    // Внутри Telegram Mini App (есть валидный initData/WebApp) работаем с облачным
-    // профилем tgcloud; иначе (PWA/APK) — локальный шифрованный сейф.
+    // Внутри Telegram Mini App (есть валидный initData/WebApp):
+    // владелец получает облако tgcloud; остальные — приватный локальный режим
+    // (флаг cardminder_tg_local_mode_<userId> запоминается после первого отказа).
     if (isTelegramMiniApp(tg)) {
-      APP_MODE = 'telegram';
+      APP_MODE = isTelegramLocalModePreferred() ? 'local' : 'telegram';
     } else if (ANDROID_BRIDGE || IS_PWA) {
       APP_MODE = 'local';
     } else {
@@ -10195,12 +10573,6 @@ import {
     document.getElementById('refresh-btn').addEventListener('click', function () {
       refresh();
     });
-    const menuBtn = document.getElementById('menu-btn');
-    if (menuBtn) {
-      menuBtn.addEventListener('click', function () {
-        openSecondaryMenuModal();
-      });
-    }
     tabbarEl.addEventListener('click', function (e) {
       const btn = e.target.closest('[data-tab]');
       if (btn) switchTab(btn.dataset.tab);
@@ -10241,7 +10613,6 @@ import {
         setMoneyMonth(e.target.getAttribute('data-month-target'), e.target.value);
       }
     });
-    modalRoot.addEventListener('click', handleModalClick);
     modalRoot.addEventListener('input', handleModalInput);
     modalRoot.addEventListener('change', handleModalChange);
     modalRoot.addEventListener('submit', handleModalSubmit);

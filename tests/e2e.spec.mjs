@@ -2578,6 +2578,23 @@ test('Telegram Mini App: валидный initData → облачный режи
   await expect(tgProfit).toContainText('~1 375 ₽/мес');
   await expect(tgProfit).toContainText('В грейсе: 100 000 ₽');
 
+  // Кнопка «Проверить облачный доступ владельца» в настройках: у владельца
+  // облако остаётся доступным, красной ошибки нет.
+  await openSecondary(page, 'backup');
+  await expect(page.locator('#owner-cloud-access-card')).toBeVisible();
+  await page.click('#owner-cloud-access-card [data-action="check-owner-cloud-access"]');
+  await expect(page.locator('body')).not.toContainText('Не удалось загрузить данные');
+  await expect(page.locator('#owner-cloud-access-card')).toBeVisible();
+  await expect
+    .poll(async function () {
+      return page.evaluate(function () {
+        return window.__serverlessCalls.filter(function (n) {
+          return n === 'getState';
+        }).length;
+      });
+    })
+    .toBeGreaterThanOrEqual(2);
+
   // Без необработанных исключений.
   expect(pageErrors).toEqual([]);
   const jsErrors = consoleErrors.filter(function (m) {
@@ -2666,6 +2683,224 @@ test('Яндекс OAuth: #access_token в обычном браузере → �
   expect(storageAfterClose).not.toContain('yandex-e2e-token-123');
   expect(consoleMessages.join('\n')).not.toContain('yandex-e2e-token-123');
   expect(pageErrors).toEqual([]);
+});
+
+test('Telegram Mini App: не-владелец → приватный локальный режим, меню ☰ и проверка облака', async ({
+  page,
+  context,
+}) => {
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', function (msg) {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', function (err) {
+    pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  await context.route('https://telegram.org/**', function (route) {
+    return route.abort();
+  });
+
+  await page.addInitScript(function () {
+    window.__serverlessCalls = [];
+    window.Telegram = {
+      WebApp: {
+        initData:
+          'user=' +
+          encodeURIComponent(JSON.stringify({ id: 777, first_name: 'Community' })) +
+          '&auth_date=1&hash=' +
+          'a'.repeat(64),
+        initDataUnsafe: { user: { id: 777, first_name: 'Community' }, auth_date: 1 },
+        platform: 'ios',
+        colorScheme: 'dark',
+        themeParams: {},
+        safeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        contentSafeAreaInset: { top: 0, bottom: 0, left: 0, right: 0 },
+        ready: function () {},
+        expand: function () {},
+        disableVerticalSwipes: function () {},
+        BackButton: {
+          onClick: function () {},
+          show: function () {},
+          hide: function () {},
+        },
+        HapticFeedback: {
+          notificationOccurred: function () {},
+          selectionChanged: function () {},
+          impactOccurred: function () {},
+        },
+        onEvent: function () {},
+        setHeaderColor: function () {},
+        setBackgroundColor: function () {},
+        setBottomBarColor: function () {},
+        openLink: function () {},
+        Serverless: {
+          call: function (name, input, cb) {
+            window.__serverlessCalls.push(name);
+            if (name === 'getState') {
+              cb({
+                message: 'Доступ разрешён только владельцу.',
+                type: 'ENDPOINT_ERROR',
+                parameters: { code: 'FORBIDDEN' },
+              });
+              return;
+            }
+            cb({ message: 'not implemented' });
+          },
+        },
+      },
+    };
+    try {
+      localStorage.setItem('cardminder_onboarding_seen_v1', '1');
+    } catch (e) {}
+  });
+
+  await page.goto('/#tgWebAppData=user%3D%7B%22id%22%3A777%7D', { waitUntil: 'load' });
+
+  // Бесшовный переход: нет красной ошибки, показан локальный сейф и плашка.
+  await expect(page.locator('body')).not.toContainText('Не удалось загрузить данные');
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  const banner = page.locator('.private-mode-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText('Приватный режим:');
+  await expect(banner).toContainText(
+    'ваши данные шифруются и хранятся локально на вашем устройстве',
+  );
+  await expect(banner).toContainText(
+    'подключите ваш Яндекс или Google Диск в настройках',
+  );
+  await expect
+    .poll(async function () {
+      return page.evaluate(function () {
+        return localStorage.getItem('cardminder_tg_local_mode_777');
+      });
+    })
+    .toBe('1');
+
+  // Меню ☰ доступно до разблокировки сейфа: настройки, справка, сброс.
+  await expect(page.locator('#menu-btn')).toBeVisible();
+  await page.click('#menu-btn');
+  await expect(page.locator('.modal')).toBeVisible();
+  await expect(page.locator('[data-modal-action="menu-help"]')).toBeVisible();
+  await expect(page.locator('[data-modal-action="local-reset-open"]')).toBeVisible();
+  await page.click('[data-modal-action="open-secondary"][data-tab="backup"]');
+  await expect(page.locator('#modal-root')).toContainText('Настройки');
+  const lockedCheckBtn = page.locator('[data-modal-action="check-owner-cloud-access"]');
+  await expect(lockedCheckBtn).toContainText('Проверить облачный доступ владельца');
+  // Проверка облака не-владельцем из модалки настроек: без красной ошибки,
+  // приложение возвращается к локальному сейфу, модалка закрыта.
+  await lockedCheckBtn.click();
+  await expect(page.locator('#modal-root .modal')).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('Не удалось загрузить данные');
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await expect
+    .poll(async function () {
+      return page.evaluate(function () {
+        return localStorage.getItem('cardminder_tg_local_mode_777');
+      });
+    })
+    .toBe('1');
+  await expect(page.locator('.private-mode-banner')).toBeVisible();
+
+  await page.click('#menu-btn');
+  await page.click('[data-modal-action="menu-help"]');
+  await expect(page.locator('#modal-root')).toContainText('Справка CardMinder');
+  await page.locator('#modal-root .modal-close[data-modal-action="close"]').click();
+
+  await page.click('#menu-btn');
+  await page.click('[data-modal-action="local-reset-open"]');
+  await expect(page.locator('#modal-root')).toContainText('Сброс локальных данных');
+  await page.locator('#modal-root .modal-close[data-modal-action="close"]').click();
+
+  // Создание локального сейфа, карта и операция работают в приватном режиме.
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  await expect(page.locator('[data-action="add-card"]')).toBeVisible({ timeout: 25000 });
+
+  await page.click('[data-action="add-card"]');
+  await page.click('[data-modal-action="pick-template"][data-key="blank"]');
+  await expect(page.locator('#card-form')).toBeVisible();
+  await page.fill('#card-form input[name="name"]', 'Карта сообщества');
+  await page.fill('#card-form input[name="debt"]', '1000');
+  await page.fill('#card-form input[name="due_date"]', '2027-02-01');
+  await page.click('#card-form button[type="submit"]');
+  await expect(page.locator('body')).toContainText('Карта сообщества');
+
+  await page.click('[data-tab="operations"]');
+  await page.click('[data-action="add-transaction"]');
+  await page.fill('#tx-amount', '500');
+  await page.selectOption('#tx-category', 'Продукты');
+  await page.fill('#tx-merchant', 'Тест операции');
+  await page.selectOption('#tx-source', 'card:1');
+  await page.click('#transaction-form button[type="submit"]');
+  await expect(page.locator('.tx-item', { hasText: 'Тест операции' })).toContainText('−500 ₽');
+
+  // Меню ☰ и после входа; в настройках есть проверка облачного доступа владельца.
+  await page.click('#menu-btn');
+  await expect(page.locator('[data-modal-action="open-secondary"][data-tab="debt"]')).toBeVisible();
+  await page.click('[data-modal-action="open-secondary"][data-tab="backup"]');
+  await expect(page.locator('#owner-cloud-access-card')).toBeVisible();
+  await expect(
+    page.locator('#owner-cloud-access-card [data-action="check-owner-cloud-access"]'),
+  ).toContainText('Проверить облачный доступ владельца');
+  await page.click('#owner-cloud-access-card [data-action="check-owner-cloud-access"]');
+
+  // Не-владельцу облако недоступно: снова локальный режим, без красной ошибки.
+  await expect(page.locator('body')).not.toContainText('Не удалось загрузить данные');
+  await expect
+    .poll(async function () {
+      return page.evaluate(function () {
+        return localStorage.getItem('cardminder_tg_local_mode_777');
+      });
+    })
+    .toBe('1');
+  const callsAfterCheck = await page.evaluate(function () {
+    return window.__serverlessCalls;
+  });
+  expect(callsAfterCheck.filter(function (n) { return n === 'getState'; }).length).toBe(3);
+
+  // Повторный вход с флагом не делает облачный getState; данные сейфа на месте.
+  await page.reload({ waitUntil: 'load' });
+  const card = page.locator('.card-name', { hasText: 'Карта сообщества' });
+  const unlock = page.locator('#vault-pass');
+  await expect
+    .poll(async function () {
+      return (await card.count()) + (await unlock.count());
+    })
+    .toBeGreaterThan(0);
+  if (await unlock.isVisible()) {
+    await page.fill('#vault-pass', PASSPHRASE);
+    await page.click('[data-action="vault-unlock"]');
+  }
+  await expect(card).toBeVisible({ timeout: 25000 });
+  const callsAfterReload = await page.evaluate(function () {
+    return window.__serverlessCalls;
+  });
+  expect(callsAfterReload).not.toContain('getState');
+  await expect
+    .poll(async function () {
+      return page.evaluate(function () {
+        return localStorage.getItem('cardminder_tg_local_mode_777');
+      });
+    })
+    .toBe('1');
+
+  // Сброс локальных данных из меню ☰ очищает сейф и возвращает к созданию нового.
+  await page.click('#menu-btn');
+  await page.click('[data-modal-action="local-reset-open"]');
+  await expect(page.locator('#modal-root')).toContainText('Сброс локальных данных');
+  await page.click('[data-modal-action="local-reset-do"]');
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 25000 });
+  await expect(page.locator('body')).toContainText('Создайте сейф');
+  await expect(page.locator('.private-mode-banner')).toBeVisible();
+  await expect(page.locator('#menu-btn')).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+  const jsErrors = consoleErrors.filter(function (m) {
+    return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);
+  });
+  expect(jsErrors).toEqual([]);
 });
 
 test('Telegram Mini App: режим синхронизации/бэкапов и автовыгрузка на Яндекс Диск', async ({

@@ -2167,6 +2167,16 @@ button {
   font-weight: 600;
 }
 
+.private-mode-banner {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 .pull-indicator {
   position: fixed;
   top: calc(8px + env(safe-area-inset-top));

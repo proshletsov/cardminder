@@ -1159,6 +1159,45 @@ check('Защитные meta-теги PWA (CSP и Referrer-Policy)', () => {
   return 'referrer=no-referrer, CSP index hash-only, oauth default-src none';
 });
 
+check('Публичный приватный режим Telegram Mini App', () => {
+  const src = read('webapp/src/main.js');
+  const app = read('webapp/app.js');
+  for (const marker of [
+    'cardminder_tg_local_mode_',
+    'isTelegramLocalModePreferred',
+    'isOwnerAccessDeniedError',
+    'enterTelegramLocalMode',
+    'privateModeBannerHtml',
+    'Приватный режим:',
+    'Проверить облачный доступ владельца',
+    'openSafeSettingsModal',
+    'openHelpModal',
+    'performLocalReset',
+    'openLocalResetConfirmModal',
+  ]) {
+    assert(src.includes(marker), `main.js: нет маркера приватного режима ${marker}`);
+  }
+  assert(
+    app.includes('Проверить облачный доступ владельца') &&
+      app.includes('Приватный режим:'),
+    'app.js: нет UI приватного режима/проверки облака',
+  );
+  const getState = read('tgcloud/endpoints/getState.js');
+  const access = read('tgcloud/lib/access.js');
+  assert(
+    getState.includes('assertOwner(ctx)') &&
+      access.includes('code: \'FORBIDDEN\''),
+    'getState/access: облако владельца по-прежнему закрыто assertOwner',
+  );
+  const style = read('webapp/style.css');
+  assert(
+    style.includes('.private-mode-banner') &&
+      read('webapp/style.min.css').includes('private-mode-banner'),
+    'style: нет стилей плашки приватного режима',
+  );
+  return 'флаг локального режима, плашка, меню и защита getState на месте';
+});
+
 check('Синтаксис публичных JS-файлов', () => {
   const files = PUBLIC_FILES.filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'));
   for (const rel of files) {
