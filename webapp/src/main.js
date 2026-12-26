@@ -4,6 +4,7 @@
 import {
   YANDEX_OAUTH_CLIENT_ID_DEFAULT,
   YANDEX_OAUTH_REDIRECT_FALLBACK,
+  DONATE_URL,
   buildYandexTokenAuthUrl,
   parseYandexOAuthHash,
   YANDEX_CLIENT_ID_STORAGE,
@@ -3074,6 +3075,50 @@ import {
     return 'redirect';
   }
 
+  // Добровольная поддержка проекта: открывает DONATE_URL в подходящем окружении.
+  // Telegram — во внешнем браузере (СБП/T-Pay), APK — через мост, PWA — новая вкладка.
+  function openDonateLink(url = DONATE_URL) {
+    const target = url || DONATE_URL;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      toast('Для перехода на страницу поддержки нужен интернет', 'error');
+      return 'offline';
+    }
+    const tgApp = window.Telegram && window.Telegram.WebApp;
+    if (tgApp && typeof tgApp.openLink === 'function') {
+      try {
+        tgApp.openLink(target, { try_instant_view: false });
+        return 'telegram';
+      } catch (err) {
+        debugLog('openDonateLink.tg', err);
+      }
+    }
+    const androidBridge = window.CardMinderAndroid;
+    if (androidBridge && typeof androidBridge.openExternalUrl === 'function') {
+      try {
+        androidBridge.openExternalUrl(target);
+        return 'android';
+      } catch (err) {
+        debugLog('openDonateLink.android', err);
+      }
+    }
+    let popup = null;
+    try {
+      popup = window.open(target, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      debugLog('openDonateLink.open', err);
+      popup = null;
+    }
+    if (popup) return 'popup';
+    try {
+      window.location.href = target;
+      return 'redirect';
+    } catch (err) {
+      debugLog('openDonateLink.location', err);
+      toast('Не удалось открыть страницу поддержки', 'error');
+      return 'error';
+    }
+  }
+
   function hasYandexBackupToken() {
     const settings = state.data && state.data.settings;
     if (!settings || typeof settings !== 'object') return false;
@@ -5741,6 +5786,11 @@ import {
       esc(lastRunText) +
       '<br>Cron: уведомления — 09/10/12 МСК; автобэкап — понедельник 11:00 МСК.</div>' +
       '<button type="button" class="btn btn-ghost" data-action="show-onboarding">❓ Как это работает</button>' +
+      '</div>' +
+      '<div class="section-card donate-card" id="donate-card">' +
+      '<div class="section-title">💛 Поддержать развитие CardMinder</div>' +
+      '<div class="field-hint">Приложение полностью бесплатное. Добровольный донат помогает развивать проект.</div>' +
+      '<button type="button" class="btn btn-ghost donate-btn" data-action="open-donate">Поддержать</button>' +
       '</div>'
     );
   }
@@ -9995,6 +10045,8 @@ import {
       openOnboardingModal();
     } else if (action === 'check-owner-cloud-access') {
       checkOwnerCloudAccess(btn);
+    } else if (action === 'open-donate') {
+      openDonateLink();
     } else if (action === 'split-distribute') {
       reconcileSplitAction(Number(btn.dataset.id), 'distribute', btn);
     } else if (action === 'split-separate') {

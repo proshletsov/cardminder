@@ -676,6 +676,29 @@ try {
       css.includes('font-size: 16px'),
     'style.css: нет focus-visible/ландшафта/клавиатуры/16px полей',
   );
+  ok(
+    appJs.includes("DONATE_URL = 'https://pay.cloudtips.ru/p/a0b85197'") &&
+      appJs.includes('function openDonateLink(url = DONATE_URL)') &&
+      appJs.includes('Для перехода на страницу поддержки нужен интернет') &&
+      appJs.includes('try_instant_view: false') &&
+      appJs.includes('openExternalUrl') &&
+      appJs.includes("window.open(target, '_blank', 'noopener,noreferrer')") &&
+      appJs.includes('window.location.href = target'),
+    'app.js: нет openDonateLink/ссылки поддержки или fallback-веток',
+  );
+  ok(
+    appJs.includes('Поддержать развитие CardMinder') &&
+      appJs.includes('Приложение полностью бесплатное. Добровольный донат помогает развивать проект.') &&
+      appJs.includes('data-action="open-donate"') &&
+      appJs.includes('>Поддержать</button>'),
+    'app.js: нет карточки/кнопки «Поддержать»',
+  );
+  ok(
+    css.includes('.donate-card') &&
+      css.includes('var(--accent-soft)') &&
+      css.includes('.donate-btn'),
+    'style.css: нет стилей карточки поддержки на CSS-переменных',
+  );
   ok(appJs.includes('applyStandaloneViewportHeight') && appJs.includes('--app-height'), 'app.js: нет JS-высоты standalone');
   ok(html.includes('name="cardminder-version"'), 'index.html: нет meta версии');
   const icsBundlePart = bundle;

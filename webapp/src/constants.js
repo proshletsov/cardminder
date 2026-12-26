@@ -8,6 +8,9 @@ export const YANDEX_CLIENT_ID_STORAGE = 'cardminder_yandex_client_id';
 export const YANDEX_OAUTH_STATE_KEY = 'cardminder_yandex_oauth_state';
 export const NEW_DEVICE_OAUTH_FLAG = 'cardminder_restore_after_oauth';
 
+// Добровольная поддержка развития проекта (внешняя страница CloudTips).
+export const DONATE_URL = 'https://pay.cloudtips.ru/p/a0b85197';
+
 /** OAuth-ссылка Яндекса для получения токена вручную (redirect_uri=https://yandex.ru). */
 export function buildYandexTokenAuthUrl(clientId) {
   const id = String(clientId == null ? '' : clientId).trim();

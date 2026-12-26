@@ -21,6 +21,26 @@ async function openSecondary(page, tab) {
   await item.click();
 }
 
+
+async function openLocalDonateSettings(page, context) {
+  await context.route('https://telegram.org/**', function (route) {
+    return route.abort();
+  });
+  await page.addInitScript(function () {
+    try {
+      localStorage.setItem('cardminder_onboarding_seen_v1', '1');
+    } catch (e) {}
+  });
+  await page.goto('/', { waitUntil: 'load' });
+  await expect(page.locator('#vault-pass')).toBeVisible({ timeout: 20000 });
+  await page.fill('#vault-pass', PASSPHRASE);
+  await page.fill('#vault-pass2', PASSPHRASE);
+  await page.click('[data-action="vault-create"]');
+  await expect(page.locator('[data-action="add-card"]')).toBeVisible({ timeout: 25000 });
+  await openSecondary(page, 'backup');
+  await expect(page.locator('#donate-card')).toBeVisible({ timeout: 10000 });
+}
+
 test('PWA: загрузка → сейф → карта → SW offline', async ({ page, context }) => {
   const consoleErrors = [];
   const pageErrors = [];
@@ -2901,6 +2921,135 @@ test('Telegram Mini App: не-владелец → приватный локал
     return /TypeError|ReferenceError|is not defined|Uncaught|SyntaxError/.test(m);
   });
   expect(jsErrors).toEqual([]);
+});
+
+test('Поддержка проекта: PWA — window.open, офлайн-тост и карточка в настройках', async ({
+  page,
+  context,
+}) => {
+  const pageErrors = [];
+  page.on('pageerror', function (err) {
+    pageErrors.push(String(err && err.message ? err.message : err));
+  });
+  await openLocalDonateSettings(page, context);
+  const card = page.locator('#donate-card');
+  await expect(card).toContainText('Поддержать развитие CardMinder');
+  await expect(card).toContainText(
+    'Приложение полностью бесплатное. Добровольный донат помогает развивать проект.',
+  );
+  const donateBtn = card.locator('[data-action="open-donate"]');
+  await expect(donateBtn).toHaveText('Поддержать');
+
+  await page.evaluate(function () {
+    window.__openedDonate = [];
+    window.open = function (url, target, features) {
+      window.__openedDonate.push({ url: url, target: target, features: features });
+      return { closed: false };
+    };
+  });
+  await donateBtn.click();
+  const opened = await page.evaluate(function () {
+    return window.__openedDonate;
+  });
+  expect(opened).toEqual([
+    {
+      url: 'https://pay.cloudtips.ru/p/a0b85197',
+      target: '_blank',
+      features: 'noopener,noreferrer',
+    },
+  ]);
+
+  // Офлайн: клик не ломает интерфейс, показывает понятный тост и не открывает окно.
+  await page.evaluate(function () {
+    Object.defineProperty(window.navigator, 'onLine', {
+      value: false,
+      configurable: true,
+    });
+    const toast = document.getElementById('toast');
+    if (toast) toast.textContent = '';
+  });
+  await donateBtn.click();
+  await expect(page.locator('#toast')).toContainText(
+    'Для перехода на страницу поддержки нужен интернет',
+  );
+  const openedAfterOffline = await page.evaluate(function () {
+    return window.__openedDonate.length;
+  });
+  expect(openedAfterOffline).toBe(1);
+  await expect(card).toBeVisible();
+  await expect(donateBtn).toBeEnabled();
+  await page.evaluate(function () {
+    Object.defineProperty(window.navigator, 'onLine', {
+      value: true,
+      configurable: true,
+    });
+  });
+  expect(pageErrors).toEqual([]);
+});
+
+test('Поддержка проекта: Telegram Mini App — openLink(url, { try_instant_view: false })', async ({
+  page,
+  context,
+}) => {
+  await openLocalDonateSettings(page, context);
+  await page.evaluate(function () {
+    window.__tgOpenCalls = [];
+    window.__openedDonate = [];
+    window.open = function () {
+      window.__openedDonate.push(Array.from(arguments));
+      return {};
+    };
+    window.Telegram = {
+      WebApp: {
+        openLink: function (url, options) {
+          window.__tgOpenCalls.push({ url: url, options: options });
+        },
+      },
+    };
+  });
+  await page.locator('#donate-card [data-action="open-donate"]').click();
+  const calls = await page.evaluate(function () {
+    return {
+      tg: window.__tgOpenCalls,
+      webOpen: window.__openedDonate.length,
+    };
+  });
+  expect(calls.tg).toEqual([
+    {
+      url: 'https://pay.cloudtips.ru/p/a0b85197',
+      options: { try_instant_view: false },
+    },
+  ]);
+  expect(calls.webOpen).toBe(0);
+});
+
+test('Поддержка проекта: Android APK — CardMinderAndroid.openExternalUrl(url)', async ({
+  page,
+  context,
+}) => {
+  await openLocalDonateSettings(page, context);
+  await page.evaluate(function () {
+    window.__androidDonateUrls = [];
+    window.__openedDonate = [];
+    window.open = function () {
+      window.__openedDonate.push(Array.from(arguments));
+      return {};
+    };
+    window.CardMinderAndroid = {
+      openExternalUrl: function (url) {
+        window.__androidDonateUrls.push(url);
+      },
+    };
+  });
+  await page.locator('#donate-card [data-action="open-donate"]').click();
+  const calls = await page.evaluate(function () {
+    return {
+      android: window.__androidDonateUrls,
+      webOpen: window.__openedDonate.length,
+    };
+  });
+  expect(calls.android).toEqual(['https://pay.cloudtips.ru/p/a0b85197']);
+  expect(calls.webOpen).toBe(0);
 });
 
 test('Telegram Mini App: режим синхронизации/бэкапов и автовыгрузка на Яндекс Диск', async ({

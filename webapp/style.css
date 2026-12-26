@@ -3411,6 +3411,20 @@ body.is-tg-miniapp .toast {
   margin-bottom: 0;
 }
 
+.donate-card {
+  background: linear-gradient(135deg, var(--accent-soft), var(--card));
+  border-color: var(--accent-border);
+}
+
+.donate-card .section-title {
+  margin-bottom: 4px;
+}
+
+.donate-btn {
+  margin-top: 4px;
+  width: 100%;
+}
+
 /* Чек: сканер QR, карточка чека и фото на Яндекс Диске */
 .receipt-scan-card {
   display: flex;
